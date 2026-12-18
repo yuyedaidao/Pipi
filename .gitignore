@@ -1,0 +1,41 @@
+# Secrets & Local Config (NEVER COMMIT)
+*.p8
+*.p12
+*.pem
+*.key
+.env
+.env.*
+config.toml
+config.local.*
+bridge.secret
+
+# macOS
+.DS_Store
+
+# Go Daemon
+daemon/bin/
+daemon/dist/
+pipid
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Node / TypeScript Pi Extension
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Xcode / iOS App
+DerivedData/
+build/
+*.xcuserdata
+*.xcscmblueprint
+*.xccheckout
+*.ipa
+*.dSYM.zip
+*.dSYM
+Pods/
+.swiftpm/
+.build/
