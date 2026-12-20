@@ -12,7 +12,10 @@ bridge.secret
 # macOS
 .DS_Store
 
-# Go Daemon
+# Go Relay & Daemon
+relay/bin/
+relay/dist/
+pipi-relay
 daemon/bin/
 daemon/dist/
 pipid
@@ -20,6 +23,14 @@ pipid
 *.test
 *.out
 coverage.txt
+
+# Local SQLite & Attachment Caches
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+attachments/
 
 # Node / TypeScript Pi Extension
 node_modules/

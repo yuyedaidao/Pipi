@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "description": "Strict ASCII LF (0x0A) JSONL framing test vectors for Pi RPC stdout parsing. Go readers MUST use bufio.Reader.ReadBytes('\\n') with a 16MB cap and MUST NOT split on U+2028/U+2029 or fail above 64KB.",
+  "cases": [
+    {
+      "name": "unicode_line_and_paragraph_separators_inside_json_string",
+      "rawInput": "{\"type\":\"text_delta\",\"delta\":\"lineA\u2028lineB\u2029lineC\"}\n{\"type\":\"turn_end\",\"stopReason\":\"end_turn\"}\n",
+      "expectedRecords": [
+        {
+          "type": "text_delta",
+          "delta": "lineA\u2028lineB\u2029lineC"
+        },
+        {
+          "type": "turn_end",
+          "stopReason": "end_turn"
+        }
+      ]
+    },
+    {
+      "name": "crlf_trailing_stripped_safely_and_escaped_newline_preserved",
+      "rawInput": "{\"type\":\"tool_output\",\"chunk\":\"col1\\ncol2\"}\r\n{\"type\":\"text_delta\",\"delta\":\"中文测试🚀\"}\n",
+      "expectedRecords": [
+        {
+          "type": "tool_output",
+          "chunk": "col1\ncol2"
+        },
+        {
+          "type": "text_delta",
+          "delta": "中文测试🚀"
+        }
+      ]
+    },
+    {
+      "name": "empty_lines_ignored",
+      "rawInput": "\n\n{\"type\":\"turn_start\"}\n\n",
+      "expectedRecords": [
+        {
+          "type": "turn_start"
+        }
+      ]
+    }
+  ],
+  "largeLineSpec": {
+    "description": "Unit tests MUST dynamically synthesize a single JSONL record larger than 128KB (e.g., 256KB tool output) and verify it parses without bufio.Scanner token-too-long error, while a record exceeding 16MB (16777216 bytes) MUST be rejected safely without OOM.",
+    "mustPassBytes": 262144,
+    "maxAllowedBytes": 16777216
+  }
+}

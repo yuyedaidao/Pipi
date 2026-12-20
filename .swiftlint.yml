@@ -1,0 +1,34 @@
+# Pragmatic Swift 6 SwiftLint configuration for Pipi iOS App
+included:
+  - ios-app
+
+excluded:
+  - ios-app/DerivedData
+  - ios-app/.build
+  - ios-app/Pods
+
+opt_in_rules:
+  - empty_count
+  - force_unwrapping
+  - implicitly_unwrapped_optional
+  - sorted_imports
+
+disabled_rules:
+  - trailing_comma
+  - line_length
+
+force_cast: error
+force_try: error
+force_unwrapping: warning
+
+function_body_length:
+  warning: 80
+  error: 150
+
+type_body_length:
+  warning: 350
+  error: 600
+
+file_length:
+  warning: 500
+  error: 900

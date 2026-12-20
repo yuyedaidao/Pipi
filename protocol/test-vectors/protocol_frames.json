@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "description": "Canonical Pipi v1 JSON frame samples for cross-language Codable / encoding/json / TypeScript round-trip verification.",
+  "qrPairing": {
+    "v": 1,
+    "hostId": "9a1f2b3c-1111-4222-8333-444455556666",
+    "hostName": "MacBook-Pro",
+    "os": "darwin",
+    "relayUrl": "https://relay.pipi.example.com",
+    "directUrl": null,
+    "hostPubKey": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+    "pairCode": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "expiresAt": 1797600300000
+  },
+  "innerMessages": [
+    {
+      "name": "host_hello",
+      "message": {
+        "v": 1,
+        "id": "msg_hello_01",
+        "type": "host.hello",
+        "ts": 1797600000000,
+        "payload": {
+          "deviceId": "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff",
+          "appVersion": "0.1.0",
+          "platform": "ios"
+        }
+      }
+    },
+    {
+      "name": "session_create_with_worktree_and_plan_only",
+      "message": {
+        "v": 1,
+        "id": "msg_create_01",
+        "type": "session.create",
+        "ts": 1797600001000,
+        "payload": {
+          "cwd": "/Users/wyq/Work/Project/2026/Pipi",
+          "title": "并发风险梳理",
+          "mode": "plan_only",
+          "worktree": {
+            "enabled": true,
+            "branch": "pipi/concurrency-audit"
+          },
+          "resumeSessionPath": null,
+          "forceConcurrent": false
+        }
+      }
+    },
+    {
+      "name": "session_follow_up",
+      "message": {
+        "v": 1,
+        "id": "msg_followup_01",
+        "type": "session.follow_up",
+        "sessionId": "sess_abc123",
+        "ts": 1797600002000,
+        "payload": {
+          "text": "完成后顺便跑一遍 go test -race ./..."
+        }
+      }
+    },
+    {
+      "name": "session_ui_request_confirm",
+      "message": {
+        "v": 1,
+        "id": "evt_ui_01",
+        "type": "session.ui_request",
+        "sessionId": "sess_abc123",
+        "ts": 1797600003000,
+        "payload": {
+          "requestId": "ui_01",
+          "kind": "confirm",
+          "title": "确认执行迁移",
+          "message": "将更新本地 SQLite Schema 到 v2，是否继续？",
+          "options": [],
+          "defaultValue": null,
+          "timeoutMs": 300000
+        }
+      }
+    },
+    {
+      "name": "session_ui_response_confirm",
+      "message": {
+        "v": 1,
+        "id": "msg_ui_resp_01",
+        "type": "session.ui_response",
+        "sessionId": "sess_abc123",
+        "ts": 1797600004000,
+        "payload": {
+          "requestId": "ui_01",
+          "cancelled": false,
+          "value": true
+        }
+      }
+    },
+    {
+      "name": "session_updated_summary",
+      "message": {
+        "v": 1,
+        "id": "evt_upd_01",
+        "type": "session.updated",
+        "sessionId": "sess_abc123",
+        "ts": 1797600005000,
+        "payload": {
+          "sessionId": "sess_abc123",
+          "provider": "pi-rpc",
+          "source": "rpc",
+          "mode": "normal",
+          "cwd": "/Users/wyq/Work/Project/2026/Pipi",
+          "worktreePath": null,
+          "projectName": "Pipi",
+          "title": "梳理架构并生成计划",
+          "state": "waiting_review",
+          "model": "claude-sonnet-4-5",
+          "thinkingLevel": "medium",
+          "usage": {
+            "contextTokens": 42000,
+            "contextWindow": 200000,
+            "percent": 21.0
+          },
+          "latestSeq": 128,
+          "pendingReviewId": "pn-abc123",
+          "pendingUIRequestId": null,
+          "updatedAt": 1797600005000
+        }
+      }
+    },
+    {
+      "name": "plannotator_opened",
+      "message": {
+        "v": 1,
+        "id": "evt_plan_01",
+        "type": "plannotator.opened",
+        "sessionId": "sess_abc123",
+        "ts": 1797600006000,
+        "payload": {
+          "reviewId": "pn-abc123",
+          "mode": "plan",
+          "target": "/Users/wyq/Work/Project/2026/Pipi/plan.md",
+          "sessionId": "sess_abc123",
+          "schemeUrl": "pipi-review://pn-abc123/",
+          "openedAt": 1797600006000
+        }
+      }
+    },
+    {
+      "name": "tunnel_http_req",
+      "message": {
+        "v": 1,
+        "id": "msg_tun_01",
+        "type": "tunnel.http_req",
+        "ts": 1797600007000,
+        "payload": {
+          "streamId": "tun_01",
+          "reviewId": "pn-abc123",
+          "method": "GET",
+          "path": "/api/plan",
+          "headers": {
+            "Accept": "application/json"
+          },
+          "bodyBase64": ""
+        }
+      }
+    },
+    {
+      "name": "review_approve_quick",
+      "message": {
+        "v": 1,
+        "id": "msg_approve_01",
+        "type": "review.approve",
+        "ts": 1797600008000,
+        "payload": {
+          "reviewId": "pn-abc123"
+        }
+      }
+    },
+    {
+      "name": "error_cwd_concurrent_active",
+      "message": {
+        "v": 1,
+        "id": "evt_err_01",
+        "type": "error",
+        "ts": 1797600009000,
+        "payload": {
+          "replyTo": "msg_create_01",
+          "code": "CWD_CONCURRENT_ACTIVE",
+          "message": "target directory already has an active running session",
+          "details": {
+            "activeSessionId": "sess_abc123"
+          }
+        }
+      }
+    }
+  ],
+  "apnsPayload": {
+    "aps": {
+      "alert": {
+        "title": "Plan 待审批 · MacBook-Pro",
+        "subtitle": "Pipi",
+        "body": "计划已生成，长按可直接批准或点开批注"
+      },
+      "category": "PIPI_PLAN_REVIEW",
+      "sound": "default",
+      "interruption-level": "time-sensitive",
+      "thread-id": "pipi-9a1f2b3c-sess_abc123"
+    },
+    "pipi": {
+      "v": 1,
+      "event": "plannotator_opened",
+      "hostId": "9a1f2b3c-1111-4222-8333-444455556666",
+      "sessionId": "sess_abc123",
+      "reviewId": "pn-abc123",
+      "deepLink": "pipi://review/9a1f2b3c-1111-4222-8333-444455556666/pn-abc123"
+    }
+  }
+}

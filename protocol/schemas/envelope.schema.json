@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pipi.local/schemas/envelope.schema.json",
+  "title": "Pipi v1 Transport and Control Plane Envelopes",
+  "type": "object",
+  "$defs": {
+    "outerE2EEEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "kind", "from", "to", "epoch", "counter", "ciphertext"],
+      "properties": {
+        "v": { "const": 1 },
+        "kind": { "const": "e2ee" },
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 },
+        "epoch": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "counter": { "type": "integer", "minimum": 1 },
+        "ciphertext": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        }
+      }
+    },
+    "innerEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "id", "type", "ts", "payload"],
+      "properties": {
+        "v": { "const": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "host.hello",
+            "host.status",
+            "ack",
+            "error",
+            "session.list",
+            "session.snapshot",
+            "session.history",
+            "session.history_page",
+            "session.create",
+            "session.attach",
+            "session.detach",
+            "session.get_events",
+            "session.events_page",
+            "session.updated",
+            "session.event",
+            "session.prompt",
+            "session.steer",
+            "session.follow_up",
+            "session.abort",
+            "session.ui_request",
+            "session.ui_response",
+            "session.set_model",
+            "session.set_thinking_level",
+            "session.compact",
+            "session.open_diff_review",
+            "session.close",
+            "plannotator.opened",
+            "plannotator.closed",
+            "review.approve",
+            "tunnel.http_req",
+            "tunnel.http_res",
+            "tunnel.sse_chunk",
+            "tunnel.cancel"
+          ]
+        },
+        "sessionId": { "type": ["string", "null"] },
+        "ts": { "type": "integer", "minimum": 0 },
+        "payload": { "type": "object" }
+      }
+    },
+    "qrPairingPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "hostId", "hostName", "os", "hostPubKey", "pairCode", "expiresAt"],
+      "properties": {
+        "v": { "const": 1 },
+        "hostId": { "type": "string", "minLength": 1 },
+        "hostName": { "type": "string", "minLength": 1 },
+        "os": { "type": "string", "enum": ["darwin", "linux"] },
+        "relayUrl": { "type": ["string", "null"] },
+        "directUrl": { "type": ["string", "null"] },
+        "hostPubKey": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "pairCode": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "expiresAt": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/outerE2EEEnvelope" },
+    { "$ref": "#/$defs/innerEnvelope" },
+    { "$ref": "#/$defs/qrPairingPayload" }
+  ]
+}

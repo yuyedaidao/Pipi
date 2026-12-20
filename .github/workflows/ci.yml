@@ -1,0 +1,98 @@
+name: Pipi CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-base:
+    name: Secrets, Protocol & Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run base verification gates
+        run: ./scripts/verify.sh base
+
+  verify-go:
+    name: Go (relay & daemon)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Go modules exist
+        id: check
+        run: |
+          if [ -f relay/go.mod ] || [ -f daemon/go.mod ]; then
+            echo "has_go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_go=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v5
+        if: steps.check.outputs.has_go == 'true'
+        with:
+          go-version: "1.27"
+      - name: Run Go vet & race tests
+        if: steps.check.outputs.has_go == 'true'
+        run: ./scripts/verify.sh go
+      - name: Run golangci-lint (relay)
+        if: hashFiles('relay/go.mod') != ''
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+          working-directory: relay
+          args: --config=../.golangci.yml
+      - name: Run golangci-lint (daemon)
+        if: hashFiles('daemon/go.mod') != ''
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+          working-directory: daemon
+          args: --config=../.golangci.yml
+
+  verify-ts:
+    name: TypeScript (pi-extension)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check TS package exists
+        id: check
+        run: |
+          if [ -f pi-extension/package.json ]; then
+            echo "has_ts=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_ts=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.has_ts == 'true'
+        with:
+          node-version: "24"
+      - name: Install & verify pi-extension
+        if: steps.check.outputs.has_ts == 'true'
+        working-directory: pi-extension
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+  verify-ios:
+    name: Swift / iOS (ios-app)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check iOS project exists
+        id: check
+        run: |
+          if [ -f ios-app/Package.swift ] || ls ios-app/*.xcodeproj >/dev/null 2>&1; then
+            echo "has_ios=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_ios=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run SwiftLint & tests
+        if: steps.check.outputs.has_ios == 'true'
+        run: ./scripts/verify.sh ios

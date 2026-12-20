@@ -1,0 +1,95 @@
+{
+  "description": "Deterministic cross-language E2EE golden test vectors for Pipi v1 (X25519 + HKDF-SHA256 + AES-256-GCM). Must pass identically in Go (relay/daemon) and Swift (iOS CryptoKit).",
+  "encoding": {
+    "aadFormat": "UTF-8 string: pipi:v1:\u003ckind\u003e:\u003cfrom\u003e:\u003cto\u003e",
+    "binary": "base64url without padding (RFC 4648 Section 5)",
+    "gcmTagLayout": "ciphertext || 16-byte authentication tag (standard Go AEAD.Seal \u0026 CryptoKit combined ciphertext+tag)",
+    "hkdfInfoC2H": "pipi-e2ee-v1-c2h",
+    "hkdfInfoH2C": "pipi-e2ee-v1-h2c",
+    "hkdfSalt": "UTF-8 bytes of pairCode",
+    "nonceFormat": "12 bytes = uint32_be(epoch) || uint64_be(counter)",
+    "proofFormat": "HMAC-SHA256(key=UTF-8(pairCode), msg=UTF-8(hostId + deviceId + base64url(devicePubKey)))"
+  },
+  "frames": [
+    {
+      "direction": "c2h",
+      "envelope": {
+        "ciphertext": "M6cB6MZezYcYp0uB50Uh9w91NCZ9XWABHRXc4DDhG3JAeUVjuTuyARm4g2VKyWJ6hw9LIr3FeFw86f-aatUy3FKaIrHul5whFW_BE4K2JY8YggdnliRRusjGLVZPKRjFCLIomEWdgni4Bnc253sHzDtCGosHTbA2VTQG1--qowqT04awAKLPpVtcHZvl5ZIjEr1r6BZej9jbUePdWeD69Sz-xJ7XbHbhjoQB6u2MG1wwzw",
+        "counter": 42,
+        "epoch": 1,
+        "from": "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff",
+        "kind": "e2ee",
+        "to": "9a1f2b3c-1111-4222-8333-444455556666",
+        "v": 1
+      },
+      "expectedAAD": "pipi:v1:e2ee:7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff:9a1f2b3c-1111-4222-8333-444455556666",
+      "expectedNonceHex": "00000001000000000000002a",
+      "name": "client_to_host_prompt",
+      "plaintext": "{\"v\":1,\"id\":\"msg_01\",\"type\":\"session.prompt\",\"sessionId\":\"sess_abc123\",\"ts\":1797600000000,\"payload\":{\"text\":\"梳理并发风险并输出计划\",\"attachments\":[]}}"
+    },
+    {
+      "direction": "h2c",
+      "envelope": {
+        "ciphertext": "rRgmsDWAtmQvFTLI2Aru2uVn0fzWvpeY9JjUgIUGnaygcfYAd-jNYemk25tsHn3pNI4jHrtljam8s405KbD6hay6_a3--Wk7azoJLMdeQYv9cfxwjqx2FI-mP9onKH2uMkjwg6MTdXx2IMDoZEEnpK3vlZdRsnxmLh_zZps5SVQ6LYwFv2L8U-jsxDHTbIc0VH0XRGZHcyocgatXqKFLx4t-rpxt7572nMGwxYeVAxNfnVkem6_i0pciZeUeXsaXuSEDIPm_koc",
+        "counter": 7,
+        "epoch": 1,
+        "from": "9a1f2b3c-1111-4222-8333-444455556666",
+        "kind": "e2ee",
+        "to": "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff",
+        "v": 1
+      },
+      "expectedAAD": "pipi:v1:e2ee:9a1f2b3c-1111-4222-8333-444455556666:7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff",
+      "expectedNonceHex": "000000010000000000000007",
+      "name": "host_to_client_text_delta",
+      "plaintext": "{\"v\":1,\"id\":\"evt_07\",\"type\":\"session.event\",\"sessionId\":\"sess_abc123\",\"ts\":1797600001234,\"payload\":{\"seq\":7,\"kind\":\"text_delta\",\"turnId\":\"turn_01\",\"data\":{\"delta\":\"你好，Pipi！\"}}}"
+    }
+  ],
+  "negativeCases": [
+    {
+      "baseFrameName": "client_to_host_prompt",
+      "expectedError": "E2EE_DECRYPT_FAILED",
+      "mutatedTo": "00000000-0000-4000-8000-000000000000",
+      "name": "tampered_routing_to_aad_mismatch"
+    },
+    {
+      "baseFrameName": "client_to_host_prompt",
+      "expectedError": "E2EE_DECRYPT_FAILED",
+      "name": "wrong_direction_key",
+      "useKey": "keyH2C"
+    },
+    {
+      "counterSequence": [
+        1,
+        2,
+        2
+      ],
+      "expectedError": "REPLAY_DETECTED",
+      "failAtIndex": 2,
+      "name": "replay_duplicate_counter"
+    },
+    {
+      "counterSequence": [
+        10,
+        9
+      ],
+      "expectedError": "REPLAY_DETECTED",
+      "failAtIndex": 1,
+      "name": "replay_decreasing_counter"
+    }
+  ],
+  "pairing": {
+    "deviceId": "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff",
+    "devicePrivKeyHex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+    "devicePubKeyB64": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+    "hostId": "9a1f2b3c-1111-4222-8333-444455556666",
+    "hostPrivKeyHex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    "hostPubKeyB64": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+    "keyC2HHex": "d5340c0a8b5a2237e91da9fbb33fdb15d001713269becf119d39505246f2b6f3",
+    "keyH2CHex": "b80b56dfb098b6b67c7b8c3958e48fd127279b1a34af9ba9c0566789dd3548e6",
+    "pairCode": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "pairCodeHashHex": "a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e",
+    "proofB64": "8XO4gf-C7wJhEduV5J_JmTO9lWEfOwfra-84uUirCiQ",
+    "sharedSecretHex": "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+  },
+  "version": 1
+}

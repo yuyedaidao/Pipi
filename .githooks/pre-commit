@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pipi pre-commit hook (enable via: make setup-hooks)
+./scripts/verify.sh base

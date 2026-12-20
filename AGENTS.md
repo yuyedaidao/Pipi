@@ -1,0 +1,48 @@
+# AGENTS.md — Pipi Engineering Contract
+
+> Single Source of Truth for ALL AI coding agents and models (Claude Code, Codex, Cursor, Pi, Antigravity, Gemini CLI, etc.) working in `/Users/wyq/Work/Project/2026/Pipi`.
+
+## 1. Session Boot Protocol (Mandatory)
+Before modifying any file, execute this sequence:
+1. Read this file (`AGENTS.md`).
+2. Read `docs/PROGRESS.md` to identify the exact **current atomic Task** and recent handoff notes.
+3. Read the target task definition in `docs/TASKS.md`, plus only the relevant sections of `docs/architecture.md` and `protocol/PROTOCOL.md`.
+4. Implement **exactly one atomic Task** at a time. Stay strictly inside its declared file scope.
+5. Run `make verify` (and task-specific tests) until **100% green**.
+6. Update `docs/PROGRESS.md` (status + concise handoff entry) before finishing.
+
+## 2. Non-Negotiable Architectural Invariants
+Violating any invariant below is a blocking defect. Do NOT "simplify" or bypass them:
+1. **Zero-Knowledge E2EE Relay (`ADR-02`, `ADR-03`)**: `pipi-relay` MUST NEVER decrypt, log, or persist user prompts, code, tool outputs, or Plannotator plans. All business and tunnel frames use `X25519 + HKDF-SHA256 + AES-256-GCM` with monotonic Nonce (`epoch || counter`) and AAD binding.
+2. **APNs `.p8` Isolation (`ADR-05`)**: Apple `.p8` private keys live ONLY on `pipi-relay` (`0600`). NEVER distribute `.p8` to `pipid`, NEVER bundle into `ios-app`, NEVER commit secrets. Push triggers from `pipid` to `pipi-relay` carry ONLY scrubbed metadata (no code/plan text).
+3. **Protocol Single Source of Truth**: Any cross-end field or message change MUST first update `protocol/PROTOCOL.md`, `protocol/schemas/`, and `protocol/test-vectors/` before code changes.
+4. **Cross-Language Golden Vectors**: Go (`daemon/`, `relay/`) and Swift (`ios-app/`) crypto and protocol unit tests MUST load and pass the exact same files in `protocol/test-vectors/` (`e2ee_v1.json`, `jsonl_framing.json`, `protocol_frames.json`).
+5. **Plannotator E2EE Tunnel & Anti-SSRF (`ADR-04`)**: iOS MUST load Plannotator via `WKURLSchemeHandler` (`pipi-review://{reviewId}/`) tunneled over E2EE. `pipid` MUST validate `reviewId` against the active watcher allowlist and forward strictly to `127.0.0.1` only.
+6. **Pi RPC Strict `\n` Framing (`ADR-06`)**: Go code parsing `pi --mode rpc` stdout MUST use `bufio.Reader.ReadBytes('\n')` with a 16MB safety cap. NEVER use `bufio.Scanner` or scanners that split on `U+2028`/`U+2029` or choke at 64KB.
+7. **Workspace Root Sandbox**: `session.create` (`cwd`) and `resumeSessionPath` MUST be canonicalized with `filepath.EvalSymlinks` and verified inside `allowed_roots`.
+8. **ADR Change Gate**: Do NOT silently overturn frozen ADRs (`ADR-01`–`ADR-09` in `docs/architecture.md`) or add heavy third-party dependencies. If genuinely blocked, log the issue in `docs/PROGRESS.md` (`Deviations & Escalations`) and ask the user.
+
+## 3. Target Toolchains & Stack Guardrails
+- **Go (`relay/`, `daemon/`)**: Target **Go 1.27+** (latest stable; use stdlib `crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `crypto/cipher`). Build with `CGO_ENABLED=0`; use pure-Go SQLite (`modernc.org/sqlite`). All tests must pass `go test -race ./...` and `.golangci.yml`.
+- **iOS (`ios-app/`)**: Target **iOS 17.0+ / Swift 6** strict concurrency (`Sendable`, `actor`). Use Apple native `CryptoKit`, `Security` Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), `URLSessionWebSocketTask`, `Speech` (`SFSpeechRecognizer`), and `Swift Testing`. Pass `.swiftlint.yml`.
+- **Pi Extension (`pi-extension/`)**: Minimal TypeScript. When `pipid` is offline, degrade silently with zero console noise and zero latency impact; reconnect with exponential backoff using idempotent `clientSessionKey`.
+
+## 4. Verification Commands (Definition of Done)
+Never claim a task is complete without running and passing:
+- `make verify` — Full repository gate (secrets scan, JSON/Schema/vector validation, doc link check, plus Go/TS/Swift checks for initialized modules).
+- `make verify-go` — `go vet`, `go test -race ./...`, `golangci-lint` (when installed).
+- `make verify-secrets` — Secret & private key leak scanner.
+
+## 5. Key Repository Map
+- `docs/prd.md` — Product scope (MVP vs V1.1 vs Non-goals) and iOS pages.
+- `docs/architecture.md` — ADRs (`ADR-01`–`ADR-09`), module boundaries, security model.
+- `protocol/PROTOCOL.md` — Wire protocol v1 specification.
+- `protocol/schemas/` & `protocol/test-vectors/` — Machine-verifiable schemas & golden vectors.
+- `docs/TASKS.md` — Atomic task breakdown (`P1-01`–`P5-04`) with exact DoD.
+- `docs/PROGRESS.md` — Live task status and cross-session handoff log.
+- `docs/setup-relay.md` / `docs/setup-apns.md` / `docs/setup-tailscale.md` — Deployment guides.
+
+## 6. Git & Handoff Hygiene
+- Use Conventional Commits (`feat(daemon): ...`, `fix(ios): ...`, `docs(protocol): ...`, `chore(ci): ...`).
+- Keep PRs/commits focused on one atomic Task ID (reference `[P1-02]` in commit body or `docs/PROGRESS.md`).
+- Never commit `*.p8`, `*.pem`, `*.key`, `config.toml`, `bridge.secret`, or `*.db*`.
