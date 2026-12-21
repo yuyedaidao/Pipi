@@ -8,6 +8,7 @@
     "hkdfInfoH2C": "pipi-e2ee-v1-h2c",
     "hkdfSalt": "UTF-8 bytes of pairCode",
     "nonceFormat": "12 bytes = uint32_be(epoch) || uint64_be(counter)",
+    "epochRule": "Persisted monotonic uint32 per peer; increment epoch += 1 on every restart/reconnect and enforce strict lexicographical (epoch, counter) growth on receive",
     "proofFormat": "HMAC-SHA256(key=UTF-8(pairCode), msg=UTF-8(hostId + deviceId + base64url(devicePubKey)))"
   },
   "frames": [
@@ -75,6 +76,15 @@
       "expectedError": "REPLAY_DETECTED",
       "failAtIndex": 1,
       "name": "replay_decreasing_counter"
+    },
+    {
+      "epochCounterSequence": [
+        [2, 1],
+        [1, 999]
+      ],
+      "expectedError": "REPLAY_DETECTED",
+      "failAtIndex": 1,
+      "name": "replay_decreasing_epoch_after_restart"
     }
   ],
   "pairing": {

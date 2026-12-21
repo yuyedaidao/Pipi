@@ -6,12 +6,12 @@
 
 ## 1. Current Snapshot
 
-- **Current Phase**: Phase 0（文档冻结 + 跨 Agent 工程治理底座已完成，即将进入 Phase 1）
-- **Last Completed Task**: `P0-HARNESS`（跨 Agent 治理规则、原子任务拆解、黄金 E2EE 测试向量、门禁脚本与 CI）
-- **Next Recommended Task**: **`P1-01`**（初始化 Go 1.27 工程骨架与共享协议模型）
-- **Active Blockers / Prerequisites**:
-  1. 本机 Homebrew Go 当前为 `1.21.0`，开始 `P1-01` 前建议执行 `brew upgrade go` 升级至 **Go 1.27+**（或确认 `GOTOOLCHAIN=auto` 联网自动拉取 Go 1.27）。
-  2. 部署公网 `pipi-relay` 前需准备一台支持 443 TLS 的 VPS 与域名（本地开发测试 `P1-01`~`P1-08` 可先跑本地环回，不阻塞编码）。
+- **Current Milestone**: **M0（文档冻结、工具链升级与技术探针）**
+- **Last Completed Task**: **`M0-01`**（二次产品需求审查优化：升级为纯原生 `PlanReviewView` + 持久化 `epoch` 防重用 + 移除高危锁屏盲审与 HTTP/SSE 隧道 + 重排 M0–M3 垂直切片路线）
+- **Next Recommended Task**: **`M0-02`**（升级本机 Go `1.25.0` → `1.27+` 并核对 VPS/APNs）→ 紧接 **`M0-03`**（Pi RPC & Plannotator `0.29.24` 实测探针）
+- **Active Prerequisites**:
+  1. 本机实测 Go 为 `1.25.0 (darwin/arm64)`，需在 `M0-02` 升级至目标 **Go 1.27+**。
+  2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
 
 ---
 
@@ -19,46 +19,50 @@
 
 | Task ID | 标题 | 状态 | Commit | 备注 |
 | :--- | :--- | :---: | :---: | :--- |
-| `P0-DOCS` | Phase 0 零配置 E2EE 架构、PRD、协议 v1 与部署文档冻结 | `[x]` | pending | 已完成全套 8 份文档对齐 |
-| `P0-HARNESS` | 跨 Agent 治理底座（AGENTS.md / TASKS / 黄金向量 / CI / 门禁） | `[x]` | pending | E2EE 黄金向量已通过 Go + Apple CryptoKit 交叉验算 |
-| `P1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[ ]` | — | 下一个待执行任务 |
-| `P1-02` | E2EE 密码学引擎与跨语言黄金向量验证 | `[ ]` | — | 需跑通 `protocol/test-vectors/e2ee_v1.json` |
-| `P1-03` | `pipi-relay` 配对撮合与零知识 WSS 盲路由 | `[ ]` | — | 含 `/v1/relay/rpc` 锁屏后台短连接 |
-| `P1-04` | `pipid` 配置管理、SQLite 持久化与设备配对 CLI | `[ ]` | — | 纯 Go `modernc.org/sqlite` |
-| `P1-05` | `agent.Provider` 抽象与 `PiRPCProvider` 核心实现 | `[ ]` | — | 需跑通 `jsonl_framing.json` |
-| `P1-06` | Pi JSONL 历史会话树索引、分页快照与 Git Worktree 并发隔离 | `[ ]` | — | — |
-| `P1-07` | Plannotator 监听、E2EE HTTP/SSE 隧道转发与 Diff Review | `[ ]` | — | 严格 `127.0.0.1` 防 SSRF |
-| `P1-08` | 按需防休眠控制器与 Phase 1 端到端集成验收 | `[ ]` | — | — |
-| `P2-01` | Swift 6 Xcode 工程与 `Core/Protocol` + `Core/Crypto` | `[ ]` | — | 需跑通 `e2ee_v1.json` & `protocol_frames.json` |
-| `P2-02` | `RemoteTransport` 抽象与 `RelayWSTransport` 补帧状态机 | `[ ]` | — | — |
-| `P2-03` | 主机列表与零配置二维码 E2EE 配对页 | `[ ]` | — | — |
-| `P2-04` | 会话列表、历史 JSONL 续跑与新建任务流 | `[ ]` | — | 含 Plan-Only & Worktree 提示 |
-| `P2-05` | 流式对话页（33ms 合帧 + Steer/Follow-up + 端侧语音 + UI 弹窗） | `[ ]` | — | — |
-| `P2-06` | 顶栏 Context 用量条 + 模型/Thinking 胶囊 + Diff Review | `[ ]` | — | — |
-| `P2-07` | `PlannotatorReviewView`（`WKURLSchemeHandler` E2EE 隧道） | `[ ]` | — | — |
-| `P3-01` | `pipi-relay` 集中 `.p8` APNs 网关 | `[ ]` | — | — |
-| `P3-02` | `pipid` 脱敏推送触发接入 | `[ ]` | — | — |
-| `P3-03` | iOS 推送注册、锁屏交互式快捷 Approve 与 DeepLink 路由 | `[ ]` | — | — |
-| `P4-01` | `pipid` 本地 `PiBridgeProvider`（127.0.0.1 + 幂等注册） | `[ ]` | — | — |
-| `P4-02` | TypeScript `pi-extension` 静默降级与指数退避重连 | `[ ]` | — | — |
-| `P5-01` | 跨平台交叉编译、保活模板与设备吊销打磨 | `[ ]` | — | — |
-| `P5-02` | 局域网 Bonjour/mDNS 直连快路径与可选 Tailscale 切换 | `[ ]` | — | — |
-| `P5-03` | 截图/图片附件加密上传（`attachments`） | `[ ]` | — | — |
-| `P5-04` | iOS Live Activities 灵动岛 Widget Extension | `[ ]` | — | — |
+| `M0-01` | 同步需求优化文档与协议黄金向量（纯原生审阅 + 持久化 `epoch` + M0–M3 切片） | `[x]` | pending | `make verify` 全绿 |
+| `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[ ]` | — | 下一个待执行任务 |
+| `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[ ]` | — | 锁定真实 API 字段后再开工 M1 |
+| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[ ]` | — | 跑通 `protocol_frames.json` |
+| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[ ]` | — | 跑通 `e2ee_v1.json` |
+| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[ ]` | — | APNs 提前融入 M1 闭环 |
+| `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[ ]` | — | 纯 Go `modernc.org/sqlite` |
+| `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[ ]` | — | 跑通 `jsonl_framing.json` |
+| `M1-06` | Plannotator 监听、原生 JSON 适配器与脱敏推送触发 | `[ ]` | — | 严格 `127.0.0.1` 防 SSRF |
+| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 5G 公网底座就绪 |
+| `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[ ]` | — | 跑通 `e2ee_v1.json` & `protocol_frames.json` |
+| `M1-09` | 会话列表与高性能流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 离线容错 |
+| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点 |
+| `M2-01` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 高频刚需大幅前移 |
+| `M2-02` | Pi JSONL 历史会话树索引、一键续跑与分页快照 | `[ ]` | — | — |
+| `M2-03` | Plan-Only 安全模式 + 同目录并发检测与 Git Worktree 隔离 | `[ ]` | — | — |
+| `M2-04` | Apple 端侧语音听写与 `follow_up` 排队追问 | `[ ]` | — | — |
+| `M2-05` | 对话顶栏上下文控制（Context 条 + 模型/Thinking 胶囊 + `/compact`） | `[ ]` | — | — |
+| `M2-06` | 轻量 Git 状态条与 Diff Review | `[ ]` | — | — |
+| `M3-01` | 跨平台交叉编译、保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | — |
+| `M3-02` | 局域网 Bonjour/mDNS 直连快路径与可选 Tailscale 切换 | `[ ]` | — | — |
+| `M3-03` | 截图/图片附件加密上传（`attachments`） | `[ ]` | — | — |
+| `M3-04` | iOS Live Activities 灵动岛 Widget Extension | `[ ]` | — | — |
 
 ---
 
 ## 3. Session Handoff Log
 
+### 2026-12-21 — Product & Architecture Refinement (`M0-01`)
+- **Completed**:
+  - 二次审查产品需求与技术风险，完成 4 项关键优化并同步更新全套文档与协议向量：
+    1. **ADR-04 升级为纯原生 `PlanReviewView`**：移除 `WKURLSchemeHandler`、HTTP/SSE 隧道（`tunnel.*`）与 `mobile-inject.css`，改用 `review.fetch` / `review.detail` / `review.approve` / `review.deny` 对接 `pipid` 本地 Plannotator JSON 适配器，聚焦原生看 Plan + 段落 Comment + `:::question` 卡片 + 审批；`Diff Review` 移至 `M2-06`。
+    2. **ADR-05 精简安全锁屏通知**：移除高危的锁屏免解锁盲审 Approve 与 `/v1/relay/rpc` 短连接接口，点击通知经 Face ID 直达原生审阅页。
+    3. **ADR-03 加固重启防重放**：明确持久化 `epoch` 自增规则与接收端 `(epoch, counter)` 严格字典序校验，并补充 `e2ee_v1.json` 跨重启降级 `epoch` 负向向量。
+    4. **重塑 M0–M3 垂直切片开发过程**：前置 `M0-03` 实测探针、将 APNs 融入 M1 闭环以尽早达成 Dogfooding、将终端接管（`M2-01`）从 Phase 4 大幅前移、补充离线诊断与输入草稿暂存需求。
+- **Verification**:
+  - `make verify` 全绿（校验 `envelope.schema.json`、`protocol_frames.json`、`e2ee_v1.json` 与全部 Markdown 链接）。
+- **Next Session Notes**:
+  - 执行 `M0-02`（本机 Go `1.25.0` 升级至 `1.27+`）与 `M0-03`（实测本机 `pi --mode rpc` 与 `plannotator 0.29.24` 接口并产出 `docs/spike-findings.md`），随后即可无缝启动 `M1-01`。
+
 ### 2026-12-20 — Phase 0 Freeze & Cross-Agent Harness (`P0-DOCS`, `P0-HARNESS`)
 - **Completed**:
-  - 调研市面手机远程控制 Agent 产品并完成架构升级：由“纯 Tailscale 直连 + 宿主机 `.p8`”升级为“用户零配置 + 零知识 E2EE 中继 (`pipi-relay`) + 集中 APNs 代推 + `WKURLSchemeHandler` (`pipi-review://`) 隧道 + `agent.Provider` + SQLite/JSONL 历史续跑”。
-  - 建立跨 Agent 治理底座：`AGENTS.md`、`CLAUDE.md`、`docs/TASKS.md`、`docs/PROGRESS.md`、`protocol/schemas/`、`protocol/test-vectors/`、`Makefile`、`scripts/verify.sh`、`scripts/check-secrets.sh`、`.golangci.yml`、`.swiftlint.yml`、`.githooks/pre-commit`、`.github/workflows/ci.yml`。
-- **Verification**:
-  - `protocol/test-vectors/e2ee_v1.json` 已通过 Go 与本机 Apple `CryptoKit`（Swift）字节级交叉验算。
-  - `make verify` 全绿。
-- **Next Session Notes**:
-  - 优先升级宿主机 Go 至 **Go 1.27+**（当前 `/opt/homebrew/bin/go` 为 `1.21.0`），然后按 `docs/TASKS.md` 执行 `P1-01`。
+  - 建立零配置 E2EE 中继架构与跨 Agent 治理底座（`AGENTS.md`、黄金向量、`Makefile`、`scripts/verify.sh`、CI）。
+  - `protocol/test-vectors/e2ee_v1.json` 初始密文帧已通过 Go 与本机 Apple `CryptoKit` 字节级交叉验算。
 
 ---
 

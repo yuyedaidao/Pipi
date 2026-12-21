@@ -12,7 +12,7 @@
 - 已激活的付费 Apple Developer Program 账号。
 - 已规划的 App Bundle ID：**`com.wyq.pipi`**。
 - 一台已部署或计划部署 `pipi-relay` 的公网 VPS（见 [docs/setup-relay.md](setup-relay.md)）。
-- 一台用于真机验证锁屏推送与快捷审批的 iPhone。
+- 一台用于真机验证锁屏推送与 DeepLink 跳转的 iPhone。
 
 ---
 
@@ -61,7 +61,7 @@ key_path = "/etc/pipi-relay/keys/apns.p8"
 
 ---
 
-## 第四步：Xcode 工程侧配置与锁屏快捷审批（Phase 2 / Phase 3）
+## 第四步：Xcode 工程侧配置与安全推送路由（M1-08 / M1-10）
 
 在创建 `Pipi` Xcode 工程时（Bundle ID：`com.wyq.pipi`）：
 1. **Signing & Capabilities** → 点击 `+ Capability` 添加：
@@ -73,11 +73,8 @@ key_path = "/etc/pipi-relay/keys/apns.p8"
 3. **自动区分推送环境（避免 `BadDeviceToken`）**：
    - iOS 端在调用 `POST /v1/push/register` 上报 `deviceToken` 时，通过 `#if DEBUG` 自动附带 `apnsEnv: "sandbox"`，Release / TestFlight 构建附带 `"production"`；
    - `pipi-relay` 按设备记录的 `apnsEnv` 自动路由至 `api.sandbox.push.apple.com` 或 `api.push.apple.com`。
-4. **注册交互式通知类别（锁屏一键 Approve）**：
-   - App 启动时向 `UNUserNotificationCenter` 注册 `PIPI_PLAN_REVIEW` 类别：
-     - `APPROVE_ACTION`（标题：「直接批准」，`options: []` — **无需解锁、后台执行**）；
-     - `OPEN_ACTION`（标题：「查看并批注」，`options: [.foreground]` — 解锁进入 `PlannotatorReviewView`）。
-   - 后台收到 `APPROVE_ACTION` 时，App 从 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）读取对应主机的 E2EE 密钥，通过 `POST /v1/relay/rpc` 发送单包加密 `review.approve` 指令，在 1~2 秒内安全放行本地 Plannotator。
+4. **锁屏通知安全打开策略**：
+   - 不提供高危的锁屏免解锁后台盲审按钮；点击 `PIPI_PLAN_REVIEW` 通知经 Face ID / 解锁认证后，通过 `pipi://review/{hostId}/{reviewId}` 毫秒级直达纯原生 `PlanReviewView` 查看计划正文后再点击批准或带批注退回。
 
 ---
 
@@ -89,4 +86,3 @@ key_path = "/etc/pipi-relay/keys/apns.p8"
 | `InvalidProviderToken` | `TeamID` / `KeyID` 填错，或 VPS 系统时钟偏差 > 1 小时 | 核对中继 `config.toml` 并确认 VPS 已开启 NTP 对时 |
 | `TopicDisallowed` | `apns-topic` 与 `.p8` 所属 Team 或 App ID 不匹配 | 确认 `bundle_id = "com.wyq.pipi"` 且已在开发者后台开启 Push Notifications |
 | `Unregistered` | 用户卸载重装 App 或关闭通知导致旧 Token 失效 | `pipi-relay` 收到 HTTP `410` 时自动清理该失效 `deviceToken` |
-| 锁屏点「直接批准」无响应 | Keychain 访问级别误设为 `WhenUnlocked`，导致锁屏后台读不到 E2EE 密钥 | 确认 Keychain 项属性为 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` |

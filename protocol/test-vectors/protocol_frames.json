@@ -137,41 +137,75 @@
         "payload": {
           "reviewId": "pn-abc123",
           "mode": "plan",
+          "title": "登录模块并发改造计划",
           "target": "/Users/wyq/Work/Project/2026/Pipi/plan.md",
           "sessionId": "sess_abc123",
-          "schemeUrl": "pipi-review://pn-abc123/",
           "openedAt": 1797600006000
         }
       }
     },
     {
-      "name": "tunnel_http_req",
+      "name": "review_fetch",
       "message": {
         "v": 1,
-        "id": "msg_tun_01",
-        "type": "tunnel.http_req",
+        "id": "msg_review_fetch_01",
+        "type": "review.fetch",
         "ts": 1797600007000,
         "payload": {
-          "streamId": "tun_01",
-          "reviewId": "pn-abc123",
-          "method": "GET",
-          "path": "/api/plan",
-          "headers": {
-            "Accept": "application/json"
-          },
-          "bodyBase64": ""
+          "reviewId": "pn-abc123"
         }
       }
     },
     {
-      "name": "review_approve_quick",
+      "name": "review_detail",
+      "message": {
+        "v": 1,
+        "id": "evt_review_detail_01",
+        "type": "review.detail",
+        "ts": 1797600007100,
+        "payload": {
+          "replyTo": "msg_review_fetch_01",
+          "reviewId": "pn-abc123",
+          "mode": "plan",
+          "title": "登录模块并发改造计划",
+          "target": "/Users/wyq/Work/Project/2026/Pipi/plan.md",
+          "markdown": "# 改造计划\n\n## 1. 隔离方案\n使用 actor 保护 Token 刷新状态。",
+          "canApprove": true,
+          "existingAnnotations": []
+        }
+      }
+    },
+    {
+      "name": "review_deny_with_comments",
+      "message": {
+        "v": 1,
+        "id": "msg_review_deny_01",
+        "type": "review.deny",
+        "ts": 1797600007500,
+        "payload": {
+          "reviewId": "pn-abc123",
+          "summary": "方向没问题，请补充重入测试后再执行",
+          "comments": [
+            {
+              "blockId": "b_02",
+              "quote": "使用 actor 保护 Token 刷新状态。",
+              "comment": "请补一条并发重入单元测试"
+            }
+          ],
+          "answers": []
+        }
+      }
+    },
+    {
+      "name": "review_approve_with_note",
       "message": {
         "v": 1,
         "id": "msg_approve_01",
         "type": "review.approve",
         "ts": 1797600008000,
         "payload": {
-          "reviewId": "pn-abc123"
+          "reviewId": "pn-abc123",
+          "note": "批准执行，记得跑完单测"
         }
       }
     },
@@ -198,7 +232,7 @@
       "alert": {
         "title": "Plan 待审批 · MacBook-Pro",
         "subtitle": "Pipi",
-        "body": "计划已生成，长按可直接批准或点开批注"
+        "body": "计划已生成，点击解锁查看并进行批注或批准"
       },
       "category": "PIPI_PLAN_REVIEW",
       "sound": "default",

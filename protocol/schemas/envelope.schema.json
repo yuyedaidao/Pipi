@@ -59,11 +59,10 @@
             "session.close",
             "plannotator.opened",
             "plannotator.closed",
+            "review.fetch",
+            "review.detail",
             "review.approve",
-            "tunnel.http_req",
-            "tunnel.http_res",
-            "tunnel.sse_chunk",
-            "tunnel.cancel"
+            "review.deny"
           ]
         },
         "sessionId": { "type": ["string", "null"] },

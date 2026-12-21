@@ -6,13 +6,13 @@
 | :--- | :--- | :--- | :--- |
 | **ADR-01** | 宿主机 Daemon 与中继语言 | **Go 1.27+** 单文件跨平台构建（`pipid` + `pipi-relay`） | Swift 无法跑在 Linux 开发机与 VPS；TS/Bun 需绑定运行时且内存与单文件分发不如 Go；Rust 初期开发成本偏高 |
 | **ADR-02** | 网络穿透与零配置传输 | **零知识 E2EE 中继 (`pipi-relay`, Go 单文件部署 VPS，WSS 443)** 作为默认零配置主通道 + **`RemoteTransport` 抽象**保留局域网 mDNS / Tailscale 可选直连 | 仅依赖 Tailscale 会导致 iOS 单 VPN 槽位与 Loon/Surge/Clash 等代理 App 互斥，且要求最终用户自行安装配置 VPN；仅依赖 Cloudflare Tunnel 要求用户自备域名 |
-| **ADR-03** | 端到端加密模型（E2EE） | 配对阶段 **X25519 ECDH + HKDF-SHA256** 派生对称密钥，所有业务帧与隧道流量走 **AES-256-GCM**（单调 Nonce 防重放） | 仅靠中继 TLS 终止会使中继服务器可窥探用户代码、Prompt 与 Plan，隐私红线不可接受 |
-| **ADR-04** | Plannotator 移动化与防白屏 | iOS 原生 **`WKURLSchemeHandler` (`pipi-review://{reviewId}/`)** 将 HTTP/SSE 请求打包进 E2EE 通道转发至 `pipid` 本地转发 + `WKUserScript` 注入 `mobile-inject.css` | 带子路径的 `/proxy/plannotator/{id}/*` 反向代理在 SPA 发起根绝对路径（`/api/*`、`/assets/*`）请求时极易白屏或 404，且经中继明文反代违背 E2EE；全原生重写 Plannotator 工作量过大（3~5 倍） |
-| **ADR-05** | 后台推送唤醒与隐私边界 | **`pipi-relay` 集中托管 `.p8` Auth Key 直推 Apple APNs（HTTP/2）**，宿主机仅发送**极简脱敏元数据**（不含代码与 Plan 正文）；支持锁屏交互式快捷 Approve（后台唤醒 iOS 走 E2EE 发送审批） | 宿主机各自配置 `.p8` 无法分发给普通用户，且绝不可将开发者 `.p8` 打包进客户端；Notification Service Extension 端侧解密增加工程复杂度，对脱敏事件名收益有限 |
-| **ADR-06** | Agent 引擎解耦与双模式融合 | 抽象 **`agent.Provider` 接口**；V1 实现 `PiRPCProvider`（`pi --mode rpc`，含 `extension_ui_request` 与 `follow_up`）+ `PiBridgeProvider`（终端 `pi-extension`） | 硬编码绑定 Pi 具体结构体会导致未来接入 ACP（Claude Code / Codex / OpenCode）时协议与客户端大改；纯 PTY 镜像在手机小屏体验差且无法结构化联动 |
-| **ADR-07** | 本地持久化与历史会话恢复 | 宿主机引入纯 Go **SQLite（`modernc.org/sqlite`）** 存设备密钥/游标/审计日志，并只读索引 Pi 原生 `~/.pi/agent/sessions/*.jsonl` 会话树，配合**分页快照拉取** | 纯内存环形缓冲在 `pipid` 重启/升级后会丢失全部状态；重连时经 WS 全量灌回大历史会导致手机端卡顿断连 |
-| **ADR-08** | 并发隔离与宿主机防休眠 | 同目录并发创建任务时检测提示并支持一键 **Git Worktree 隔离**；`pipid` 内置**按需防休眠**（有活跃/待审会话时持有 macOS 断言，空闲自动释放） | 允许同目录无提示并发写极易互相覆盖代码；手工运行全局 `caffeinate` 导致 Mac 无法正常节能休眠且违背零配置原则 |
-| **ADR-09** | 客户端形态 | 原生 iOS（**Swift 6 + SwiftUI**，局部桥接 UIKit `WKWebView` + `Speech` 端侧听写），Bundle ID `com.wyq.pipi`，iOS 17.0+ | 优先保障流式渲染帧率、Keychain 与锁屏后台交互推送集成、端侧语音零延迟与低内存 |
+| **ADR-03** | 端到端加密与防重放模型（E2EE） | 配对阶段 **X25519 ECDH + HKDF-SHA256** 派生双向对称密钥，所有业务帧走 **AES-256-GCM**（AAD 绑定路由）；**Nonce 为持久化递增 `epoch(4B)` ‖ 连接内递增 `counter(8B)`**，接收端校验 `(epoch, counter)` 严格字典序递增 | 仅靠中继 TLS 终止会使中继可窥探代码与 Plan；不持久化 `epoch` 会导致进程重启后 Nonce 归零引发致命 AES-GCM Nonce 重用或误报重放；每帧落盘 `counter` 会拖垮流式性能 |
+| **ADR-04** | Plannotator 移动化方案 | **`pipid` 本地 JSON 适配器**（隔离调用 `GET /api/plan`、`POST /api/approve`、`POST /api/deny`）+ **iOS 纯原生 SwiftUI `PlanReviewView`**（Markdown 分块渲染 + 段落/全文 Comment + `:::question` 原生卡片），经 3 条极简 E2EE 消息通信；Diff Review 延至 M2 | WebView + `WKURLSchemeHandler` 存在 WebKit 丢弃 `fetch(POST)` Body 与 SSE 兼容风险，且需要整套 HTTP/SSE 隧道协议与脆弱的移动端 CSS 注入；手机端只需聚焦看计划、简单批注与审批，纯原生体验和速度全面胜出 |
+| **ADR-05** | 后台推送唤醒与安全边界 | **`pipi-relay` 集中托管 `.p8` Auth Key 直推 Apple APNs（HTTP/2）**，宿主机仅发送**极简脱敏元数据**；点击锁屏通知经 Face ID / 解锁通过 `pipi://` DeepLink 秒进原生 `PlanReviewView` | 宿主机各自配置 `.p8` 无法分发给普通用户；锁屏免解锁后台盲审 Approve（`/v1/relay/rpc`）对拥有宿主机 `bash` 权限的 Agent 风险过高，且额外引入后台并发 Nonce 同步复杂度 |
+| **ADR-06** | Agent 引擎解耦与双模式融合 | 抽象 **`agent.Provider` 接口**；M1 实现 `PiRPCProvider`（`pi --mode rpc`，含 `extension_ui_request`），M2 首位实现 `PiBridgeProvider`（终端 `pi-extension`） | 硬编码绑定 Pi 具体结构体会导致未来接入 ACP（Claude Code / Codex / OpenCode）时协议与客户端大改；纯 PTY 镜像在手机小屏体验差且无法结构化联动 |
+| **ADR-07** | 本地持久化与历史会话恢复 | 宿主机引入纯 Go **SQLite（`modernc.org/sqlite`）** 存设备公钥/持久化 `epoch`/事件游标/审计日志；M2 只读索引 Pi 原生 `~/.pi/agent/sessions/*.jsonl` 会话树并支持分页快照 | 纯内存状态在 `pipid` 重启/升级后会丢失设备配对、Nonce 代际与会话游标；重连时全量灌回大历史会拖垮手机主线程 |
+| **ADR-08** | 并发隔离与宿主机防休眠 | `pipid` M1 即内置**按需防休眠**（有活跃/待审会话时持有 macOS 断言，空闲自动释放）；M2 增加同目录并发检测与一键 **Git Worktree 隔离** | 手工运行全局 `caffeinate` 违背零配置且费电；允许同目录无提示并发写极易互相覆盖代码 |
+| **ADR-09** | 客户端形态 | 原生 iOS（**Swift 6 + SwiftUI** + Apple 原生 `CryptoKit` / `Keychain` / `Speech`），Bundle ID `com.wyq.pipi`，iOS 17.0+，零重型第三方依赖 | 优先保障流式渲染帧率、Plan 毫秒级原生渲染、Keychain 与 APNs DeepLink 深度集成 |
 
 ---
 
@@ -21,13 +21,13 @@
 ```mermaid
 flowchart TB
     subgraph Client["iPhone (com.wyq.pipi)"]
-        AppState["AppState / HostManager"]
-        CryptoIOS["E2EE Engine (CryptoKit X25519 + AES-GCM)"]
+        AppState["AppState / HostManager / DraftStore"]
+        CryptoIOS["E2EE Engine (CryptoKit + Persistent Epoch)"]
         TransportIOS["RemoteTransport (RelayWSTransport / DirectTransport)"]
-        ChatUI["ChatView (33ms Delta Coalescer + Apple Speech + UI Sheet)"]
-        ReviewWV["PlannotatorReviewView (WKWebView + WKURLSchemeHandler)"]
-        Keychain["iOS Keychain (设备私钥 / 会话密钥)"]
-        PushRouter["UNUserNotificationCenter (DeepLink + 锁屏后台 Approve)"]
+        ChatUI["ChatView (33ms Delta Coalescer + UI Sheet)"]
+        PlanUI["PlanReviewView (纯原生 Markdown + 段落 Comment + :::question)"]
+        Keychain["iOS Keychain (设备私钥 / 会话密钥 / Epoch)"]
+        PushRouter["UNUserNotificationCenter (Face ID -> DeepLink)"]
     end
 
     subgraph RelayBox["pipi-relay (开发者托管 / 可自托管 Go 单文件 VPS)"]
@@ -39,18 +39,18 @@ flowchart TB
     subgraph Host["宿主机 (macOS / Linux)"]
         subgraph Pipid["Go Daemon: pipid"]
             TransportGo["Relay Outbound Client + 可选 LAN/Tailscale Listener"]
-            CryptoGo["E2EE Engine (X25519 + AES-GCM)"]
-            Hub["Session Hub + 内存热缓冲 + 分页快照"]
-            SQLite["SQLite Store (devices / cursors / audit)"]
+            CryptoGo["E2EE Engine (X25519 + AES-GCM + Persistent Epoch)"]
+            Hub["Session Hub + 内存热缓冲 + 补帧/分页"]
+            SQLite["SQLite Store (devices / epochs / cursors / audit)"]
             Provider["agent.Provider 接口"]
-            PiRPC["PiRPCProvider (pi --mode rpc + Worktree)"]
-            PiBridge["PiBridgeProvider (127.0.0.1 幂等 Bridge)"]
-            HistoryIdx["Pi JSONL 会话树只读索引"]
-            Watcher["Plannotator Watcher + 本地 HTTP/SSE 转发器"]
+            PiRPC["PiRPCProvider (pi --mode rpc)"]
+            PiBridge["PiBridgeProvider (127.0.0.1 幂等 Bridge, M2)"]
+            HistoryIdx["Pi JSONL 会话树只读索引 (M2)"]
+            PlanAdapter["Plannotator Watcher + 本地 JSON 适配器"]
             SleepGuard["按需防休眠控制器 (caffeinate 断言)"]
         end
 
-        PiSub["子进程: pi --mode rpc"]
+        PiSub["子进程: /Users/wyq/.local/bin/pi --mode rpc"]
         PiTerm["用户终端: pi + @pipi/remote-bridge"]
         PlanHTTP["Plannotator 本地服务 (127.0.0.1:random)"]
     end
@@ -60,8 +60,8 @@ flowchart TB
     AppState --- Keychain
     AppState --- CryptoIOS
     ChatUI --- CryptoIOS
-    ReviewWV --- CryptoIOS
-    PushRouter --- CryptoIOS
+    PlanUI --- CryptoIOS
+    PushRouter --> PlanUI
     CryptoIOS <--> TransportIOS
 
     TransportIOS <-->|"WSS 443 E2EE 密文"| RelayWS
@@ -72,7 +72,7 @@ flowchart TB
 
     TransportGo <--> CryptoGo
     CryptoGo <--> Hub
-    CryptoGo <--> Watcher
+    CryptoGo <--> PlanAdapter
     Hub <--> SQLite
     Hub <--> Provider
     Hub <--> HistoryIdx
@@ -81,8 +81,8 @@ flowchart TB
     Provider --> PiBridge
     PiRPC <--> PiSub
     PiBridge <--> PiTerm
-    Watcher -->|"plannotator sessions --json / review"| PlanHTTP
-    Watcher -->|"脱敏事件触发"| RelayAPNs
+    PlanAdapter -->|"sessions --json + GET /api/plan + POST /api/approve|/deny"| PlanHTTP
+    PlanAdapter -->|"脱敏事件触发"| RelayAPNs
     Hub -->|"脱敏事件触发 (UI 阻塞/完成/报错)"| RelayAPNs
     RelayAPNs --> Apple
     Apple --> PushRouter
@@ -92,34 +92,35 @@ flowchart TB
 
 ## 3. 零知识中继服务（`pipi-relay`）设计
 
-`relay/` 是一个**极简、无业务状态、零知识**的单文件 Go 服务（约 600~800 行代码），部署在开发者自有 VPS（或由用户一键自托管），仅承担三项职责：
+`relay/` 是一个**极简、无业务状态、零知识**的单文件 Go 服务（约 500~700 行代码），部署在开发者自有 VPS（或由用户一键自托管），仅承担三项职责：
 
 1. **配对撮合（`/v1/pair/*`）**：
    - `pipid pair` 向中继申请临时配对槽位（5 分钟 TTL、最多尝试 3 次即毁），并在本地终端打印包含 `relayUrl`、`hostId`、`pairCode` 与 **宿主机静态 X25519 公钥（`hostPubKey`）** 的二维码。
-   - iOS 扫码后将自身生成的 `devicePubKey`、`deviceId`、`deviceName` 及经 `pairCode` 认证的配对包投递至中继；`pipid` 校验 `pairCode` 成功后落盘 `devicePubKey` 并返回中继认证凭证。
+   - iOS 扫码后将自身生成的 `devicePubKey`、`deviceId`、`deviceName` 及经 `pairCode` 认证的配对包投递至中继；`pipid` 校验 `pairCode` 成功后落盘 `devicePubKey` 并确认签发中继接入令牌。
    - **密钥绝不落地中继**：中继仅透传双方公钥与认证标签，无法计算 ECDH 共享密钥。
-2. **E2EE 密文盲路由（`GET /v1/ws` + `POST /v1/relay/send`）**：
-   - 宿主机 `pipid` 与 iPhone 客户端均以**出站 WSS 443** 连接到 `pipi-relay`（无需开放任何宿主机入站端口，天然穿透 NAT 与公司防火墙，且与 iPhone 上任何代理 App 零冲突）。
-   - 中继仅解析外层明文信封（`from`、`to`、`kind`、`msgId`），按 `hostId` ↔ `deviceId` 转发内层 `ciphertext`（AES-256-GCM 密文），不持久化聊天记录与代码。
-   - 额外提供轻量的短连接接口 `POST /v1/relay/rpc`（单次 E2EE 请求-响应），专供 **iOS 锁屏快捷 Approve 后台唤醒**使用，避免为了点一下“批准”还要冷启动建立整条长连接。
-3. **集中 APNs Push Gateway（`POST /v1/push/notify`）**：
+2. **E2EE 密文盲路由（`GET /v1/ws`）**：
+   - 宿主机 `pipid` 与 iPhone 客户端均以**出站 WSS 443** 连接到 `pipi-relay`（无需开放宿主机入站端口，天然穿透 NAT 与防火墙，且与 iPhone 上任何代理 App 零冲突）。
+   - 中继仅解析外层明文信封（`from`、`to`、`kind`、`epoch`、`counter`），按 `hostId` ↔ `deviceId` 转发内层 `ciphertext`（AES-256-GCM 密文），不持久化聊天记录与代码；当目标宿主机离线时返回 `HOST_OFFLINE` 并附带宿主机 `lastSeenAt` 供客户端做离线诊断。
+3. **集中 APNs Push Gateway（`POST /v1/push/register` & `POST /v1/push/notify`）**：
    - 仅 `pipi-relay` 持有苹果后台下载的 `AuthKey_XXXX.p8`（权限 `0600`），通过 Go 标准库 `crypto/ecdsa` 签发并缓存 ES256 JWT（45 分钟自动刷新），使用 HTTP/2 直连 Apple Sandbox / Production APNs。
-   - 设备与 `deviceToken`、`apnsEnv`（`sandbox` / `production`）注册关系保存在中继轻量 SQLite 中；`pipid` 触发推送时需携带配对时颁发的 `pushCapabilityToken`，且仅允许传递**脱敏白名单字段**（`hostName`、`projectName`、`eventType`、`hostId`、`sessionId`、`reviewId`），严格禁止大文本与代码正文经由推送网关。
+   - 设备与 `deviceToken`、`apnsEnv`（`sandbox` / `production`）注册关系保存在中继轻量 SQLite 中；`pipid` 触发推送时仅允许传递**脱敏白名单字段**（`hostName`、`projectName`、`event`、`hostId`、`sessionId`、`reviewId`、`requestId`），严格禁止任何代码、Prompt 与 Plan 正文进入推送网关。
 
 ---
 
 ## 4. 宿主机 Go Daemon（`pipid`）核心模块设计
 
-### 4.1 端到端加密与传输层（`internal/crypto/` & `internal/transport/`）
-- **密钥派生**：每个已配对设备与宿主机共享一对独立密钥：
-  - 配对时基于 `X25519(hostPriv, devicePub)` + `HKDF-SHA256(salt=pairCode, info="pipi-e2ee-v1")` 派生双向独立的发送/接收密钥（`key_c2h`、`key_h2c`），防止反射攻击。
-  - 每条帧使用 `AES-256-GCM`，12 字节 Nonce 由 `epoch(4B) || counter(8B)` 严格单调递增构成，AAD 绑定外层路由元信息（`v || from || to || kind`），防止中继篡改路由或重放帧。
-- **多传输通路抽象**：
-  - 默认出站连接 `pipi-relay`（可配置默认官方中继或自托管 URL）；
-  - 可选开启局域网 mDNS 广播（`_pipi._tcp`）或 Tailscale 监听（Phase 5），所有通道共用同一套 E2EE 加密帧，业务层零感知。
+### 4.1 端到端加密、持久化 `epoch` 与传输层（`internal/crypto/` & `internal/transport/`）
+- **密钥派生**：每个已配对设备与宿主机共享一对独立双向密钥：
+  - 基于 `X25519(hostPriv, devicePub)` + `HKDF-SHA256(salt=pairCode, info="pipi-e2ee-v1-c2h" / "pipi-e2ee-v1-h2c")` 派生 `key_c2h` 与 `key_h2c`，防止反射攻击。
+- **防重启 Nonce 重用规则（关键安全设计）**：
+  - 每条帧使用 `AES-256-GCM`，12 字节 Nonce 为 `uint32_be(epoch) || uint64_be(counter)`，AAD 绑定外层路由元信息（`pipi:v1:<kind>:<from>:<to>`）。
+  - **发送端**：每个已配对的对端维护一个持久化的 `send_epoch`（`pipid` 存 SQLite，iOS 存 Keychain）。每次进程启动或新建立一次会话连接时，执行 **`send_epoch += 1` 并持久化落盘一次**，连接内 `counter` 从 `1` 开始纯内存单调递增。
+  - **接收端**：维护持久化/内存的 `(last_recv_epoch, last_recv_counter)`，仅接受满足 **`(epoch > last_recv_epoch) || (epoch == last_recv_epoch && counter > last_recv_counter)`** 的帧，否则直接拒绝并返回 `REPLAY_DETECTED`。
+  - 既避免了每帧写盘的性能损耗，又 **100% 杜绝进程重启后同密钥同 Nonce 重用**。
+- **多传输通路抽象**：默认出站连接 `pipi-relay`（可配置官方默认或自托管 URL）；M3 支持局域网 mDNS（`_pipi._tcp`）与可选 Tailscale 直连，所有通道共享同一套 E2EE 帧。
 
 ### 4.2 `agent.Provider` 抽象与双模式融合（`internal/agent/`）
-为避免被单一工具锁死、面向未来 **ACP (Agent Client Protocol)** 生态演进，宿主机将 Agent 驱动层抽象为统一接口：
+面向未来 **ACP (Agent Client Protocol)** 演进，宿主机将 Agent 驱动层抽象为统一接口：
 
 ```go
 type Provider interface {
@@ -142,45 +143,38 @@ type SessionHandle interface {
 }
 ```
 
-V1 实现两个 Provider：
-1. **`PiRPCProvider`（`internal/agent/pi_rpc.go`）**：
+V1 分两步实现两个 Provider：
+1. **`PiRPCProvider`（M1 基础版，M2 增强）**：
    - 驱动 `/Users/wyq/.local/bin/pi --mode rpc`（路径可配置）。
    - **工作目录白名单**：`session.create` 传入的 `cwd` 必须经 `filepath.EvalSymlinks` 规范化并确认位于 `allowed_roots` 内，严禁 `..` 路径穿越。
-   - **可选 `Plan-Only` 安全模式**：创建会话时支持 `mode: "plan_only"`，通过注入系统提示/工具策略参数限制高危写操作与破坏性命令，适合外出只做调研与出计划。
-   - **同目录并发检测与 Git Worktree 隔离**：创建任务前检测同一 `cwd` 是否已有 `running` 会话；若存在，返回并发提示或根据请求参数 `worktree: { enabled: true, branch?: "..." }` 自动执行 `git worktree add` 分配隔离目录并在关闭/归档时提供清理。
    - **强制环境变量**：注入 `PLANNOTATOR_BROWSER=none` 与 `PLANNOTATOR_ORIGIN=pi`。
-   - **严格 `\n` JSONL 分帧**：使用 `bufio.Reader.ReadBytes('\n')`（上限 16MB 防 OOM），避免通用行扫描器把 `U+2028`/`U+2029` 误拆或触发 64KB 缓冲截断。
-   - **双向 UI 交互透传**：监听 Pi RPC 的 `extension_ui_request`（`confirm` / `select` / `input`），转为标准 `session.ui_request` 推送给 iPhone；若当前无活跃客户端在线，立即经 `pipi-relay` 发送脱敏 APNs 提醒；收到手机 `session.ui_response` 后写回 Pi stdin，彻底消除远程死锁。
-   - **进程组优雅回收**：关闭会话或 `pipid` 退出时先向进程组发 `SIGINT`，3s 超时后发 `SIGKILL`，杜绝孤儿 `pi` / `bash` 子进程。
-2. **`PiBridgeProvider`（`internal/agent/pi_bridge.go` + `pi-extension/`）**：
+   - **严格 `\n` JSONL 分帧**：使用 `bufio.Reader.ReadBytes('\n')`（上限 16MB 防 OOM），避免通用行扫描器把 `U+2028`/`U+2029` 误拆或触发 64KB 截断。
+   - **双向 UI 交互透传**：监听 Pi RPC 的 `extension_ui_request`（`confirm` / `select` / `input`），转为标准 `session.ui_request` 推送给 iPhone；若无客户端在线，立即经 `pipi-relay` 发送脱敏 APNs 提醒；收到 `session.ui_response` 后写回 Pi stdin。
+   - **进程组优雅回收**：关闭会话或 `pipid` 退出时先向进程组发 `SIGINT`，3s 超时后发 `SIGKILL`。
+   - **M2 增强能力**：`Plan-Only` 安全模式、同目录并发检测与 `git worktree add` 隔离、`follow_up`、`set_model`/`set_thinking_level`/`compact`。
+2. **`PiBridgeProvider`（M2-01 首位交付，配合 `pi-extension/`）**：
    - 仅监听 `127.0.0.1:<bridgePort>`（或 `0600` Unix Socket），鉴权密钥存于 `~/.config/pipi/bridge.secret`（`0600`）。
-   - `pi-extension` 采用**指数退避静默重连**（`pipid` 未启动时零报错、零耗时；后启动 `pipid` 也能自动上线），并在 `bridge.register` 中携带基于 Pi 会话文件路径生成的稳定 `clientSessionKey`，保证 `pipid` 重启后幂等复用同一 `sessionId`。
+   - `pi-extension` 采用**指数退避静默重连**（`pipid` 未启动时零报错、零耗时），携带基于 Pi 会话文件路径生成的稳定 `clientSessionKey` 实现幂等复用。
 
-### 4.3 纯 Go SQLite 持久化、Pi JSONL 历史索引与分页快照（`internal/store/`）
-- **SQLite 存储（`modernc.org/sqlite`，零 CGO 便于交叉编译）**：
-  - 持久化 `paired_devices`（设备 ID、X25519 公钥、状态/吊销标记）、`sessions` 元数据与单调 `seq` 游标、`session_events` 近期热事件表（支持按 `beforeSeq` 分页查询）、`push_dedup` 去重记录与 `audit_logs` 操作审计表。
-  - `pipid` 重启或升级后，已配对设备与历史会话索引完好无损。
-- **Pi 原生 JSONL 会话树只读索引（`internal/store/pi_history.go`）**：
-  - 扫描 `~/.pi/agent/sessions/` 下的 JSONL 文件，按 `parentId` 树形拓扑解析当前活跃分支的摘要、项目目录与最后活跃时间（不将其误当作线性日志）。
-  - 支持手机端拉取历史列表，并在 `session.create` 传入 `resumeSessionPath` 时，以 Pi 原生恢复参数启动 `pi --mode rpc` 续跑历史任务。
-- **断线补帧与分页拉取**：
-  - 短时断线通过 `session.attach(lastSeq)` 增量回放；
-  - 离线过久返回 `SNAPSHOT_REQUIRED`，客户端按需分页调用 `session.get_events(beforeSeq, limit=50)`，避免大历史消息瞬间打爆 WebSocket 与手机主线程。
+### 4.3 纯 Go SQLite 持久化与历史恢复（`internal/store/`）
+- **SQLite 存储（`modernc.org/sqlite`，`CGO_ENABLED=0`）**：
+  - 持久化 `paired_devices`（设备 ID、X25519 公钥、持久化 `send_epoch`/`recv_epoch`、吊销状态）、`sessions` 元数据与 `seq` 游标、`session_events` 近期热事件表、`push_dedup` 去重记录与 `audit_logs` 审计表。
+- **Pi 原生 JSONL 会话树只读索引（M2-02）**：
+  - 扫描 `~/.pi/agent/sessions/` 下的 JSONL 文件，按 `parentId` 树形拓扑解析当前活跃分支，支持 `session.history` 与 `resumeSessionPath` 续跑及 `session.get_events(beforeSeq, limit)` 分页拉取。
 
-### 4.4 Plannotator 监听、E2EE 隧道转发与一键 Diff Review（`internal/plannotator/`）
+### 4.4 Plannotator 监听与本地 JSON 适配器（`internal/plannotator/`）
+严格隔离上游依赖，所有对 Plannotator 本地服务的 HTTP 调用全部收口在一个包内（`internal/plannotator/`）：
 - **生命周期监听（`watcher.go`）**：
-  - 自适应轮询 `plannotator sessions --json`（有活跃会话 `1s`，空闲 `5s`），维护活跃白名单 `reviewId -> http://127.0.0.1:<port>`。
+  - 自适应轮询 `/Users/wyq/.local/bin/plannotator sessions --json`（有活跃会话 `1s`，空闲 `5s`），维护活跃白名单 `reviewId -> http://127.0.0.1:<port>`。
   - 检测到新 `reviewId` → 关联所属 `sessionId` → 广播 `plannotator.opened` → 触发脱敏 APNs 推送；消失时移除映射并广播 `plannotator.closed`。
-- **本地 HTTP/SSE 隧道转发器（`tunnel.go`）**：
-  - 接收经 E2EE 解密后的 `tunnel.http_req` 帧（含 `streamId`、`reviewId`、`method`、`path`、`headers`、`body`）。
-  - 严格校验 `reviewId` 位于活跃白名单且目标地址仅为 `127.0.0.1`（彻底防 SSRF）。
-  - 转发给本地 Plannotator，对普通 HTTP 返回 `tunnel.http_res`，对 `text/event-stream`（SSE）持续流式回传 `tunnel.sse_chunk` 直至客户端取消或会话关闭。
-- **结构化快捷动作**：
-  - `review.approve(reviewId)`：直接向本地 Plannotator `/api/approve` 发起放行（专供锁屏一键 Approve 按钮使用）；
-  - `session.open_diff_review(sessionId)`：在目标项目目录以无头模式启动 `plannotator review`（`PLANNOTATOR_BROWSER=none`），随后自动触发 `plannotator.opened`，让手机零额外 UI 成本直接审阅 Git Diff 并回传批注。
+- **原生 JSON 适配器（`client.go`）**：
+  - 所有调用前强制校验 `reviewId` 位于活跃白名单且解析出的 Host 严格为 `127.0.0.1` / `localhost`（彻底防 SSRF）。
+  - `FetchPlan(reviewId)`：调用本地 `GET /api/plan` 读取计划 Markdown 原文、标题、文件路径与已有批注（确切字段在 `M0-03` 实测锁定）。
+  - `Approve(reviewId, note)`：调用本地 `POST /api/approve` 放行，解除 Pi 阻塞。
+  - `Deny(reviewId, summary, comments, answers)`：将手机端提交的段落级 `comments[]`、问题回答 `answers[]` 与总评格式化为 Plannotator 标准结构化反馈，调用本地 `POST /api/deny`（按需同步写入 `/api/external-annotations`），交由 Pi 修订计划。
 
 ### 4.5 按需防休眠控制器（`internal/power/`）
-- macOS 宿主机由 `pipid` 内置管理防休眠：当存在任意 `state ∈ {running, waiting_review, waiting_ui}` 的会话时，自动持有一个子进程 `caffeinate -i -w <pipid_pid>`（或 `IOPMAssertion`）；所有会话回到空闲/关闭状态并持续超过可配置宽限期（如 5 分钟）后自动释放，兼顾远程任务不断线与笔记本节能续航。
+- macOS 宿主机在 M1 即内置管理防休眠：当存在任意 `state ∈ {running, waiting_review, waiting_ui}` 的会话时，自动持有一个子进程 `caffeinate -i -w <pipid_pid>`；所有会话回到空闲/关闭并超过可配置宽限期（默认 5 分钟）后自动释放；Linux 提供 no-op 实现。
 
 ---
 
@@ -188,29 +182,27 @@ V1 实现两个 Provider：
 
 ### 5.1 并发模型与零重型依赖
 - **iOS 17.0+ / Swift 6** 严格并发（`Sendable` + `actor`）。
-- 密码学直接使用 Apple 原生 **`CryptoKit`**（`Curve25519.KeyAgreement`、`HKDF<SHA256>`、`AES.GCM`）；凭证存 **`Security` Keychain**（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，确保**锁屏后台收到推送点 Approve 时仍可安全读取私钥**）；网络使用原生 `URLSessionWebSocketTask` / `URLSession`；语音听写使用原生 **`Speech` (`SFSpeechRecognizer`)**；单测使用 **`Swift Testing`**。
+- 全原生框架：`CryptoKit`（`Curve25519` / `HKDF<SHA256>` / `AES.GCM`）、`Security` Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）、`URLSessionWebSocketTask`、`Speech`（M2 端侧听写）、`Swift Testing`。
 
-### 5.2 高性能流式渲染与双模式交互
-- **Delta Coalescer（33ms~50ms 合并节流器）**：后台 actor 合并高频 `text_delta` / `thinking_delta`，固定节拍刷给 `@MainActor`，已完成消息块缓存排版结果，列表向上滚动阅读历史时不抢滚动条。
-- **输入栏能力**：
-  - 空闲态发 `session.prompt`；运行态提供「立即插话 (`steer`)」与「排队追问 (`follow_up`)」清晰切换；
-  - 内置端侧语音听写按钮（`requiresOnDeviceRecognition = true`，流式上屏文字，松手可微调后发送）。
-- **顶栏轻量上下文控制**：展示 Context Window 占用条、当前模型/Thinking 档位快捷胶囊、`/compact` 与「Diff Review」快捷入口。
-- **双向 UI 弹窗**：监听 `session.ui_request`，以原生 SwiftUI Sheet / ConfirmationDialog 渲染 `confirm` / `select` / `input` 并回传 `session.ui_response`。
+### 5.2 高性能流式渲染与离线容错
+- **Delta Coalescer（33~50ms 合并节流器）**：后台 actor 合并高频 `text_delta` / `thinking_delta`，按固定节拍刷给 `@MainActor`，已完成消息块缓存排版结果，向上滚动浏览历史不抢滚动条。
+- **离线草稿与主机诊断（`DraftStore`）**：输入栏内容按 `(hostId, sessionId)` 自动本地防抖暂存，主机离线或断网时清晰展示 `lastSeenAt` 与诊断提示，切回在线后草稿自动恢复。
+- **双向 UI 弹窗**：监听 `session.ui_request`，以原生 SwiftUI Sheet 渲染 `confirm` / `select` / `input` 并回传 `session.ui_response`。
 
-### 5.3 `PlannotatorReviewView`（`WKURLSchemeHandler` E2EE 隧道）
-1. 注册自定义 Scheme **`pipi-review`** 到 `WKWebViewConfiguration`。
-2. 加载入口为 **`pipi-review://{reviewId}/`**：
-   - 页面内的所有根绝对路径资源（`/assets/index.js`、`/api/plan`、`/api/approve`、`/api/external-annotations/stream`）由 WebKit 自动解析到同一 Origin `pipi-review://{reviewId}/...`，**彻底规避子路径反代白屏坑**。
-   - `PipiReviewSchemeHandler` 拦截每个 `WKURLSchemeTask`，封装为 E2EE `tunnel.http_req` 帧经当前活跃 `RemoteTransport`（中继或局域网直连）发往 `pipid`，收到 `tunnel.http_res` / `tunnel.sse_chunk` 解密后流式喂给 `WKURLSchemeTask.didReceive(_:)`，任务取消时发送 `tunnel.cancel` 释放后端 SSE 连接。
-3. 在 `atDocumentEnd` 注入轻量 `mobile-inject.css`（竖屏单栏排版、收起桌面侧边栏与快捷键提示、放大审批/批注按钮至 `>= 44pt`）。
-4. 监听 `plannotator.closed(reviewId)` 事件：触觉反馈并自动 dismiss 返回对话页。
+### 5.3 纯原生 `PlanReviewView`（零 WebView）
+1. 进入页面时发送 `review.fetch(reviewId)`（经 E2EE 拉取 Markdown 与元数据，通常 <50ms 秒开）。
+2. **结构化分块解析器**：将 Markdown 切分为带稳定 `blockId` 的块序列（标题、段落、列表、代码块、`:::question` 交互块）：
+   - 代码块支持等宽字体与流畅横向滚动；
+   - `:::question` 块自动渲染为原生单选/多选卡片，标注 `Recommended` 项并支持填写补充说明；
+   - 任意段落轻点/长按弹出轻量原生 Comment 输入框，已添加批注的段落显示醒目的批注条与计数，支持编辑/删除。
+3. **底部审批操作栏**：
+   - 「退回修改（含 N 条批注）」：发送 `review.deny`，携带 `summary`、`comments[]` 与 `answers[]`；
+   - 「批准执行」：二次轻量防误触确认（可选填一句指导 note），发送 `review.approve`；
+   - 收到服务端 `ack` 或 `plannotator.closed` 后触发成功触觉反馈并自动返回对话页。
 
-### 5.4 锁屏交互式推送与 DeepLink 闭环
-- 注册 `UNNotificationCategory`：
-  - `PIPI_PLAN_REVIEW`：附带 `APPROVE_ACTION`（「直接批准」）与 `OPEN_ACTION`（「查看并批注」）；
-  - `PIPI_UI_CONFIRM`：附带快捷确认/取消或打开处理。
-- 用户在锁屏长按点击「直接批准」时，系统后台唤醒 `UNUserNotificationCenterDelegate`：App 从 Keychain 读取该主机的 E2EE 密钥，通过 `POST /v1/relay/rpc` 发送单包加密的 `review.approve(reviewId)` → `pipid` 解密并调用本地 Plannotator `/api/approve` → 全程 <1 秒且中继零明文接触！
+### 5.4 安全锁屏推送与 DeepLink 闭环
+- 收到 APNs 通知（`PIPI_PLAN_REVIEW` / `PIPI_UI_CONFIRM` / `PIPI_TASK_DONE`）后，用户点击通知经 Face ID 解锁拉起 App；
+- 冷启动与热后台统一由 `DeepLinkRouter` 解析 `pipi://review/{hostId}/{reviewId}` 或 `pipi://session/{hostId}/{sessionId}`，自动确保对应主机 E2EE 连接就绪并直达 `PlanReviewView` 或 `SessionDetailView`。
 
 ---
 
@@ -218,15 +210,15 @@ V1 实现两个 Provider：
 
 因为 Pi 具备宿主机 Shell 执行能力，Pipi 实施五层纵深防御：
 
-1. **端到端加密（第一道防线）**：
-   - `X25519 + HKDF-SHA256 + AES-256-GCM`，单调 Nonce + AAD 绑定路由元信息。即使 `pipi-relay` 被入侵或流量被抓包，攻击者也无法解密任何代码、Prompt、工具输出、Plannotator Plan 或伪造指令。
+1. **端到端加密与防重放（第一道防线）**：
+   - `X25519 + HKDF-SHA256 + AES-256-GCM`，持久化递增 `epoch` + 连接内递增 `counter` + AAD 绑定路由元信息。即使 `pipi-relay` 被入侵或流量被抓包，也无法解密任何代码、Prompt、Plan 或重放/伪造指令。
 2. **零入站暴露与设备强认证（第二道防线）**：
    - 宿主机 `pipid` 仅向外建立出站 WSS 443 连接，不开放任何公网入站端口；本地 Bridge 仅绑定 `127.0.0.1` + `0600` 密钥。
-   - 一次性配对码 256-bit 随机、5 分钟 TTL、最多失败 3 次销毁；宿主机支持随时通过 `pipid devices revoke <deviceId>` 吊销丢失手机的公钥与授权。
-3. **操作权限收敛（第三道防线）**：
-   - `session.create` 严格校验 `allowed_roots` + `EvalSymlinks` 防路径穿越；支持可选 `Plan-Only` 安全模式降低外出误操作风险。
-   - `Plannotator` 本地隧道严格校验活跃 `reviewId` 白名单与 `127.0.0.1` 限制，彻底杜绝 SSRF。
+   - 一次性配对码 256-bit 随机、5 分钟 TTL、最多失败 3 次销毁；宿主机随时通过 `pipid devices revoke <deviceId>` 吊销丢失手机授权。
+3. **操作权限收敛与人工确认边界（第三道防线）**：
+   - `session.create` 严格校验 `allowed_roots` + `EvalSymlinks` 防路径穿越；M2 支持 `Plan-Only` 与 Git Worktree 隔离。
+   - Plannotator 适配器严格校验活跃 `reviewId` 白名单与 `127.0.0.1` 限制，彻底杜绝 SSRF；所有 Plan 审批必须解锁进入原生审阅页确认，不做高危锁屏盲放。
 4. **推送隐私隔离（第四道防线）**：
    - 集中 APNs 仅接收脱敏事件类型与主机/项目名，严禁代码、日志、Plan 正文离开 E2EE 信道；`.p8` 私钥仅存 `pipi-relay` 服务端（`0600`），永不下发客户端。
 5. **敏感信息保护与可审计性（第五道防线）**：
-   - 所有关键远程动作（创建会话、下发指令、审批 Plan、吊销设备）写入本地 SQLite 审计日志；日志输出自动脱敏密钥、Token、pairCode 与 deviceToken；提供 `pipid doctor` 一键安全与连通性自检。
+   - 关键远程动作写入本地 SQLite 审计日志；日志自动脱敏密钥、Token、pairCode 与 deviceToken；提供 `pipid doctor` 一键安全与连通性自检。

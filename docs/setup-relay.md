@@ -12,7 +12,7 @@
 
 ---
 
-## 2. 编译与目录规划（Phase 1 交付后执行）
+## 2. 编译与目录规划（M1-03 交付后执行）
 
 在开发机交叉编译 `linux/amd64` 或 `linux/arm64` 单文件二进制并上传至 VPS：
 
@@ -52,8 +52,7 @@ data_dir = "/var/lib/pipi-relay"
 [limits]
 pair_ttl_seconds = 300
 pair_max_attempts = 3
-max_frame_bytes = 4194304 # 4MB 单帧上限（覆盖 Plannotator 资源与 RPC 块）
-rpc_timeout_seconds = 8   # /v1/relay/rpc 锁屏后台快捷审批超时
+max_frame_bytes = 4194304 # 4MB 单帧上限（覆盖大型 Plan Markdown 与 RPC 块）
 
 [apns]
 enabled = true

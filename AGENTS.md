@@ -13,11 +13,11 @@ Before modifying any file, execute this sequence:
 
 ## 2. Non-Negotiable Architectural Invariants
 Violating any invariant below is a blocking defect. Do NOT "simplify" or bypass them:
-1. **Zero-Knowledge E2EE Relay (`ADR-02`, `ADR-03`)**: `pipi-relay` MUST NEVER decrypt, log, or persist user prompts, code, tool outputs, or Plannotator plans. All business and tunnel frames use `X25519 + HKDF-SHA256 + AES-256-GCM` with monotonic Nonce (`epoch || counter`) and AAD binding.
-2. **APNs `.p8` Isolation (`ADR-05`)**: Apple `.p8` private keys live ONLY on `pipi-relay` (`0600`). NEVER distribute `.p8` to `pipid`, NEVER bundle into `ios-app`, NEVER commit secrets. Push triggers from `pipid` to `pipi-relay` carry ONLY scrubbed metadata (no code/plan text).
+1. **Zero-Knowledge E2EE Relay & Persistent Epoch (`ADR-02`, `ADR-03`)**: `pipi-relay` MUST NEVER decrypt, log, or persist user prompts, code, tool outputs, or Plannotator plans. All business frames use `X25519 + HKDF-SHA256 + AES-256-GCM` with AAD binding and monotonic Nonce (`uint32_be(epoch) || uint64_be(counter)`). Both `pipid` and `ios-app` MUST persist `epoch` and increment `epoch += 1` on every process restart/reconnect; receivers MUST enforce strict lexicographical `(epoch, counter)` growth to eliminate AES-GCM Nonce reuse after restarts.
+2. **APNs `.p8` Isolation & No Blind Lock-Screen Approval (`ADR-05`)**: Apple `.p8` private keys live ONLY on `pipi-relay` (`0600`). NEVER distribute `.p8` to `pipid`, NEVER bundle into `ios-app`, NEVER commit secrets. Push triggers carry ONLY scrubbed metadata (no code/plan text). Lock-screen notifications open the native `PlanReviewView` after Face ID/unlock rather than blind unauthenticated approval.
 3. **Protocol Single Source of Truth**: Any cross-end field or message change MUST first update `protocol/PROTOCOL.md`, `protocol/schemas/`, and `protocol/test-vectors/` before code changes.
 4. **Cross-Language Golden Vectors**: Go (`daemon/`, `relay/`) and Swift (`ios-app/`) crypto and protocol unit tests MUST load and pass the exact same files in `protocol/test-vectors/` (`e2ee_v1.json`, `jsonl_framing.json`, `protocol_frames.json`).
-5. **Plannotator E2EE Tunnel & Anti-SSRF (`ADR-04`)**: iOS MUST load Plannotator via `WKURLSchemeHandler` (`pipi-review://{reviewId}/`) tunneled over E2EE. `pipid` MUST validate `reviewId` against the active watcher allowlist and forward strictly to `127.0.0.1` only.
+5. **Plannotator Native Adapter & Anti-SSRF (`ADR-04`)**: iOS renders Plan review and paragraph comments natively in SwiftUI via structured E2EE commands (`review.fetch`, `review.approve`, `review.deny`) — NO WebView HTTP/SSE tunneling. `pipid` MUST isolate all upstream Plannotator HTTP calls inside `internal/plannotator/`, validate `reviewId` against the active watcher allowlist, and connect strictly to `127.0.0.1` only.
 6. **Pi RPC Strict `\n` Framing (`ADR-06`)**: Go code parsing `pi --mode rpc` stdout MUST use `bufio.Reader.ReadBytes('\n')` with a 16MB safety cap. NEVER use `bufio.Scanner` or scanners that split on `U+2028`/`U+2029` or choke at 64KB.
 7. **Workspace Root Sandbox**: `session.create` (`cwd`) and `resumeSessionPath` MUST be canonicalized with `filepath.EvalSymlinks` and verified inside `allowed_roots`.
 8. **ADR Change Gate**: Do NOT silently overturn frozen ADRs (`ADR-01`–`ADR-09` in `docs/architecture.md`) or add heavy third-party dependencies. If genuinely blocked, log the issue in `docs/PROGRESS.md` (`Deviations & Escalations`) and ask the user.
@@ -34,15 +34,15 @@ Never claim a task is complete without running and passing:
 - `make verify-secrets` — Secret & private key leak scanner.
 
 ## 5. Key Repository Map
-- `docs/prd.md` — Product scope (MVP vs V1.1 vs Non-goals) and iOS pages.
+- `docs/prd.md` — Product scope (M1 Alpha / M2 Beta / M3 V1.1 vs Non-goals) and iOS pages.
 - `docs/architecture.md` — ADRs (`ADR-01`–`ADR-09`), module boundaries, security model.
 - `protocol/PROTOCOL.md` — Wire protocol v1 specification.
 - `protocol/schemas/` & `protocol/test-vectors/` — Machine-verifiable schemas & golden vectors.
-- `docs/TASKS.md` — Atomic task breakdown (`P1-01`–`P5-04`) with exact DoD.
+- `docs/TASKS.md` — Atomic task breakdown (`M0-01`–`M3-04`) with exact DoD.
 - `docs/PROGRESS.md` — Live task status and cross-session handoff log.
 - `docs/setup-relay.md` / `docs/setup-apns.md` / `docs/setup-tailscale.md` — Deployment guides.
 
 ## 6. Git & Handoff Hygiene
 - Use Conventional Commits (`feat(daemon): ...`, `fix(ios): ...`, `docs(protocol): ...`, `chore(ci): ...`).
-- Keep PRs/commits focused on one atomic Task ID (reference `[P1-02]` in commit body or `docs/PROGRESS.md`).
+- Keep PRs/commits focused on one atomic Task ID (reference `[M1-02]` in commit body or `docs/PROGRESS.md`).
 - Never commit `*.p8`, `*.pem`, `*.key`, `config.toml`, `bridge.secret`, or `*.db*`.

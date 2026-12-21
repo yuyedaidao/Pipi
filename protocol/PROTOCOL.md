@@ -1,14 +1,14 @@
 # Pipi 跨端通信协议规范（v1）
 
-> 本文档是 **Go 零知识中继（`pipi-relay`）**、**Go 宿主机守护进程（`pipid`）**、**TypeScript Pi Extension（`pi-extension`）** 与 **原生 iOS App（`Pipi` / `com.wyq.pipi`）** 四端通信的单一事实源（Single Source of Truth）。任何字段变更必须先更新本文档再同步各端代码。
+> 本文档是 **Go 零知识中继（`pipi-relay`）**、**Go 宿主机守护进程（`pipid`）**、**TypeScript Pi Extension（`pi-extension`）** 与 **原生 iOS App（`Pipi` / `com.wyq.pipi`）** 四端通信的单一事实源（Single Source of Truth）。任何字段变更必须先更新本文档、`protocol/schemas/` 与 `protocol/test-vectors/`，再同步各端代码。
 
 ---
 
 ## 1. 传输分层与基础约定
 
 Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务数据始终保持**端到端加密（E2EE）**：
-- **外层路由信封（Transport Envelope）**：用于 `pipi-relay`（WSS 443）或局域网/Tailscale 直连通道路由，仅含 `from`、`to`、`kind`、`nonce` 与 `ciphertext`，**绝不含业务明文**。
-- **内层业务信封（E2EE Inner Payload）**：仅在 `pipid` 与 iOS App 两端加解密，包含所有控制指令、会话事件与 Plannotator HTTP/SSE 隧道帧。
+- **外层路由信封（Transport Envelope）**：用于 `pipi-relay`（WSS 443）或局域网/Tailscale 直连通道路由，仅含 `from`、`to`、`kind`、`epoch`、`counter` 与 `ciphertext`，**绝不含业务明文**。
+- **内层业务信封（E2EE Inner Payload）**：仅在 `pipid` 与 iOS App 两端加解密，包含所有控制指令、会话事件与纯原生 Plannotator 审批指令。
 
 基础规范：
 - **协议版本**：`v = 1`（中继 HTTP 路径前缀 `/v1`，内层业务信封均携带 `"v": 1`）。
@@ -20,11 +20,10 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
   - `sessionId`：会话唯一标识（前缀 `sess_`）。
   - `reviewId`：直接使用 Plannotator 原生标识（如 `pn-xxxx`），不做二次改名。
   - `requestId`：双向 UI 交互请求唯一标识（前缀 `ui_`）。
-  - `streamId`：Plannotator E2EE HTTP/SSE 隧道流标识（前缀 `tun_`）。
 
 ---
 
-## 2. E2EE 密钥派生、配对与鉴权协议
+## 2. E2EE 密钥派生、配对与防重放协议
 
 ### 2.1 扫码配对二维码载荷
 宿主机运行 `pipid pair` 向 `pipi-relay` 申请 5 分钟一次性配对槽位后，在终端打印以下 JSON 的二维码：
@@ -42,7 +41,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
   "expiresAt": 1797600300000
 }
 ```
-> 若用户选择直连模式（局域网/Tailscale），`directUrl` 填充直连地址，`relayUrl` 可选为 `null`。
+> 若用户选择可选直连模式（局域网/Tailscale），`directUrl` 填充直连地址，`relayUrl` 可选为 `null`。
 
 ### 2.2 经中继完成 E2EE 配对握手
 1. **iOS 提交配对包**：`POST {relayUrl}/v1/pair/claim`（5 分钟内单次有效，尝试失败 3 次销毁）：
@@ -59,16 +58,16 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
    ```
 2. **宿主机校验与密钥派生**：
    - `pipi-relay` 核对 `pairCodeHash` 并转发给在线等待的 `pipid`。
-   - `pipid` 用明文 `pairCode` 校验 `proof`，验证通过后在本地 SQLite 持久化 `(deviceId, devicePubKey)`，向 `pipi-relay` 确认签发该设备的中继接入令牌 `relayDeviceToken`（中继仅存 SHA-256 哈希）。
+   - `pipid` 用明文 `pairCode` 校验 `proof`，验证通过后在本地 SQLite 持久化 `(deviceId, devicePubKey)` 并初始化 `send_epoch = 0, recv_epoch = 0`，向 `pipi-relay` 确认签发该设备的中继接入令牌 `relayDeviceToken`（中继仅存 SHA-256 哈希）。
    - **两端独立派生 E2EE 对称密钥（永不经网络传输）**：
      ```text
      sharedSecret = X25519(localPrivKey, peerPubKey)
      key_c2h      = HKDF-SHA256(ikm=sharedSecret, salt=pairCode, info="pipi-e2ee-v1-c2h", len=32)
      key_h2c      = HKDF-SHA256(ikm=sharedSecret, salt=pairCode, info="pipi-e2ee-v1-h2c", len=32)
      ```
-   - iOS 端将 `devicePrivKey`、`key_c2h`、`key_h2c`、`relayDeviceToken` 写入 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，保障锁屏后台快捷审批可用）。
+   - iOS 端将 `devicePrivKey`、`key_c2h`、`key_h2c`、`relayDeviceToken` 与持久化 `send_epoch` 写入 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）。
 
-### 2.3 E2EE 外层帧格式（`pipi-relay` 盲转发）
+### 2.3 E2EE 外层帧格式与持久化 `epoch` 防重放规则
 所有经由 `GET {relayUrl}/v1/ws`（请求头携带 `Authorization: Bearer <relayToken>`）或可选直连通道传输的业务帧均采用以下外层格式：
 
 ```json
@@ -82,9 +81,17 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
   "ciphertext": "<base64url(AES-256-GCM(key, nonce, plaintext, aad))>"
 }
 ```
-- **Nonce（12 字节）**：`uint32_be(epoch) || uint64_be(counter)`；单向严格递增，接收端校验 `counter > lastCounter`（或滑动窗口防乱序重放），拒绝旧 Nonce 防止重放攻击。
+- **Nonce（12 字节）**：`uint32_be(epoch) || uint64_be(counter)`。
+- **持久化 `epoch` 规则（强制，杜绝重启后 Nonce 重用）**：
+  - 发送端对每个已配对的对端持久化一个单调递增的 32 位无符号整数 `send_epoch`（`pipid` 存 SQLite，iOS 存 Keychain）。
+  - **每次进程启动或重新建立 WebSocket 连接时**，发送端必须先执行 `send_epoch += 1` 并完成持久化落盘，再将连接内的 `counter` 重置为 `1` 并单调递增（纯内存，无每帧写盘开销）。
+  - 接收端维护已接收的 `(last_recv_epoch, last_recv_counter)`（其中 `last_recv_epoch` 持久化落盘），仅当满足以下严格字典序递增条件时放行，否则拒绝并返回 `REPLAY_DETECTED`：
+    ```text
+    (epoch > last_recv_epoch) || (epoch == last_recv_epoch && counter > last_recv_counter)
+    ```
+  - 当 `epoch` 接近 `uint32` 上限时提示重新配对轮换密钥。
 - **AAD（附加认证数据）**：UTF-8 编码的 `"pipi:v1:" + kind + ":" + from + ":" + to`，防止中继篡改路由目标或信封类型。
-- **单包后台短连接（供锁屏快捷审批）**：`POST {relayUrl}/v1/relay/rpc`（携带 `Authorization: Bearer <relayDeviceToken>`），请求体为一条 `kind: "e2ee"` 外层帧，中继路由给在线 `pipid` 并等待超时（默认 `8s`）内返回的对应加密响应帧。
+- **宿主机离线诊断帧（中继明文控制帧）**：当客户端发往某 `hostId` 的帧无法投递时，`pipi-relay` 返回外层控制错误，携带 `code: "HOST_OFFLINE"` 与 `lastSeenAt`（宿主机最后心跳时间戳），供客户端展示离线时长与诊断引导。
 
 ---
 
@@ -111,29 +118,31 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 
 ### 3.2 客户端指令（iOS → `pipid`）
 
-| `type` | 说明 | `payload` 示例 |
-| :--- | :--- | :--- |
-| `host.hello` | 建连后首包握手，上报客户端版本与能力 | `{"deviceId":"...","appVersion":"0.1.0","platform":"ios"}` |
-| `session.list` | 拉取全部活跃会话与待审批 Plannotator 列表 | `{}` |
-| `session.history` | 分页拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
-| `session.create` | 新建或续跑 `pi --mode rpc` 托管会话 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
-| `session.attach` | 订阅会话实时流并按 `lastSeq` 增量补帧 | `{"lastSeq":42}` |
-| `session.detach` | 取消订阅某会话实时流 | `{}` |
-| `session.get_events` | 分页拉取历史标准化事件（避免大历史打爆 WS） | `{"beforeSeq":120,"limit":50}` |
-| `session.prompt` | 会话空闲时发送新一轮指令（预留 V1.1 `attachments`） | `{"text":"先梳理并发风险并出计划","attachments":[]}` |
-| `session.steer` | 执行中**立即插话纠偏**（当前工具结束后打断） | `{"text":"先别改 A 文件，聚焦 B 模块"}` |
-| `session.follow_up` | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
-| `session.abort` | 立即中止当前 Agent 生成或工具执行 | `{}` |
-| `session.ui_response` | 回复 `session.ui_request` 双向扩展弹窗 | `{"requestId":"ui_01","cancelled":false,"value":true}` |
-| `session.set_model` | 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
-| `session.set_thinking_level` | 切换思考深度档位 | `{"level":"high"}` |
-| `session.compact` | 触发会话上下文压缩（`/compact`） | `{"customInstructions":null}` |
-| `session.open_diff_review` | 在目标会话目录无头触发 `plannotator review` 看 Git Diff | `{"target":"working_tree"}` |
-| `session.close` | 终止并回收一个 `rpc` 托管会话（可选清理 Worktree） | `{"cleanupWorktree":false}` |
-| `review.approve` | 快捷批准指定 Plannotator 评审（锁屏按钮专用） | `{"reviewId":"pn-abc123"}` |
+| `type` | 阶段 | 说明 | `payload` 示例 |
+| :--- | :---: | :--- | :--- |
+| `host.hello` | M1 | 建连后首包握手，上报客户端版本与能力 | `{"deviceId":"...","appVersion":"0.1.0","platform":"ios"}` |
+| `session.list` | M1 | 拉取全部活跃会话与待审批 Plannotator 列表 | `{}` |
+| `session.create` | M1 | 新建（M2 扩展续跑/Worktree/Plan-Only）`pi --mode rpc` 会话 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
+| `session.attach` | M1 | 订阅会话实时流并按 `lastSeq` 增量补帧 | `{"lastSeq":42}` |
+| `session.detach` | M1 | 取消订阅某会话实时流 | `{}` |
+| `session.prompt` | M1 | 会话空闲时发送新一轮指令（M3 预留 `attachments`） | `{"text":"先梳理并发风险并出计划","attachments":[]}` |
+| `session.steer` | M1 | 执行中**立即插话纠偏**（当前工具结束后打断） | `{"text":"先别改 A 文件，聚焦 B 模块"}` |
+| `session.abort` | M1 | 立即中止当前 Agent 生成或工具执行 | `{}` |
+| `session.ui_response` | M1 | 回复 `session.ui_request` 双向扩展弹窗 | `{"requestId":"ui_01","cancelled":false,"value":true}` |
+| `session.close` | M1 | 终止并回收一个 `rpc` 托管会话（M2 可选清理 Worktree） | `{"cleanupWorktree":false}` |
+| `review.fetch` | M1 | 拉取指定 Plannotator 计划全文与元信息（纯原生审阅） | `{"reviewId":"pn-abc123"}` |
+| `review.approve` | M1 | 批准指定 Plannotator 评审（可附可选指导备注） | `{"reviewId":"pn-abc123","note":null}` |
+| `review.deny` | M1 | 退回修改并提交段落 Comment、总评与 `:::question` 答案 | `{"reviewId":"pn-abc123","summary":"请调整第 3 步","comments":[...],"answers":[...]}` |
+| `session.history` | M2 | 分页拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
+| `session.get_events` | M2 | 分页拉取历史标准化事件（避免大历史打爆 WS） | `{"beforeSeq":120,"limit":50}` |
+| `session.follow_up` | M2 | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
+| `session.set_model` | M2 | 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
+| `session.set_thinking_level` | M2 | 切换思考深度档位 | `{"level":"high"}` |
+| `session.compact` | M2 | 触发会话上下文压缩（`/compact`） | `{"customInstructions":null}` |
+| `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与 Diff Review | `{"target":"working_tree"}` |
 
-> `session.create.mode` 枚举：`"normal"`（默认）| `"plan_only"`（仅规划安全模式，限制高危写操作与破坏性命令）。
-> `session.prompt.attachments`（V1 协议预留，Phase 5/V1.1 客户端启用）：`[{"id":"att_01","mimeType":"image/png","filename":"bug.png"}]`。
+> `session.create.mode` 枚举：`"normal"`（默认）| `"plan_only"`（M2 仅规划安全模式）。
+> `session.prompt.attachments`（V1 协议预留，M3 启用）：`[{"id":"att_01","mimeType":"image/png","filename":"bug.png"}]`。
 
 ---
 
@@ -145,11 +154,12 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 | :--- | :--- | :--- |
 | `ack` | 指令接收确认 | `{"replyTo":"msg_...","data":{...}}` |
 | `error` | 错误通知 | `{"replyTo":"msg_...","code":"CWD_CONCURRENT_ACTIVE","message":"...","details":{...}}` |
-| `host.status` | 主机在线状态、白名单目录与能力摘要 | `{"hostId":"...","hostName":"...","allowedRoots":[...],"providers":["pi-rpc","pi-bridge"],"plannotatorAvailable":true,"sleepPrevented":false}` |
+| `host.status` | 主机在线状态、白名单目录与能力摘要 | `{"hostId":"...","hostName":"...","allowedRoots":[...],"providers":["pi-rpc"],"plannotatorAvailable":true,"sleepPrevented":false}` |
 | `session.snapshot` | `session.list` 返回全量状态对齐 | `{"sessions":[SessionSummary],"reviews":[PlannotatorSession]}` |
-| `session.history_page` | `session.history` 返回的 Pi 历史会话树列表 | `{"items":[HistorySessionItem],"nextCursor":"..."}` |
-| `session.events_page` | `session.get_events` 返回的分页事件数组 | `{"events":[SessionEventPayload],"hasMore":true,"earliestSeq":71}` |
+| `session.history_page` | `session.history` 返回的 Pi 历史会话树列表（M2） | `{"items":[HistorySessionItem],"nextCursor":"..."}` |
+| `session.events_page` | `session.get_events` 返回的分页事件数组（M2） | `{"events":[SessionEventPayload],"hasMore":true,"earliestSeq":71}` |
 | `session.updated` | 单个会话状态/用量/模型变更 | `SessionSummary` |
+| `review.detail` | `review.fetch` 返回的完整 Plan 原文与结构化元信息 | 见 §4.1 |
 
 `SessionSummary` 结构：
 ```json
@@ -162,7 +172,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
   "worktreePath": null,
   "projectName": "Pipi",
   "title": "梳理架构并生成计划",
-  "state": "running",
+  "state": "waiting_review",
   "model": "claude-sonnet-4-5",
   "thinkingLevel": "medium",
   "usage": {
@@ -176,7 +186,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
   "updatedAt": 1797600123000
 }
 ```
-- `source` 枚举：`"rpc"`（手机托管新建/续跑）| `"terminal"`（本机终端 Extension 接管）。
+- `source` 枚举：`"rpc"`（手机托管新建/续跑）| `"terminal"`（本机终端 Extension 接管，M2）。
 - `state` 枚举：`"idle"` | `"running"` | `"waiting_review"` | `"waiting_ui"` | `"error"` | `"closed"`。
 
 #### B. 标准化会话事件流（`type: "session.event"`）
@@ -239,13 +249,13 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 {
   "reviewId": "pn-abc123",
   "mode": "plan",
+  "title": "登录模块并发改造计划",
   "target": "/Users/wyq/Work/Project/2026/Pipi/plan.md",
   "sessionId": "sess_abc123",
-  "schemeUrl": "pipi-review://pn-abc123/",
   "openedAt": 1797600150000
 }
 ```
-- `mode` 枚举：`"plan"` | `"review"` | `"annotate"` | `"inbox"` | `"unknown"`。
+- `mode` 枚举：`"plan"` | `"annotate"` | `"review"` | `"unknown"`。
 
 2. `plannotator.closed`：
 ```json
@@ -258,20 +268,73 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 
 ---
 
-## 4. Plannotator E2EE HTTP/SSE 隧道协议（`WKURLSchemeHandler`）
+## 4. 纯原生 Plannotator 审阅与批注协议
 
-iOS `PlannotatorReviewView` 注册自定义 Scheme `pipi-review://{reviewId}/`，所有 HTTP 与 SSE 请求封装为以下内层 E2EE 消息，由 `pipid` 校验 `reviewId` 白名单后仅向 `127.0.0.1:<plannotatorPort>` 本地转发（彻底防 SSRF、零 SPA 根路径错位、全程端到端加密）：
+所有 Plannotator 交互经由内层 E2EE JSON 消息完成，**不使用 WebView，也不建立 HTTP/SSE 隧道**。`pipid` 内部将以下 3 条指令适配到本地活跃的 `127.0.0.1:<port>` Plannotator 服务（严格白名单校验防 SSRF）：
 
-| `type` | 方向 | `payload` 结构 |
-| :--- | :--- | :--- |
-| `tunnel.http_req` | iOS → `pipid` | `{"streamId":"tun_01","reviewId":"pn-abc123","method":"GET","path":"/api/plan","headers":{"Accept":"application/json"},"bodyBase64":""}` |
-| `tunnel.http_res` | `pipid` → iOS | `{"streamId":"tun_01","status":200,"headers":{"Content-Type":"application/json"},"bodyBase64":"...","isStream":false}` |
-| `tunnel.sse_chunk` | `pipid` → iOS | `{"streamId":"tun_01","chunkBase64":"...","eof":false}`（当响应为 `text/event-stream` 且 `isStream: true` 时连续流式回传） |
-| `tunnel.cancel` | iOS → `pipid` | `{"streamId":"tun_01"}`（页面关闭或 `WKURLSchemeTask` 取消时释放宿主机本地连接） |
+### 4.1 拉取计划详情（`review.fetch` → `review.detail`）
+- **Client → Daemon (`review.fetch`)**：
+  ```json
+  { "reviewId": "pn-abc123" }
+  ```
+- **Daemon → Client (`review.detail`)**：
+  ```json
+  {
+    "replyTo": "msg_fetch_01",
+    "reviewId": "pn-abc123",
+    "mode": "plan",
+    "title": "登录模块并发改造计划",
+    "target": "/Users/wyq/Work/Project/2026/Pipi/plan.md",
+    "markdown": "# 改造计划\n\n## 1. 背景\n...",
+    "canApprove": true,
+    "existingAnnotations": [
+      {
+        "id": "ann_01",
+        "quote": "使用全局互斥锁保护 token 刷新",
+        "comment": "建议改用 Swift actor 隔离"
+      }
+    ]
+  }
+  ```
+
+### 4.2 批准计划（`review.approve` → `ack` + `plannotator.closed`）
+- **Client → Daemon (`review.approve`)**：
+  ```json
+  {
+    "reviewId": "pn-abc123",
+    "note": "整体可行，注意补充单元测试覆盖"
+  }
+  ```
+  - `note` 可为 `null` 或空字符串；非空时表示「Approved with Notes（附指导意见放行）」。
+  - `pipid` 调用本地 Plannotator `POST /api/approve`（确切字段在 `M0-03` 实测锁定）。
+
+### 4.3 带批注退回修改（`review.deny` → `ack` + `plannotator.closed`）
+- **Client → Daemon (`review.deny`)**：
+  ```json
+  {
+    "reviewId": "pn-abc123",
+    "summary": "整体方向认可，但需调整并发模型后再执行",
+    "comments": [
+      {
+        "blockId": "b_04",
+        "quote": "使用全局互斥锁保护 token 刷新",
+        "comment": "请改用 actor 隔离，并补充重入测试"
+      }
+    ],
+    "answers": [
+      {
+        "question": "冲突缓存保留策略？",
+        "selected": ["Local only, purged after 30 days"],
+        "note": ""
+      }
+    ]
+  }
+  ```
+  - `pipid` 将 `answers`、`comments` 与 `summary` 格式化为清晰的结构化 Markdown 反馈（优先遵循 Plannotator 的反馈格式规范），调用本地 Plannotator `POST /api/deny` 解除阻塞并回传给 Pi。
 
 ---
 
-## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`）
+## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`，M2-01）
 
 仅绑定本机 `127.0.0.1:<bridgePort>`（默认 `19480`，可配置），绝不暴露给外部网卡：
 - **本地鉴权**：`pipid` 启动时写入 `~/.config/pipi/bridge.secret`（权限 `0600`），`pi-extension` 附带 `X-Pipi-Bridge-Secret` 请求头；连接断开时采用指数退避静默重连。
@@ -320,7 +383,7 @@ iOS `PlannotatorReviewView` 注册自定义 Scheme `pipi-review://{reviewId}/`�
     "alert": {
       "title": "Plan 待审批 · MacBook-Pro",
       "subtitle": "Pipi",
-      "body": "计划已生成，长按可直接批准或点开批注"
+      "body": "计划已生成，点击解锁查看并进行批注或批准"
     },
     "category": "PIPI_PLAN_REVIEW",
     "sound": "default",
@@ -338,15 +401,15 @@ iOS `PlannotatorReviewView` 注册自定义 Scheme `pipi-review://{reviewId}/`�
 }
 ```
 - `aps.category` 枚举：
-  - `PIPI_PLAN_REVIEW`：锁屏提供 `APPROVE_ACTION`（后台经 E2EE `POST /v1/relay/rpc` 发 `review.approve`）与 `OPEN_ACTION`（拉起 App 审阅批注）。
-  - `PIPI_UI_CONFIRM`：用于 `extension_ui_request` 唤醒提醒。
+  - `PIPI_PLAN_REVIEW`：点击通知经 Face ID / 解锁直达原生 `PlanReviewView`（不做高危的锁屏免解锁后台盲审）。
+  - `PIPI_UI_CONFIRM`：点击通知直达会话页处理 `extension_ui_request`。
   - `PIPI_TASK_DONE`：任务完成/异常提醒。
 
 ### 6.4 iOS DeepLink 路由表（URL Scheme：`pipi://`）
 
 | DeepLink 格式 | 目标页面 | 行为 |
 | :--- | :--- | :--- |
-| `pipi://review/{hostId}/{reviewId}` | `PlannotatorReviewView` | 定位主机、确保 E2EE 通道就绪后打开 `pipi-review://{reviewId}/` |
+| `pipi://review/{hostId}/{reviewId}` | `PlanReviewView` | 定位主机、确保 E2EE 通道就绪后拉取 `review.fetch` 并打开原生审阅页 |
 | `pipi://session/{hostId}/{sessionId}` | `SessionDetailView` | 定位主机并进入对应流式对话页（含待处理 `ui_request` 弹窗） |
 | `pipi://pair?data={base64url}` | `PairConfirmView` | 支持系统相机扫码直接拉起配对确认页 |
 
@@ -359,15 +422,16 @@ iOS `PlannotatorReviewView` 注册自定义 Scheme `pipi-review://{reviewId}/`�
 | `UNAUTHORIZED` | 中继 Token 或设备公钥已吊销 | 提示重新扫码配对 |
 | `PAIR_CODE_INVALID` | 配对码过期、错误或已用完 | 提示宿主机重新运行 `pipid pair` |
 | `E2EE_DECRYPT_FAILED` | E2EE 密文校验或密钥不匹配 | 提示检查配对状态或重新配对 |
-| `REPLAY_DETECTED` | 帧 Nonce 重放或乱序超窗 | 重建会话加密 epoch 并重连 |
-| `HOST_OFFLINE` | 目标宿主机未在线连接中继 | 展示主机离线状态并提示检查电脑/网络 |
+| `REPLAY_DETECTED` | 帧 `(epoch, counter)` 未严格递增或重放 | 重连并自增持久化 `epoch`；持续异常提示重新配对 |
+| `HOST_OFFLINE` | 目标宿主机未在线连接中继（附 `lastSeenAt`） | 展示最后在线时间与离线诊断，保留输入草稿 |
 | `CWD_NOT_ALLOWED` | 目标目录不在 `allowed_roots` 白名单内 | 弹窗提示并刷新允许目录列表 |
-| `CWD_CONCURRENT_ACTIVE` | 该目录已有运行中会话 | 弹窗提示并发风险，提供「在独立 Git Worktree 启动」或「继续同目录」 |
-| `WORKTREE_FAILED` | 创建 Git Worktree 失败（非 Git 仓库或分支冲突） | 展示具体 Git 错误并引导回退普通启动 |
-| `PLAN_ONLY_DENIED` | 当前为 Plan-Only 安全模式，拦截危险操作 | 提示切换正常模式或先产出计划审批 |
+| `CWD_CONCURRENT_ACTIVE` | 该目录已有运行中会话（M2） | 弹窗提示并发风险，提供「在独立 Git Worktree 启动」或「继续同目录」 |
+| `WORKTREE_FAILED` | 创建 Git Worktree 失败（M2） | 展示具体 Git 错误并引导回退普通启动 |
+| `PLAN_ONLY_DENIED` | 当前为 Plan-Only 安全模式（M2） | 提示切换正常模式或先产出计划审批 |
 | `SESSION_NOT_FOUND` | 会话不存在或已关闭 | 从本地列表归档/刷新快照 |
-| `SESSION_BUSY` | 会话运行中收到 `prompt` | 提示改用 `steer`（立即插话）或 `follow_up`（排队追问） |
+| `SESSION_BUSY` | 会话运行中收到 `prompt` | 提示改用 `steer`（立即插话）或 `follow_up`（M2 排队追问） |
 | `UI_REQUEST_EXPIRED` | `extension_ui_request` 已超时或已被其他端处理 | 关闭弹窗并提示状态已更新 |
 | `PI_START_FAILED` | 启动 `/Users/wyq/.local/bin/pi` 失败 | 展示错误并引导运行 `pipid doctor` |
-| `REVIEW_NOT_FOUND` | Plannotator 会话已关闭或不存在 | 自动关闭审批页并返回对话流 |
-| `SNAPSHOT_REQUIRED` | 断线过久，`lastSeq` 超出热缓冲 | 调用 `session.get_events` 分页拉取对齐 |
+| `REVIEW_NOT_FOUND` | Plannotator 会话已关闭或不存在 | 自动关闭审阅页并返回对话流 |
+| `REVIEW_ADAPTER_FAILED` | 宿主机调用本地 Plannotator API 失败 | 展示错误详情并提示检查本地 Plannotator 版本与 `pipid doctor` |
+| `SNAPSHOT_REQUIRED` | 断线过久，`lastSeq` 超出热缓冲 | 调用 `session.get_events`（M2）或拉取最新摘要对齐 |
