@@ -15,10 +15,12 @@ bridge.secret
 # Go Relay & Daemon
 relay/bin/
 relay/dist/
-pipi-relay
+/pipi-relay
+/relay/pipi-relay
 daemon/bin/
 daemon/dist/
-pipid
+/pipid
+/daemon/pipid
 *.exe
 *.test
 *.out

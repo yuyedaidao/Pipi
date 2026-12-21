@@ -1,0 +1,279 @@
+package protocol
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"testing"
+)
+
+type protocolFramesVector struct {
+	Version       int             `json:"version"`
+	QRPairing     json.RawMessage `json:"qrPairing"`
+	InnerMessages []struct {
+		Name    string          `json:"name"`
+		Message json.RawMessage `json:"message"`
+	} `json:"innerMessages"`
+	APNsPayload json.RawMessage `json:"apnsPayload"`
+}
+
+type envelopeSchemaDoc struct {
+	Defs struct {
+		InnerEnvelope struct {
+			Properties struct {
+				Type struct {
+					Enum []string `json:"enum"`
+				} `json:"type"`
+			} `json:"properties"`
+		} `json:"innerEnvelope"`
+	} `json:"$defs"`
+}
+
+// repoRoot 根据当前测试文件路径定位 Pipi 仓库根目录，确保从任意子目录运行 go test 均可加载黄金向量。
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to resolve caller file path")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+}
+
+// assertJSONEqual 比较两段 JSON 在语义上是否完全一致（忽略键顺序与空白差异）。
+func assertJSONEqual(t *testing.T, label string, wantRaw, gotRaw []byte) {
+	t.Helper()
+	var wantVal, gotVal any
+	if err := json.Unmarshal(wantRaw, &wantVal); err != nil {
+		t.Fatalf("%s: unmarshal expected json: %v", label, err)
+	}
+	if err := json.Unmarshal(gotRaw, &gotVal); err != nil {
+		t.Fatalf("%s: unmarshal actual json: %v", label, err)
+	}
+	if !reflect.DeepEqual(wantVal, gotVal) {
+		t.Fatalf("%s: round-trip mismatch\nwant: %s\ngot:  %s", label, string(wantRaw), string(gotRaw))
+	}
+}
+
+func TestMessageTypesMatchSchemaEnum(t *testing.T) {
+	schemaPath := filepath.Join(repoRoot(t), "protocol", "schemas", "envelope.schema.json")
+	raw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		t.Fatalf("read schema %s: %v", schemaPath, err)
+	}
+
+	var doc envelopeSchemaDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal schema: %v", err)
+	}
+
+	schemaSet := make(map[string]struct{}, len(doc.Defs.InnerEnvelope.Properties.Type.Enum))
+	for _, s := range doc.Defs.InnerEnvelope.Properties.Type.Enum {
+		schemaSet[s] = struct{}{}
+	}
+
+	goSet := make(map[string]struct{}, len(AllMessageTypes()))
+	for _, mt := range AllMessageTypes() {
+		goSet[string(mt)] = struct{}{}
+	}
+
+	if !reflect.DeepEqual(schemaSet, goSet) {
+		t.Fatalf("Go MessageType enum drifted from envelope.schema.json\nschema=%v\ngo=%v", schemaSet, goSet)
+	}
+}
+
+func TestGoldenProtocolFramesRoundTrip(t *testing.T) {
+	vecPath := filepath.Join(repoRoot(t), "protocol", "test-vectors", "protocol_frames.json")
+	raw, err := os.ReadFile(vecPath)
+	if err != nil {
+		t.Fatalf("read golden vector %s: %v", vecPath, err)
+	}
+
+	var vec protocolFramesVector
+	if err := json.Unmarshal(raw, &vec); err != nil {
+		t.Fatalf("unmarshal golden vector: %v", err)
+	}
+	if vec.Version != ProtocolVersion {
+		t.Fatalf("expected vector version %d, got %d", ProtocolVersion, vec.Version)
+	}
+
+	// 1. 验证 qrPairing 双向编解码
+	t.Run("qrPairing", func(t *testing.T) {
+		var qr QRPairingPayload
+		if err := json.Unmarshal(vec.QRPairing, &qr); err != nil {
+			t.Fatalf("unmarshal qrPairing: %v", err)
+		}
+		if err := qr.Validate(); err != nil {
+			t.Fatalf("qrPairing.Validate() failed: %v", err)
+		}
+		reEncoded, err := json.Marshal(qr)
+		if err != nil {
+			t.Fatalf("marshal qrPairing: %v", err)
+		}
+		assertJSONEqual(t, "qrPairing", vec.QRPairing, reEncoded)
+	})
+
+	// 2. 验证 apnsPayload 双向编解码
+	t.Run("apnsPayload", func(t *testing.T) {
+		var apns APNsPayload
+		if err := json.Unmarshal(vec.APNsPayload, &apns); err != nil {
+			t.Fatalf("unmarshal apnsPayload: %v", err)
+		}
+		reEncoded, err := json.Marshal(apns)
+		if err != nil {
+			t.Fatalf("marshal apnsPayload: %v", err)
+		}
+		assertJSONEqual(t, "apnsPayload", vec.APNsPayload, reEncoded)
+	})
+
+	// 3. 验证全部 innerMessages 信封与强类型 Payload 双向编解码
+	for _, item := range vec.InnerMessages {
+		t.Run("inner/"+item.Name, func(t *testing.T) {
+			var env InnerEnvelope
+			if err := json.Unmarshal(item.Message, &env); err != nil {
+				t.Fatalf("unmarshal inner envelope: %v", err)
+			}
+			if err := env.Validate(); err != nil {
+				t.Fatalf("env.Validate() failed: %v", err)
+			}
+
+			typedPayload := decodeTypedPayload(t, env)
+			rebuilt, err := NewInnerEnvelope(env.ID, env.Type, env.SessionID, env.TS, typedPayload)
+			if err != nil {
+				t.Fatalf("NewInnerEnvelope failed: %v", err)
+			}
+			reEncoded, err := json.Marshal(rebuilt)
+			if err != nil {
+				t.Fatalf("marshal rebuilt envelope: %v", err)
+			}
+			assertJSONEqual(t, item.Name, item.Message, reEncoded)
+		})
+	}
+}
+
+func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
+	t.Helper()
+	switch env.Type {
+	case TypeHostHello:
+		var p HostHelloPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionCreate:
+		var p SessionCreatePayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionFollowUp:
+		var p SessionFollowUpPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionUIRequest:
+		var p SessionUIRequestPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionUIResponse:
+		var p SessionUIResponsePayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionUpdated:
+		var p SessionSummary
+		mustDecode(t, env, &p)
+		return p
+	case TypePlannotatorOpened:
+		var p PlannotatorOpenedPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeReviewFetch:
+		var p ReviewFetchPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeReviewDetail:
+		var p ReviewDetailPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeReviewDeny:
+		var p ReviewDenyPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeReviewApprove:
+		var p ReviewApprovePayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeError:
+		var p ErrorPayload
+		mustDecode(t, env, &p)
+		return p
+	default:
+		t.Fatalf("unhandled message type in golden vector test: %q", env.Type)
+		return nil
+	}
+}
+
+func mustDecode(t *testing.T, env InnerEnvelope, dst any) {
+	t.Helper()
+	if err := env.DecodePayload(dst); err != nil {
+		t.Fatalf("DecodePayload(%s) failed: %v", env.Type, err)
+	}
+}
+
+func TestOuterEnvelopeValidationAndAAD(t *testing.T) {
+	valid := OuterE2EEEnvelope{
+		V:          ProtocolVersion,
+		Kind:       OuterKindE2EE,
+		From:       "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff",
+		To:         "9a1f2b3c-1111-4222-8333-444455556666",
+		Epoch:      1,
+		Counter:    42,
+		Ciphertext: "M6cB6MZezYcYp0uB50Uh9w",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid outer envelope, got error: %v", err)
+	}
+	wantAAD := "pipi:v1:e2ee:7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff:9a1f2b3c-1111-4222-8333-444455556666"
+	if got := string(valid.BuildAAD()); got != wantAAD {
+		t.Fatalf("BuildAAD mismatch: want %q, got %q", wantAAD, got)
+	}
+
+	cases := []struct {
+		name string
+		env  OuterE2EEEnvelope
+	}{
+		{name: "zero_epoch", env: OuterE2EEEnvelope{V: 1, Kind: "e2ee", From: "a", To: "b", Epoch: 0, Counter: 1, Ciphertext: "abc"}},
+		{name: "zero_counter", env: OuterE2EEEnvelope{V: 1, Kind: "e2ee", From: "a", To: "b", Epoch: 1, Counter: 0, Ciphertext: "abc"}},
+		{name: "padded_base64", env: OuterE2EEEnvelope{V: 1, Kind: "e2ee", From: "a", To: "b", Epoch: 1, Counter: 1, Ciphertext: "abc=="}},
+		{name: "wrong_version", env: OuterE2EEEnvelope{V: 2, Kind: "e2ee", From: "a", To: "b", Epoch: 1, Counter: 1, Ciphertext: "abc"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.env.Validate(); err == nil {
+				t.Fatalf("expected validation failure for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestValidationRejectsInvalidInputs(t *testing.T) {
+	badInner := InnerEnvelope{
+		V:       ProtocolVersion,
+		ID:      "msg_1",
+		Type:    MessageType("tunnel.http_req"), // 已废弃类型必须拒绝
+		TS:      100,
+		Payload: json.RawMessage(`{}`),
+	}
+	if err := badInner.Validate(); err == nil {
+		t.Fatal("expected deprecated message type tunnel.http_req to fail validation")
+	}
+
+	badQR := QRPairingPayload{
+		V:          ProtocolVersion,
+		HostID:     "h1",
+		HostName:   "mac",
+		OS:         "windows",
+		HostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+		PairCode:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		ExpiresAt:  100,
+	}
+	if err := badQR.Validate(); err == nil {
+		t.Fatal("expected unsupported OS in qrPairing to fail validation")
+	}
+}

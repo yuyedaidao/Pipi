@@ -6,11 +6,11 @@
 
 ## 1. Current Snapshot
 
-- **Current Milestone**: **M1（极速垂直闭环 Alpha）—— M0 已全部完成，准备启动 `M1-01`**
-- **Last Completed Task**: **`M0-03`**（完成 Go `1.27.5` 升级与 Pi `1.10.0` RPC / Plannotator `0.29.24` 实测探针，结论归档至 `docs/spike-findings.md`）
-- **Next Recommended Task**: **`M1-01`**（初始化 Go 1.27 工程骨架与共享协议模型）
+- **Current Milestone**: **M1（极速垂直闭环 Alpha）**
+- **Last Completed Task**: **`M1-01`**（初始化 Go 1.27 `relay/` 与 `daemon/` 工程骨架及共享协议模型，100% 通过 `protocol_frames.json` 黄金向量与 Schema 一致性测试）
+- **Next Recommended Task**: **`M1-02`**（E2EE 密码学引擎与持久化 `epoch` 防重放，需跑通 `protocol/test-vectors/e2ee_v1.json`）
 - **Active Prerequisites**:
-  1. `/opt/homebrew/bin/go` 已升级至 **`go1.27.5 darwin/arm64`**（注意终端默认 PATH 中 `~/.gvm/gos/go1.25.0/bin` 靠前，执行 Go 命令前请确保优先命中 `/opt/homebrew/bin/go` 或更新 `~/.zshrc`）。
+  1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
 
 ---
@@ -20,10 +20,10 @@
 | Task ID | 标题 | 状态 | Commit | 备注 |
 | :--- | :--- | :---: | :---: | :--- |
 | `M0-01` | 同步需求优化文档与协议黄金向量（纯原生审阅 + 持久化 `epoch` + M0–M3 切片） | `[x]` | `99bf5dc` | 已推送至 `origin/main` |
-| `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[x]` | pending | `/opt/homebrew/bin/go` 已升至 `1.27.5` |
-| `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[x]` | pending | 锁定 `setStatus` 过滤、`/api/deny` vs `/api/feedback`、`serverSession` 乐观锁 |
-| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[ ]` | — | 下一个待执行任务（跑通 `protocol_frames.json`） |
-| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[ ]` | — | 跑通 `e2ee_v1.json` |
+| `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[x]` | `8f11bf0` | `/opt/homebrew/bin/go` 已升至 `1.27.5` |
+| `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[x]` | `8f11bf0` | 锁定 `setStatus` 过滤、`/api/deny` vs `/api/feedback`、`serverSession` 乐观锁 |
+| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[x]` | pending | `CGO_ENABLED=0` 构建、`protocol_frames.json` 与 Schema 枚举校验 100% 通过 |
+| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[ ]` | — | 下一个待执行任务（跑通 `e2ee_v1.json`） |
 | `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[ ]` | — | APNs 提前融入 M1 闭环 |
 | `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[ ]` | — | 纯 Go `modernc.org/sqlite` |
 | `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[ ]` | — | 跑通 `jsonl_framing.json` |
@@ -46,6 +46,16 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-21 — Go 1.27 Skeleton & Protocol Models (`M1-01`)
+- **Completed**:
+  - 初始化 `relay/go.mod` 与 `relay/cmd/pipi-relay/`（`go 1.27`，零外部依赖，含 CLI 参数解析单测）。
+  - 初始化 `daemon/go.mod`、`daemon/cmd/pipid/`（子命令路由骨架与单测）及 `daemon/internal/protocol/`（完整 v1 外层 E2EE 信封、AAD 生成、配对载荷、内层信封、全部业务/原生审阅/APNs 结构体及严格校验）。
+  - 编写 `daemon/internal/protocol/protocol_test.go`：直接加载 `protocol/schemas/envelope.schema.json` 与 `protocol/test-vectors/protocol_frames.json`，验证 Go 枚举与 Schema 100% 一致以及全量帧双向 round-trip + 负向边界校验。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 下 `CGO_ENABLED=0 go build ./...`（`relay/` & `daemon/`）通过，`make verify`（含 `go vet` & `go test -race ./...`）100% 全绿。
+- **Next Session Notes**:
+  - 认领 **`M1-02`**（建议切到 **Gemini 4 Neon High** 或 **Carbon High**）：在 `daemon/internal/crypto/` 使用 Go 1.27 标准库实现 X25519 + HKDF-SHA256 + AES-256-GCM 与持久化 `(epoch, counter)` 防重放，跑通 `protocol/test-vectors/e2ee_v1.json` 全量正负向用例。
 
 ### 2026-12-21 — M0 Toolchain Upgrade & Technical Spike (`M0-02`, `M0-03`)
 - **Completed**:
