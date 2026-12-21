@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-01`**（初始化 Go 1.27 `relay/` 与 `daemon/` 工程骨架及共享协议模型，100% 通过 `protocol_frames.json` 黄金向量与 Schema 一致性测试）
-- **Next Recommended Task**: **`M1-02`**（E2EE 密码学引擎与持久化 `epoch` 防重放，需跑通 `protocol/test-vectors/e2ee_v1.json`）
+- **Last Completed Task**: **`M1-02`**（实现 Go 1.27 `daemon/internal/crypto/` E2EE 密码学引擎与持久化 `(epoch, counter)` 防重放状态机，100% 通过 `e2ee_v1.json` 全量正负向黄金向量，`-race` 覆盖率 92.1%）
+- **Next Recommended Task**: **`M1-03`**（`pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -22,9 +22,9 @@
 | `M0-01` | 同步需求优化文档与协议黄金向量（纯原生审阅 + 持久化 `epoch` + M0–M3 切片） | `[x]` | `99bf5dc` | 已推送至 `origin/main` |
 | `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[x]` | `8f11bf0` | `/opt/homebrew/bin/go` 已升至 `1.27.5` |
 | `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[x]` | `8f11bf0` | 锁定 `setStatus` 过滤、`/api/deny` vs `/api/feedback`、`serverSession` 乐观锁 |
-| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[x]` | pending | `CGO_ENABLED=0` 构建、`protocol_frames.json` 与 Schema 枚举校验 100% 通过 |
-| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[ ]` | — | 下一个待执行任务（跑通 `e2ee_v1.json`） |
-| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[ ]` | — | APNs 提前融入 M1 闭环 |
+| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[x]` | `1a1666d` | `CGO_ENABLED=0` 构建、`protocol_frames.json` 与 Schema 枚举校验 100% 通过 |
+| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[x]` | pending | Go 1.27 标准库实现，`e2ee_v1.json` 正负向全通过，`-race` 语句覆盖率 92.1% |
+| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[ ]` | — | 下一个待执行任务（APNs 提前融入 M1 闭环） |
 | `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[ ]` | — | 纯 Go `modernc.org/sqlite` |
 | `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[ ]` | — | 跑通 `jsonl_framing.json` |
 | `M1-06` | Plannotator 监听、原生 JSON 适配器与脱敏推送触发 | `[ ]` | — | 严格 `127.0.0.1` 防 SSRF |
@@ -46,6 +46,18 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-21 — E2EE Crypto Engine & Persistent Epoch Anti-Replay (`M1-02`)
+- **Completed**:
+  - 在 `daemon/internal/crypto/` 基于 Go 1.27 标准库（零第三方依赖）实现完整 v1 E2EE 密码学套件：
+    - `keys.go`：X25519 密钥生成/编解码、256-bit `pairCode` 生成与 `SHA-256` 摘要、`HMAC-SHA256` 常量时间配对证明校验（`PAIR_CODE_INVALID`）、ECDH + 单次 `hkdf.Extract` / 双向 `hkdf.Expand` 派生 `KeyC2H`/`KeyH2C`，并为 `KeyPair` 与 `SessionKeys` 实现 `[REDACTED]` 日志脱敏及 `Zero()` 内存清零。
+    - `aead.go`：12B Nonce（`uint32_be(epoch) || uint64_be(counter)`）、零额外拼接分配 AAD（`pipi:v1:<kind>:<from>:<to>`）以及无状态 `SealFrame`/`OpenFrame`（统一映射 `E2EE_DECRYPT_FAILED`）。
+    - `session.go` & `errors.go`：并发安全的对端 `Session` 与 `EpochStore` 接口（预初始化双向 `cipher.AEAD`）。强制先 `AdvanceSendEpoch`（`send_epoch += 1` 落盘成功后重置 `counter = 1`，防 `uint32`/`uint64` 回绕并含密钥轮换阈值告警）；接收端遵循「路由绑定 → 无副作用字典序重放预检（`REPLAY_DETECTED`） → AES-GCM 认证 → 跨代际落盘 `recv_epoch` 并推进游标」，且从磁盘恢复非零 `recv_epoch` 时将 `lastCounter` 置为 `MaxUint64` 以彻底阻断宿主机重启后的同代际重放。
+  - 编写 `daemon/internal/crypto/crypto_test.go`：100% 跑通 `protocol/test-vectors/e2ee_v1.json` 全部配对派生、正向确定性加解密与 5 类负向安全向量，并覆盖宿主机崩溃重启恢复、伪造高 `epoch` 防游标污染、存储写失败闭锁（Fail-Closed）、并发 `-race` 及基准测试。
+- **Verification**:
+  - `GOROOT= PATH=/opt/homebrew/bin:... make verify` 100% 全绿；`CGO_ENABLED=0 go build ./...` 与 `go test -race -cover ./...` 通过（`daemon/internal/crypto` 覆盖率 `92.1%`）。
+- **Next Session Notes**:
+  - 认领 **`M1-03`**：在 `relay/` 实现一次性配对撮合（5 分钟 TTL、3 次失败销毁）、`/v1/ws` 密文盲路由（离线返回 `HOST_OFFLINE` + `lastSeenAt`）以及集中 `.p8` ES256 JWT APNs 推送网关（45 分钟缓存、脱敏白名单强校验、HTTP `410` 自动清理）。`M1-04` 在 `daemon/internal/store/` 接入 SQLite 时可直接实现 `crypto.EpochStore` 接口。
 
 ### 2026-12-21 — Go 1.27 Skeleton & Protocol Models (`M1-01`)
 - **Completed**:
