@@ -102,7 +102,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | Pi CLI | `/Users/wyq/.local/bin/pi` | 核心 Agent 执行引擎（`--mode rpc` / 终端交互） |
 | Plannotator | `/Users/wyq/.local/bin/plannotator` (`0.29.24`) | 本地计划/代码批注与审批服务 |
-| Go | 目标 **Go 1.27+**（当前本机实测为 `1.25.0 (darwin/arm64)`，在 `M0-02` 升级至最新 `1.27+`） | 构建跨平台 `pipid` 与 `pipi-relay` |
+| Go | **Go 1.27.5**（`/opt/homebrew/bin/go` 已就绪；注意终端 PATH 需优先于 `~/.gvm/gos/go1.25.0/bin`） | 构建跨平台 `pipid` 与 `pipi-relay` |
 | Node.js | `v26.13.0` | 构建 `pi-extension` |
 | Xcode | `27.2 (Build 27B52)` | 构建原生 iOS App（Bundle ID: `com.wyq.pipi`） |
 | Relay VPS | 已具备公网 VPS 与域名（支持 443 TLS） | M1 阶段直接部署单文件 Go `pipi-relay` |

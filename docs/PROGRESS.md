@@ -6,11 +6,11 @@
 
 ## 1. Current Snapshot
 
-- **Current Milestone**: **M0（文档冻结、工具链升级与技术探针）**
-- **Last Completed Task**: **`M0-01`**（二次产品需求审查优化：升级为纯原生 `PlanReviewView` + 持久化 `epoch` 防重用 + 移除高危锁屏盲审与 HTTP/SSE 隧道 + 重排 M0–M3 垂直切片路线）
-- **Next Recommended Task**: **`M0-02`**（升级本机 Go `1.25.0` → `1.27+` 并核对 VPS/APNs）→ 紧接 **`M0-03`**（Pi RPC & Plannotator `0.29.24` 实测探针）
+- **Current Milestone**: **M1（极速垂直闭环 Alpha）—— M0 已全部完成，准备启动 `M1-01`**
+- **Last Completed Task**: **`M0-03`**（完成 Go `1.27.5` 升级与 Pi `1.10.0` RPC / Plannotator `0.29.24` 实测探针，结论归档至 `docs/spike-findings.md`）
+- **Next Recommended Task**: **`M1-01`**（初始化 Go 1.27 工程骨架与共享协议模型）
 - **Active Prerequisites**:
-  1. 本机实测 Go 为 `1.25.0 (darwin/arm64)`，需在 `M0-02` 升级至目标 **Go 1.27+**。
+  1. `/opt/homebrew/bin/go` 已升级至 **`go1.27.5 darwin/arm64`**（注意终端默认 PATH 中 `~/.gvm/gos/go1.25.0/bin` 靠前，执行 Go 命令前请确保优先命中 `/opt/homebrew/bin/go` 或更新 `~/.zshrc`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
 
 ---
@@ -19,10 +19,10 @@
 
 | Task ID | 标题 | 状态 | Commit | 备注 |
 | :--- | :--- | :---: | :---: | :--- |
-| `M0-01` | 同步需求优化文档与协议黄金向量（纯原生审阅 + 持久化 `epoch` + M0–M3 切片） | `[x]` | pending | `make verify` 全绿 |
-| `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[ ]` | — | 下一个待执行任务 |
-| `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[ ]` | — | 锁定真实 API 字段后再开工 M1 |
-| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[ ]` | — | 跑通 `protocol_frames.json` |
+| `M0-01` | 同步需求优化文档与协议黄金向量（纯原生审阅 + 持久化 `epoch` + M0–M3 切片） | `[x]` | `99bf5dc` | 已推送至 `origin/main` |
+| `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[x]` | pending | `/opt/homebrew/bin/go` 已升至 `1.27.5` |
+| `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[x]` | pending | 锁定 `setStatus` 过滤、`/api/deny` vs `/api/feedback`、`serverSession` 乐观锁 |
+| `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[ ]` | — | 下一个待执行任务（跑通 `protocol_frames.json`） |
 | `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[ ]` | — | 跑通 `e2ee_v1.json` |
 | `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[ ]` | — | APNs 提前融入 M1 闭环 |
 | `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[ ]` | — | 纯 Go `modernc.org/sqlite` |
@@ -46,6 +46,18 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-21 — M0 Toolchain Upgrade & Technical Spike (`M0-02`, `M0-03`)
+- **Completed**:
+  - 升级 Homebrew Go 至 **`go1.27.5 darwin/arm64`**（`/opt/homebrew/bin/go`，提示 PATH 中 `~/.gvm/gos/go1.25.0/bin` 阴影需优先使用新版）。
+  - 实测 Pi CLI `1.10.0` (`--mode rpc`) 与 Plannotator `0.29.24`（含 `@plannotator/pi-extension/server/serverPlan.ts` 源码核查），产出 [docs/spike-findings.md](spike-findings.md) 并回写校准 `protocol/PROTOCOL.md`：
+    1. Pi RPC 启动期会发送非阻塞 `extension_ui_request`（`setStatus` / `setWidget` / `notify`），`M1-05` 必须按 `method` 白名单仅拦截阻塞交互类弹窗。
+    2. Plannotator `plan` 模式拒绝走 `POST /api/deny`，`annotate` 模式走 `POST /api/feedback`（`/api/deny` 返回 404）；同时均通过 `serverSession` / `planRevision` 做 HTTP `409` 防错投保护，已新增错误码 `REVIEW_STALE`。
+    3. `plannotator sessions --json` 不一定自带 `reviewId`，`M1-06` 需按 `pn-<pid>-<port>` 稳定派生。
+- **Verification**:
+  - `make verify` 全绿。
+- **Next Session Notes**:
+  - M0 全部完成，可直接认领 **`M1-01`** 开始初始化 Go 1.27 `relay/` 与 `daemon/` 工程骨架及共享协议模型。
 
 ### 2026-12-21 — Product & Architecture Refinement (`M0-01`)
 - **Completed**:

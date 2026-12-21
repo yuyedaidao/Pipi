@@ -330,7 +330,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
     ]
   }
   ```
-  - `pipid` 将 `answers`、`comments` 与 `summary` 格式化为清晰的结构化 Markdown 反馈（优先遵循 Plannotator 的反馈格式规范），调用本地 Plannotator `POST /api/deny` 解除阻塞并回传给 Pi。
+  - `pipid` 内部根据 `GET /api/plan` 返回的 `mode` 自动路由至 `POST /api/deny`（`plan` 模式）或 `POST /api/feedback`（`annotate` 模式），并回传缓存的 `serverSession` 与 `planRevision` 防误投（遇到 `409` 返回 `REVIEW_STALE`）。详情见 [docs/spike-findings.md](../docs/spike-findings.md)。
 
 ---
 
@@ -433,5 +433,6 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 | `UI_REQUEST_EXPIRED` | `extension_ui_request` 已超时或已被其他端处理 | 关闭弹窗并提示状态已更新 |
 | `PI_START_FAILED` | 启动 `/Users/wyq/.local/bin/pi` 失败 | 展示错误并引导运行 `pipid doctor` |
 | `REVIEW_NOT_FOUND` | Plannotator 会话已关闭或不存在 | 自动关闭审阅页并返回对话流 |
+| `REVIEW_STALE` | 计划修订版或 `serverSession` 已变更（上游 HTTP 409） | 提示计划已更新并自动重新调用 `review.fetch` 刷新正文 |
 | `REVIEW_ADAPTER_FAILED` | 宿主机调用本地 Plannotator API 失败 | 展示错误详情并提示检查本地 Plannotator 版本与 `pipid doctor` |
 | `SNAPSHOT_REQUIRED` | 断线过久，`lastSeq` 超出热缓冲 | 调用 `session.get_events`（M2）或拉取最新摘要对齐 |
