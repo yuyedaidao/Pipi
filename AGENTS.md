@@ -46,3 +46,10 @@ Never claim a task is complete without running and passing:
 - Use Conventional Commits (`feat(daemon): ...`, `fix(ios): ...`, `docs(protocol): ...`, `chore(ci): ...`).
 - Keep PRs/commits focused on one atomic Task ID (reference `[M1-02]` in commit body or `docs/PROGRESS.md`).
 - Never commit `*.p8`, `*.pem`, `*.key`, `config.toml`, `bridge.secret`, or `*.db*`.
+
+## 7. Recommended Model & Thinking Effort
+Select model and thinking level by task risk (full table in [docs/roadmap.md](docs/roadmap.md)):
+- **High-risk security / concurrency** (`M1-02`, `M1-03`, `M1-05`, `M1-08`): **Gemini 4 Neon (High)** or **Gemini 4 Carbon (High)**.
+- **Standard core development** (`M1-01`, `M1-04`, `M1-06`, `M1-09`, `M1-10`, `M2-01`–`M2-06`): **Gemini 4 Neon (Medium)** or **Orchestrator (Neon)**.
+- **Cross-file integration / hard debugging** (`M1-07`, crypto/Swift 6 bugs): **Orchestrator (Carbon)** or **Gemini 4 Carbon (High)** (escalate to **Neon XHigh** only for extreme blockers).
+- **Scaffolding / docs / small fixes / commits**: **Gemini 4 Hydrogen (Medium / Low)** or **Gemini 4 Neon (Low)**.

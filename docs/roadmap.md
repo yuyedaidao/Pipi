@@ -80,3 +80,16 @@ flowchart LR
 4. 保持最小干净实现，不越界透支后续 Task；
 5. 运行 `make verify` 至 100% 全绿（iOS UI 变更附模拟器/真机验收）；
 6. 用 Conventional Commit 提交，并在 `docs/PROGRESS.md` 记录状态与交接备注。
+
+---
+
+## 模型能力与思考档位建议（Antigravity）
+
+按任务复杂度分级切换模型与思考深度，兼顾高安全模块的代码质量、日常开发速度与额度效率（配合「**一次只开一个新会话认领 1 个原子 Task**」效果最佳）：
+
+| 任务类型 | 对应 Pipi 任务 | 推荐模型 & 思考档位 | 为什么选它 |
+| :--- | :--- | :--- | :--- |
+| **高危核心与硬核并发**（密码学、中继状态机、跨端协议/补帧、Swift 6 并发） | `M1-02`（E2EE + 持久化 `epoch`）、`M1-03`（Relay + APNs）、`M1-05`（Pi RPC 分帧/进程组回收）、`M1-08`（iOS CryptoKit + 补帧状态机） | **Gemini 4 Neon (High)**<br>或 **Gemini 4 Carbon (High)** | 这些模块一旦写错就是安全漏洞（Nonce 重用/SSRF）或竞态死锁，高深度思考能把边界条件一次性想透，配合黄金向量 `-race` 测试零返工 |
+| **常规核心研发主力**（大多数 Go 业务、SwiftUI 页面与交互、TS Extension） | `M1-01`、`M1-04`、`M1-06`、`M1-09`、`M1-10`（纯原生 `PlanReviewView`）、`M2-01` ~ `M2-06` | **Gemini 4 Neon (Medium)**（或 **Orchestrator (Neon)**） | 性价比和质量最均衡的日常主力档位。Pipi 已经有非常严谨的 `AGENTS.md` + `PROTOCOL.md` + 黄金测试向量约束，Neon Medium 足够写出高质量、低幻觉的代码且响应快 |
+| **复杂跨文件重构 / 端到端疑难联调** | `M1-07`（VPS 部署 + 全链路集成排障）、遇到跨端加密/Swift 6 并发疑难 Bug | **Orchestrator (Carbon)** 或 **Gemini 4 Carbon (High)**（极端疑难再上 **Neon XHigh**） | Carbon 擅长长链路因果推导；Orchestrator 会自动用大模型做规划把关、小模型快速改文件跑测试，卡壳时动态切回 Planner 纠偏 |
+| **样板/小修/文档同步/提交** | 补单测脚手架、改文案/文档、小幅样式调整、跑 `make verify` 和 Git 提交流程 | **Gemini 4 Hydrogen (Medium / Low)** 或 **Gemini 4 Neon (Low)** | 速度快、省额度，因为有 `make verify` 和黄金向量兜底，质量同样有保障 |
