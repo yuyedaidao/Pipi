@@ -1,0 +1,334 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yuyedaidao/Pipi/daemon/internal/protocol"
+)
+
+func TestJSONLFramingGoldenVectorsAnd16MBCap(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "test-vectors", "jsonl_framing.json"))
+	if err != nil {
+		t.Fatalf("read jsonl_framing.json: %v", err)
+	}
+
+	var vectors struct {
+		Version int `json:"version"`
+		Cases   []struct {
+			Name            string           `json:"name"`
+			RawInput        string           `json:"rawInput"`
+			ExpectedRecords []map[string]any `json:"expectedRecords"`
+		} `json:"cases"`
+		LargeLineSpec struct {
+			MustPassBytes   int `json:"mustPassBytes"`
+			MaxAllowedBytes int `json:"maxAllowedBytes"`
+		} `json:"largeLineSpec"`
+	}
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatalf("unmarshal jsonl_framing.json: %v", err)
+	}
+
+	// 1. 逐条验证黄金用例（含 U+2028 / U+2029 不误拆、CRLF 剥离、空行忽略）。
+	for _, tc := range vectors.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			reader := NewJSONLReader(strings.NewReader(tc.RawInput), DefaultMaxJSONLLineBytes)
+			var got []map[string]any
+			for {
+				rec, readErr := reader.NextRecord()
+				if errors.Is(readErr, io.EOF) {
+					break
+				}
+				if readErr != nil {
+					t.Fatalf("NextRecord failed: %v", readErr)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(rec, &m); err != nil {
+					t.Fatalf("unmarshal record %q: %v", string(rec), err)
+				}
+				got = append(got, m)
+			}
+			if !reflect.DeepEqual(got, tc.ExpectedRecords) {
+				t.Fatalf("records mismatch:\nwant: %#v\ngot:  %#v", tc.ExpectedRecords, got)
+			}
+		})
+	}
+
+	// 2. 验证 >128KB（256KB）单行正常解析，不会触发 bufio.Scanner 64KB 截断错误。
+	t.Run("large_line_256kb_passes", func(t *testing.T) {
+		payload := strings.Repeat("A", vectors.LargeLineSpec.MustPassBytes)
+		line := `{"type":"tool_output","chunk":"` + payload + `"}` + "\n"
+		reader := NewJSONLReader(strings.NewReader(line), vectors.LargeLineSpec.MaxAllowedBytes)
+		rec, readErr := reader.NextRecord()
+		if readErr != nil {
+			t.Fatalf("expected 256KB record to pass, got %v", readErr)
+		}
+		var m map[string]string
+		if err := json.Unmarshal(rec, &m); err != nil {
+			t.Fatalf("unmarshal 256KB record: %v", err)
+		}
+		if len(m["chunk"]) != vectors.LargeLineSpec.MustPassBytes {
+			t.Fatalf("expected chunk len %d, got %d", vectors.LargeLineSpec.MustPassBytes, len(m["chunk"]))
+		}
+	})
+
+	// 3. 验证超过 16MB 安全上限时安全拒绝且不触发 OOM（通过无限无换行流模拟）。
+	t.Run("exceeding_16mb_rejected_safely", func(t *testing.T) {
+		reader := NewJSONLReader(&endlessByteReader{b: 'x'}, vectors.LargeLineSpec.MaxAllowedBytes)
+		_, readErr := reader.NextRecord()
+		if !errors.Is(readErr, ErrLineTooLong) {
+			t.Fatalf("expected ErrLineTooLong for >16MB stream, got %v", readErr)
+		}
+	})
+}
+
+type endlessByteReader struct {
+	b byte
+}
+
+func (e *endlessByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = e.b
+	}
+	return len(p), nil
+}
+
+func TestValidateAllowedDirBlocksTraversalAndSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	allowed := filepath.Join(base, "work")
+	sub := filepath.Join(allowed, "project")
+	evilSibling := filepath.Join(base, "work-evil")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{sub, evilSibling, outside} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// 合法子目录放行。
+	got, err := ValidateAllowedDir(sub, []string{allowed})
+	if err != nil {
+		t.Fatalf("expected subdir allowed, got %v", err)
+	}
+	wantCanon, err := filepath.EvalSymlinks(sub)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+	if got != wantCanon {
+		t.Fatalf("expected canonical %q, got %q", wantCanon, got)
+	}
+
+	// ".." 路径穿越必须拦截。
+	traversal := filepath.Join(sub, "..", "..", "outside")
+	if _, err := ValidateAllowedDir(traversal, []string{allowed}); !errors.Is(err, ErrCwdNotAllowed) {
+		t.Fatalf("expected ErrCwdNotAllowed for .. traversal, got %v", err)
+	}
+
+	// 前缀相似兄弟目录（work-evil vs work）必须拦截。
+	if _, err := ValidateAllowedDir(evilSibling, []string{allowed}); !errors.Is(err, ErrCwdNotAllowed) {
+		t.Fatalf("expected ErrCwdNotAllowed for sibling prefix %q, got %v", evilSibling, err)
+	}
+
+	// 目录内指向外部目录的符号链接必须经 EvalSymlinks 拦截。
+	escapeLink := filepath.Join(allowed, "escape")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatalf("create escape symlink: %v", err)
+	}
+	if _, err := ValidateAllowedDir(escapeLink, []string{allowed}); !errors.Is(err, ErrCwdNotAllowed) {
+		t.Fatalf("expected ErrCwdNotAllowed for symlink escape, got %v", err)
+	}
+
+	// 普通文件而非目录必须拦截。
+	filePath := filepath.Join(allowed, "file.txt")
+	if err := os.WriteFile(filePath, []byte("hi"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if _, err := ValidateAllowedDir(filePath, []string{allowed}); !errors.Is(err, ErrCwdNotAllowed) {
+		t.Fatalf("expected ErrCwdNotAllowed for non-dir file, got %v", err)
+	}
+}
+
+func TestPiRPCProviderLifecycleEnvFilterUIAndProcessGroupTeardown(t *testing.T) {
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+
+	// 编写伪装 pi --mode rpc 脚本：
+	// 1. 校验参数与 PLANNOTATOR_BROWSER=none / PLANNOTATOR_ORIGIN=pi 注入；
+	// 2. 启动期先输出非阻塞 setStatus / notify（应被静默过滤）；
+	// 3. 响应 get_state、prompt（含 text_delta、阻塞 confirm 弹窗及回复校验、turn_end）；
+	// 4. 捕获 SIGINT 后故意不退出，验证 Close 在宽限期后升级至 SIGKILL 彻底回收进程组。
+	fakePi := filepath.Join(tmp, "fake-pi.sh")
+	const script = `#!/bin/sh
+trap '' INT
+if [ "$1" != "--mode" ] || [ "$2" != "rpc" ]; then
+  echo '{"type":"agent_error","message":"bad args"}'
+  exit 1
+fi
+if [ "$PLANNOTATOR_BROWSER" != "none" ] || [ "$PLANNOTATOR_ORIGIN" != "pi" ]; then
+  echo '{"type":"agent_error","message":"missing plannotator env"}'
+  exit 1
+fi
+
+echo '{"type":"extension_ui_request","id":"nb_1","method":"setStatus","statusKey":"lsp"}'
+echo '{"type":"extension_ui_request","id":"nb_2","method":"notify","message":"ready"}'
+
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"get_state"'*)
+      echo '{"id":"req_state","type":"response","command":"get_state","success":true,"data":{"model":{"id":"claude-sonnet-4-5","contextWindow":200000},"thinkingLevel":"high","isStreaming":false}}'
+      ;;
+    *'"type":"prompt"'*)
+      echo '{"type":"turn_start"}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello from pi"}}'
+      echo '{"type":"extension_ui_request","id":"ui_confirm_1","method":"confirm","title":"Confirm migration","message":"Proceed?"}'
+      ;;
+    *'"type":"extension_ui_response"'*)
+      echo '{"type":"turn_end","stopReason":"end_turn"}'
+      ;;
+    *'"type":"steer"'*)
+      echo '{"type":"text_delta","delta":"steered ok"}'
+      ;;
+    *'"type":"abort"'*)
+      echo '{"type":"turn_end","stopReason":"aborted"}'
+      ;;
+  esac
+done
+sleep 30
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake-pi.sh: %v", err)
+	}
+
+	activeCounts := make(chan int, 32)
+	provider := NewPiRPCProvider(PiRPCOptions{
+		PiBinary:      fakePi,
+		AllowedRoots:  []string{tmp},
+		ShutdownGrace: 150 * time.Millisecond,
+		OnActiveCount: func(n int) {
+			select {
+			case activeCounts <- n:
+			default:
+			}
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 非白名单目录必须返回 ErrCwdNotAllowed。
+	if _, err := provider.Start(ctx, SessionSpec{Cwd: "/tmp"}); !errors.Is(err, ErrCwdNotAllowed) {
+		t.Fatalf("expected ErrCwdNotAllowed for /tmp, got %v", err)
+	}
+
+	handle, err := provider.Start(ctx, SessionSpec{
+		Cwd:   workDir,
+		Title: "Spike Verification",
+	})
+	if err != nil {
+		t.Fatalf("Start pi rpc: %v", err)
+	}
+
+	// 等待 get_state 更新 model 与 thinkingLevel。
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sum := handle.Summary()
+		if sum.Model == "claude-sonnet-4-5" && sum.ThinkingLevel == "high" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if sum := handle.Summary(); sum.Model != "claude-sonnet-4-5" || sum.Usage == nil || sum.Usage.ContextWindow != 200000 {
+		t.Fatalf("expected get_state hydrated summary, got %+v", sum)
+	}
+
+	// 发送 prompt，并验证运行中再次 Prompt 返回 ErrSessionBusy。
+	if err := handle.Prompt(ctx, "analyze repo", nil); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	if err := handle.Prompt(ctx, "duplicate while busy", nil); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy while running, got %v", err)
+	}
+
+	// 收集事件：必须看到 text_delta 与阻塞型 ui_confirm_1，绝不能看到 setStatus / notify！
+	var (
+		gotTextDelta bool
+		gotUIReq     *protocol.SessionUIRequestPayload
+		gotTurnEnd   bool
+	)
+	readUntil := time.After(3 * time.Second)
+loop:
+	for {
+		select {
+		case ev, ok := <-handle.Events():
+			if !ok {
+				break loop
+			}
+			if ev.Kind == EventKindUIRequest && ev.UIRequest != nil {
+				if ev.UIRequest.RequestID == "nb_1" || ev.UIRequest.RequestID == "nb_2" {
+					t.Fatalf("non-blocking extension_ui_request leaked: %+v", ev.UIRequest)
+				}
+				if ev.UIRequest.RequestID == "ui_confirm_1" {
+					gotUIReq = ev.UIRequest
+					// 回复阻塞弹窗，解除 Pi 等待。
+					if err := handle.RespondUI(ctx, UIResponse{
+						RequestID: "ui_confirm_1",
+						Cancelled: false,
+						Value:     true,
+					}); err != nil {
+						t.Fatalf("RespondUI: %v", err)
+					}
+					// 重复回复已处理的 requestId 必须返回 ErrUIRequestExpired。
+					if err := handle.RespondUI(ctx, UIResponse{RequestID: "ui_confirm_1", Value: true}); !errors.Is(err, ErrUIRequestExpired) {
+						t.Fatalf("expected ErrUIRequestExpired for duplicate ui response, got %v", err)
+					}
+				}
+			}
+			if ev.Kind == EventKindSessionEvent && ev.SessionEvent != nil {
+				if ev.SessionEvent.Kind == "text_delta" && strings.Contains(string(ev.SessionEvent.Data), "hello from pi") {
+					gotTextDelta = true
+				}
+				if ev.SessionEvent.Kind == "turn_end" {
+					gotTurnEnd = true
+					break loop
+				}
+			}
+		case <-readUntil:
+			t.Fatalf("timed out waiting for pi rpc events (text=%v ui=%v turnEnd=%v)", gotTextDelta, gotUIReq != nil, gotTurnEnd)
+		}
+	}
+
+	if !gotTextDelta || gotUIReq == nil || gotUIReq.Kind != "confirm" || !gotTurnEnd {
+		t.Fatalf("incomplete rpc cycle: text=%v ui=%+v turnEnd=%v", gotTextDelta, gotUIReq, gotTurnEnd)
+	}
+
+	// 验证 steer 与 abort 正常写入。
+	if err := handle.Steer(ctx, "focus on B"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if err := handle.Abort(ctx); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+
+	// 验证 Close 通过 SIGINT -> 150ms -> SIGKILL 干净回收忽略 SIGINT 的子进程。
+	closeStart := time.Now()
+	if err := handle.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if time.Since(closeStart) > 2*time.Second {
+		t.Fatalf("Close took too long (%v); SIGKILL escalation may have failed", time.Since(closeStart))
+	}
+	if len(provider.ListActive()) != 0 {
+		t.Fatalf("expected 0 active sessions after Close, got %d", len(provider.ListActive()))
+	}
+}

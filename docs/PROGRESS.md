@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-02`**（实现 Go 1.27 `daemon/internal/crypto/` E2EE 密码学引擎与持久化 `(epoch, counter)` 防重放状态机，100% 通过 `e2ee_v1.json` 全量正负向黄金向量，`-race` 覆盖率 92.1%）
-- **Next Recommended Task**: **`M1-03`**（`pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关）
+- **Last Completed Task**: **`M1-05`**（实现 `agent.Provider`/`SessionHandle` 抽象、`PiRPCProvider` 基础版（16MB 严格 `\n` JSONL 分帧、`EvalSymlinks` 白名单沙箱、阻塞型 `extension_ui_request` 过滤、进程组 `SIGINT->SIGKILL`）与 macOS 按需 `caffeinate -i -w` 防休眠，`make verify` 100% 全绿）
+- **Next Recommended Task**: **`M1-06`**（Plannotator 监听、原生 JSON 适配器与脱敏推送触发，严格 `127.0.0.1` 防 SSRF）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -24,10 +24,10 @@
 | `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[x]` | `8f11bf0` | 锁定 `setStatus` 过滤、`/api/deny` vs `/api/feedback`、`serverSession` 乐观锁 |
 | `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[x]` | `1a1666d` | `CGO_ENABLED=0` 构建、`protocol_frames.json` 与 Schema 枚举校验 100% 通过 |
 | `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[x]` | pending | Go 1.27 标准库实现，`e2ee_v1.json` 正负向全通过，`-race` 语句覆盖率 92.1% |
-| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[ ]` | — | 下一个待执行任务（APNs 提前融入 M1 闭环） |
-| `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[ ]` | — | 纯 Go `modernc.org/sqlite` |
-| `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[ ]` | — | 跑通 `jsonl_framing.json` |
-| `M1-06` | Plannotator 监听、原生 JSON 适配器与脱敏推送触发 | `[ ]` | — | 严格 `127.0.0.1` 防 SSRF |
+| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[x]` | pending | 纯 Go SQLite + `coder/websocket` + `.p8` ES256 HTTP/2，`make verify` 与 `-race` 全绿 |
+| `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[x]` | pending | 纯 Go `modernc.org/sqlite` 5 表 + `crypto.EpochStore` + `0600` 校验 + 脱敏日志，`make verify` 全绿 |
+| `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | pending | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
+| `M1-06` | Plannotator 监听、原生 JSON 适配器与脱敏推送触发 | `[ ]` | — | 下一个待执行任务（严格 `127.0.0.1` 防 SSRF） |
 | `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 5G 公网底座就绪 |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[ ]` | — | 跑通 `e2ee_v1.json` & `protocol_frames.json` |
 | `M1-09` | 会话列表与高性能流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 离线容错 |
@@ -46,6 +46,41 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-21 — `agent.Provider`, `PiRPCProvider` Base & On-Demand Sleep Guard (`M1-05`)
+- **Completed**:
+  - `daemon/internal/agent/provider.go` & `sandbox.go`：定义面向未来 ACP 演进的 `Provider` / `SessionHandle` 抽象与标准错误；实现 `ValidateAllowedDir` / `ValidateAllowedPath`，经 `filepath.EvalSymlinks` 规范化并按路径段严格校验 `allowed_roots`，阻断 `..` 穿越、兄弟前缀欺骗与软链逃逸。
+  - `daemon/internal/agent/jsonl.go`：基于 `bufio.Reader.ReadBytes('\n')` 实现 16MB 安全上限（底层单行字节预算 + 长度双保险防无换行流 OOM）的严格 ASCII LF 分帧器，100% 通过 `protocol/test-vectors/jsonl_framing.json`（含 `U+2028`/`U+2029`、CRLF、空行、256KB 单行及 >16MB 拒绝）。
+  - `daemon/internal/agent/pi_rpc.go`：实现 `PiRPCProvider` 基础版，强制注入 `PLANNOTATOR_BROWSER=none` / `PLANNOTATOR_ORIGIN=pi`、启动后探测 `get_state` 同步模型/上下文窗口、严格按 `docs/spike-findings.md` 过滤非阻塞 `extension_ui_request`（`setStatus`/`setWidget`/`notify`）仅放行阻塞交互弹窗（`confirm`/`select`/`input`/`editor`）、支持 `prompt`/`steer`/`follow_up`/`abort`/`RespondUI`，并以独立进程组 `Setpgid` 执行 `SIGINT -> 3s -> SIGKILL` 回收。
+  - `daemon/internal/power/`：实现并发安全的按需防休眠控制器 `SleepGuard`（活跃计数 > 0 立即获取、归零后等待宽限期自动释放），macOS 绑定 `caffeinate -i -w <pid>`（含实机冒烟测试），Linux 等平台编译为无副作用 no-op。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` 100% 全绿；`CGO_ENABLED=0`（`darwin/arm64` & `linux/amd64`）编译通过；`-race` 覆盖率：`agent` `69.6%`、`power` `83.1%`。
+- **Next Session Notes**:
+  - 认领 **`M1-06`**：在 `daemon/internal/plannotator/`、`daemon/internal/push/`、`daemon/internal/hub/` 实现 Plannotator 自适应轮询监听（活跃 1s / 空闲 5s，按 `pn-<pid>-<port>` 稳定派生 `reviewId`）、严格 `127.0.0.1` + 活跃白名单防 SSRF 的原生 JSON 适配器（按 `docs/spike-findings.md` 区分 `plan`→`/api/deny` 与 `annotate`→`/api/feedback`，缓存 `serverSession`/`planRevision` 并映射 `409` → `REVIEW_STALE`）以及脱敏 APNs 推送触发与会话 Hub 联动。
+
+### 2026-12-21 — `pipid` Config, SQLite Persistence & `pair`/`devices`/`doctor` CLI (`M1-04`)
+- **Completed**:
+  - `daemon/internal/config/`：实现 `~/.config/pipi/config.toml` 自动初始化与加载、X25519 静态密钥对落盘（`host.key`）、`relay.token` 原子写入，强制校验配置文件/密钥/令牌文件权限 `0600`（拒绝 `0644` 等过宽权限），并实现 `RedactingHandler`（`slog.Handler`）自动脱敏敏感字段名与运行时 `Token`/`pairCode`。
+  - `daemon/internal/store/`：引入纯 Go SQLite（`modernc.org/sqlite`，`CGO_ENABLED=0`，`0600` + WAL），建齐 `paired_devices`（含持久化 `send_epoch`/`recv_epoch`）、`sessions`、`session_events`、`push_dedup`、`audit_logs` 5 张表，完整实现 `M1-02` 的 `crypto.EpochStore` 接口并通过真实 E2EE 会话与吊销 Fail-Closed 联调验证。
+  - `daemon/internal/transport/`：实现对接 `pipi-relay` 的 HTTP 客户端（`/healthz`、`/v1/pair/create|poll|confirm`、`/v1/devices/revoke`）与出站 WSS 客户端（`DialWS` / `SendEnvelope` / `ReadRawFrame`）。
+  - `daemon/cmd/pipid/`：实现 `pipid pair`（生成 `pairCode` 与 `pipi://pair?data=...` 终端二维码、长轮询校验 `HMAC-SHA256` `proof`、ECDH+HKDF 派生会话密钥并落盘）、`pipid devices list/revoke`（本地吊销 + 同步中继吊销 + 审计日志）与 `pipid doctor`（配置/密钥/DB `0600`、`allowed_roots`、`pi`/`plannotator` 二进制与中继 `/healthz` 全链路自检）。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` 100% 全绿；`CGO_ENABLED=0` 本机及 `linux/amd64` 交叉编译通过。
+- **Next Session Notes**:
+  - 认领 **`M1-05`**：在 `daemon/internal/agent/` 与 `daemon/internal/power/` 实现 `agent.Provider` / `SessionHandle` 抽象、`PiRPCProvider` 基础版（`bufio.Reader.ReadBytes('\n')` 16MB 上限，跑通 `protocol/test-vectors/jsonl_framing.json`、`allowed_roots` + `EvalSymlinks` 防穿越、`PLANNOTATOR_BROWSER=none` / `PLANNOTATOR_ORIGIN=pi`、按 `docs/spike-findings.md` 白名单拦截阻塞型 `extension_ui_request`）及 macOS `caffeinate -i -w` 按需防休眠。
+
+### 2026-12-21 — `pipi-relay` Pairing, WSS Blind Routing & Centralized APNs Gateway (`M1-03`)
+- **Completed**:
+  - 在 `relay/` 引入 `github.com/coder/websocket`、`github.com/pelletier/go-toml/v2` 与纯 Go `modernc.org/sqlite`，保持 `CGO_ENABLED=0` 跨平台单文件构建（已实测 `darwin/arm64` 与 `linux/amd64` 交叉编译通过）。
+  - `relay/internal/store/`：实现 SQLite 持久化层（`0700` 数据目录、`0600` DB 文件、WAL 模式），仅存 `relayHostToken`/`relayDeviceToken` 的 SHA-256 哈希；采用 `(host_id, device_id)` 联合主键支持单台 iPhone 同时纳管多台宿主机，并维护宿主机 `last_seen_at` 与 APNs 注册记录。
+  - `relay/internal/pair/`：实现 `/v1/pair/create`、`/v1/pair/poll`、`/v1/pair/claim`、`/v1/pair/confirm` 一次性零知识配对撮合（默认 5 分钟 TTL、单次消费、连续 3 次 `pairCodeHash` 错或宿主机 `proof` 拒绝立即销毁槽位，永不接触明文 `pairCode`）。
+  - `relay/internal/hub/`：实现 `GET /v1/ws` E2EE 密文盲路由中心（外层 `v/kind/from/to/epoch/counter` 严格校验与身份防伪造绑定、零知识原样转发 `ciphertext`、目标宿主机离线返回 `HOST_OFFLINE` + `lastSeenAt`、20s/60s Ping/Pong 保活及设备吊销主动踢线）。
+  - `relay/internal/push/`：实现集中 Apple APNs 推送网关（`POST /v1/push/register` & `POST /v1/push/notify`）：强制 `.p8` 文件权限 `0600`、标准库 ECDSA P-256 签发 ES256 JWT 并缓存 45 分钟、按 `apnsEnv` 经 HTTP/2 路由至 Sandbox/Production、收到 HTTP `410` 自动清理失效 Token、强制 `DisallowUnknownFields` 与脱敏白名单校验（拒绝正文/控制字符偷渡）、内置去重与滑动窗口限频，且 `BuildAPNsPayload` 与 `protocol/test-vectors/protocol_frames.json` 的 `apnsPayload` 黄金向量 100% 一致。
+  - `relay/cmd/pipi-relay/`：实现 `docs/setup-relay.md` 对齐的 `config.toml` 解析、`GET /healthz`、`POST /v1/devices/revoke` 与信号优雅停机，并补齐全模块 `-race` 单测与日志脱敏零泄露断言。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` 100% 全绿（含密钥扫描、协议 Schema/黄金向量/Markdown 链接校验、`relay/` 与 `daemon/` 全量 `go vet` & `go test -race ./...`），`CGO_ENABLED=0` 本机及 `linux/amd64` 交叉编译通过。
+- **Next Session Notes**:
+  - 认领 **`M1-04`**：在 `daemon/internal/config/`、`daemon/internal/store/`、`daemon/internal/transport/` 与 `daemon/cmd/pipid/` 实现纯 Go SQLite 持久化（接入 `M1-02` 的 `crypto.EpochStore`）、`pipid pair`（对接 `POST /v1/pair/create`、`GET /v1/pair/poll`、`POST /v1/pair/confirm`）、`pipid devices list/revoke`（对接 `POST /v1/devices/revoke`）与 `pipid doctor`。
 
 ### 2026-12-21 — E2EE Crypto Engine & Persistent Epoch Anti-Replay (`M1-02`)
 - **Completed**:

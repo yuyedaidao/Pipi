@@ -1,0 +1,180 @@
+package store
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yuyedaidao/Pipi/daemon/internal/crypto"
+)
+
+func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "data", "pipid.db")
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open daemon store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("stat db: %v", err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("expected 0600 db perms, got %04o", info.Mode().Perm())
+	}
+
+	// 1. 生成真实 X25519 密钥对并派生双向 SessionKeys，持久化至 paired_devices。
+	hostKP, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("gen host kp: %v", err)
+	}
+	devKP, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("gen dev kp: %v", err)
+	}
+	pairCode, err := crypto.GeneratePairCode()
+	if err != nil {
+		t.Fatalf("gen pairCode: %v", err)
+	}
+	keys, err := crypto.DeriveSessionKeys(hostKP.PrivateKey(), devKP.PublicKey(), pairCode)
+	if err != nil {
+		t.Fatalf("derive keys: %v", err)
+	}
+
+	if err := st.UpsertPairedDevice(ctx, "ios-1", "iPhone 16 Pro", "com.wyq.pipi", devKP.PublicKeyBase64URL(), keys, 1000); err != nil {
+		t.Fatalf("upsert paired device: %v", err)
+	}
+	dev, err := st.GetPairedDevice(ctx, "ios-1")
+	if err != nil {
+		t.Fatalf("get paired device: %v", err)
+	}
+	if strings.Contains(dev.String(), dev.KeyC2HB64) {
+		t.Fatalf("PairedDevice.String leaked symmetric key: %s", dev.String())
+	}
+
+	// 2. 将 SQLite Store 直接作为 crypto.EpochStore 驱动真实 E2EE 会话与跨重启恢复。
+	restoredKeys, err := dev.SessionKeys()
+	if err != nil {
+		t.Fatalf("restore session keys: %v", err)
+	}
+	hostSess, err := crypto.NewSession(crypto.SessionConfig{
+		Role:               crypto.RoleHost,
+		LocalID:            "host-1",
+		PeerID:             "ios-1",
+		Keys:               restoredKeys,
+		PersistedSendEpoch: dev.SendEpoch,
+		PersistedRecvEpoch: dev.RecvEpoch,
+		Store:              st,
+	})
+	if err != nil {
+		t.Fatalf("new host crypto session: %v", err)
+	}
+	clientSess, err := crypto.NewSession(crypto.SessionConfig{
+		Role:    crypto.RoleClient,
+		LocalID: "ios-1",
+		PeerID:  "host-1",
+		Keys:    keys,
+	})
+	if err != nil {
+		t.Fatalf("new client crypto session: %v", err)
+	}
+
+	ep1, err := hostSess.AdvanceSendEpoch(ctx)
+	if err != nil || ep1 != 1 {
+		t.Fatalf("advance host send epoch: ep=%d err=%v", ep1, err)
+	}
+	if _, err := clientSess.AdvanceSendEpoch(ctx); err != nil {
+		t.Fatalf("advance client send epoch: %v", err)
+	}
+	frameC2H, err := clientSess.Seal([]byte(`{"v":1,"id":"m1","type":"session.list","ts":1,"payload":{}}`))
+	if err != nil {
+		t.Fatalf("client seal: %v", err)
+	}
+	if _, err := hostSess.Open(ctx, frameC2H); err != nil {
+		t.Fatalf("host open: %v", err)
+	}
+
+	// 验证 send_epoch=1 与 recv_epoch=1 已持久化进 SQLite。
+	devAfter, err := st.GetPairedDevice(ctx, "ios-1")
+	if err != nil || devAfter.SendEpoch != 1 || devAfter.RecvEpoch != 1 {
+		t.Fatalf("expected persisted epochs (1,1), got (%d,%d) err=%v", devAfter.SendEpoch, devAfter.RecvEpoch, err)
+	}
+
+	// 吊销设备后，SaveSendEpoch 必须 Fail-Closed 拒绝推进。
+	revoked, err := st.RevokePairedDevice(ctx, "ios-1", 2000)
+	if err != nil || !revoked {
+		t.Fatalf("revoke device: revoked=%v err=%v", revoked, err)
+	}
+	if err := st.SaveSendEpoch(ctx, "ios-1", 2); err == nil {
+		t.Fatal("expected SaveSendEpoch to fail for revoked device")
+	}
+
+	// 3. 验证 sessions + session_events 持久化与增量补帧查询。
+	if err := st.UpsertSession(ctx, SessionRecord{
+		SessionID:   "sess_1",
+		Provider:    "pi-rpc",
+		Source:      "rpc",
+		Mode:        "normal",
+		Cwd:         "/tmp/work",
+		ProjectName: "Pipi",
+		Title:       "Test",
+		State:       "running",
+		CreatedAt:   1000,
+		UpdatedAt:   1000,
+	}); err != nil {
+		t.Fatalf("upsert session: %v", err)
+	}
+	for seq := uint64(1); seq <= 3; seq++ {
+		if err := st.AppendSessionEvent(ctx, SessionEventRecord{
+			SessionID: "sess_1",
+			Seq:       seq,
+			Kind:      "text_delta",
+			DataJSON:  `{"delta":"hi"}`,
+			TS:        1000 + int64(seq),
+		}); err != nil {
+			t.Fatalf("append event %d: %v", seq, err)
+		}
+	}
+	deltaEvents, err := st.ListSessionEventsAfter(ctx, "sess_1", 1, 10)
+	if err != nil || len(deltaEvents) != 2 || deltaEvents[0].Seq != 2 || deltaEvents[1].Seq != 3 {
+		t.Fatalf("unexpected delta events: %+v err=%v", deltaEvents, err)
+	}
+
+	// 4. 验证 push_dedup 去重窗口。
+	ok1, err := st.CheckAndRecordPushDedup(ctx, "key-1", 5000, 30000)
+	if err != nil || !ok1 {
+		t.Fatalf("expected first push_dedup allowed, got %v err=%v", ok1, err)
+	}
+	ok2, err := st.CheckAndRecordPushDedup(ctx, "key-1", 10000, 30000)
+	if err != nil || ok2 {
+		t.Fatalf("expected second push_dedup blocked within ttl, got %v err=%v", ok2, err)
+	}
+	ok3, err := st.CheckAndRecordPushDedup(ctx, "key-1", 40000, 30000)
+	if err != nil || !ok3 {
+		t.Fatalf("expected third push_dedup allowed after ttl, got %v err=%v", ok3, err)
+	}
+
+	// 5. 验证 audit_logs 写入与倒序读取。
+	if err := st.AppendAuditLog(ctx, AuditLogEntry{
+		TS:     3000,
+		Actor:  "cli",
+		Action: "device_revoke",
+		Target: "ios-1",
+		Result: "ok",
+	}); err != nil {
+		t.Fatalf("append audit log: %v", err)
+	}
+	logs, err := st.ListAuditLogs(ctx, 10)
+	if err != nil || len(logs) != 1 || logs[0].Action != "device_revoke" {
+		t.Fatalf("unexpected audit logs: %+v err=%v", logs, err)
+	}
+}

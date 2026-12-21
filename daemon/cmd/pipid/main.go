@@ -2,20 +2,29 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
-// Version 为构建期注入的版本号，默认 dev。
+// Version 为构建期注入的版本号，默认 0.1.0-dev。
 var Version = "0.1.0-dev"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	os.Exit(runWithContext(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run 分发 pipid 子命令并返回退出码，便于单元测试与后续逐步接入具体实现。
+// run 分发 pipid 子命令并返回退出码，便于单元测试直接调用。
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithContext(context.Background(), args, stdout, stderr)
+}
+
+func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		if err := printUsage(stderr); err != nil {
 			return 1
@@ -34,9 +43,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
-	case "start", "pair", "doctor", "devices":
-		// M1-04 将实现配置、SQLite 与 pair/doctor/devices；M1-05~M1-07 接入完整运行态。
-		if _, err := fmt.Fprintf(stderr, "pipid %s: subcommand %q is scheduled for M1-04+\n", Version, args[0]); err != nil {
+	case "pair":
+		return runPair(ctx, args[1:], stdout, stderr)
+	case "devices":
+		return runDevices(ctx, args[1:], stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "start":
+		// M1-05~M1-07 将接入 PiRPCProvider、Plannotator 监听与完整守护进程运行循环。
+		if _, err := fmt.Fprintf(stderr, "pipid %s: subcommand %q is scheduled for M1-05~M1-07\n", Version, args[0]); err != nil {
 			return 1
 		}
 		return 1
