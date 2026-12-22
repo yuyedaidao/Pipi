@@ -187,6 +187,16 @@ func (h *Hub) HasOnlineDevice() bool {
 	return len(h.onlineDevices) > 0
 }
 
+// ClearOnlineDevices 将全部在线移动设备重置为离线并清理会话订阅（宿主机中继连接断开时调用）。
+func (h *Hub) ClearOnlineDevices() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	clear(h.onlineDevices)
+	for _, ms := range h.sessions {
+		clear(ms.subscribers)
+	}
+}
+
 // HasActiveWork 返回宿主机当前是否存在活跃会话或活跃待审 Plannotator（供 Watcher 自适应 1s/5s 轮询判定）。
 func (h *Hub) HasActiveWork() bool {
 	return h.activeWorkCount() > 0

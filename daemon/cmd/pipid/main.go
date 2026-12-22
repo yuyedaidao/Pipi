@@ -50,11 +50,7 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "start":
-		// M1-05~M1-07 将接入 PiRPCProvider、Plannotator 监听与完整守护进程运行循环。
-		if _, err := fmt.Fprintf(stderr, "pipid %s: subcommand %q is scheduled for M1-05~M1-07\n", Version, args[0]); err != nil {
-			return 1
-		}
-		return 1
+		return runStart(ctx, args[1:], stdout, stderr)
 	default:
 		if _, err := fmt.Fprintf(stderr, "pipid: unknown subcommand %q\n", args[0]); err != nil {
 			return 1

@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-06`**（实现 `daemon/internal/plannotator/` 自适应轮询监听与双层防 SSRF 原生 JSON 适配器（含 `sessionId=nil` 独立跨 Agent 审批、`plan`→`/api/deny` vs `annotate`→`/api/feedback` 与 `409`→`REVIEW_STALE`）、`daemon/internal/push/` 脱敏推送触发器与 `daemon/internal/hub/` 会话/审阅/防休眠编排中枢，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M1-07`**（VPS 部署 `pipi-relay`、`pipid start` 守护进程运行循环接线与 M1 服务端端到端集成测试）
+- **Last Completed Task**: **`M1-07`**（完成 `pipid start` 守护进程运行循环接线、基于真实 `pipi-relay` 的 M1 服务端全链路 E2E 集成测试与三层零明文核查，并交叉编译部署 `pipi-relay` 至公网 VPS（Nginx 443 TLS + Certbot + `systemd` + `0600` `.p8` APNs 启用），公网 `/healthz` 返回 `ok: true, apnsEnabled: true`，`make verify` 100% 全绿）
+- **Next Recommended Task**: **`M1-08`**（Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对，跑通 `e2ee_v1.json` & `protocol_frames.json`）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -27,8 +27,8 @@
 | `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[x]` | `2dd7e5d` | 纯 Go SQLite + `coder/websocket` + `.p8` ES256 HTTP/2，`make verify` 与 `-race` 全绿 |
 | `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[x]` | `2dd7e5d` | 纯 Go `modernc.org/sqlite` 5 表 + `crypto.EpochStore` + `0600` 校验 + 脱敏日志，`make verify` 全绿 |
 | `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | `2dd7e5d` | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
-| `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | pending | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
-| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 下一个待执行任务（5G 公网底座就绪，覆盖关联+独立审批） |
+| `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | `810db01` | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
+| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | pending | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[ ]` | — | 跑通 `e2ee_v1.json` & `protocol_frames.json` |
 | `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
@@ -40,6 +40,25 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-22 — `pipid start` E2EE Runner Wiring, Real `pipi-relay` E2E Suite & VPS Deployment (`M1-07`)
+- **Completed**:
+  - `daemon/internal/transport/relay_client.go`：为 `RelayWSConn` 补充 `SendRawFrame` 与 `Ping`（支撑 20s/60s 协议层心跳）。
+  - `daemon/internal/hub/hub.go` & `daemon/internal/hub/runner.go`：
+    - 新增 `Hub.ClearOnlineDevices()` 与宿主机出站 E2EE 运行循环 `Runner`；
+    - 实现出站 WSS 20s/60s Ping/Pong 保活、1s→30s 指数退避重连、每次建连/重启先落盘 `send_epoch += 1`（`ADR-03`）、SQLite 热加载新配对/重新配对设备并即时拦截已吊销设备、处理中继 `DEVICE_OFFLINE`/`UNAUTHORIZED` 控制帧以及重放拒绝回传 `REPLAY_DETECTED`。
+  - `daemon/cmd/pipid/start.go` & `daemon/cmd/pipid/main.go`：完整接线 `pipid start`（`--config` / `--relay-url` / `--log-level`），串联 `config`、`store`、`transport`、`push.Trigger`、`power.SleepGuard`、`PiRPCProvider`、`plannotator.Watcher`/`Adapter`、`hub.Hub`、`hub.Runner` 与信号优雅停机。
+  - `daemon/internal/hub/e2e_integration_test.go` & `daemon/cmd/pipid/main_test.go`：
+    - 现场编译并拉起真实 `pipi-relay` 进程，跑通完整 M1 服务端闭环：`/healthz` → E2EE 配对握手 → `host.hello` → `session.create` / `session.prompt` / 流式事件 / `extension_ui_request`/`response`（含非阻塞过滤）→ 关联会话审阅（`plan`→`/api/deny` + `/api/approve`）→ 独立跨 Agent 审阅（`sessionId=nil`, `annotate`→`/api/feedback` + `/api/approve`）→ 宿主机重启后持久化 `epoch` 递增与 `REPLAY_DETECTED` 恢复；
+    - 通过传输线外层密文帧、`pipi-relay` 全量日志与 `relay.db` 磁盘原始字节三层核查，100% 验证中继零明文与零敏感 Token 泄露。
+  - 交叉编译产出静态单文件（`CGO_ENABLED=0`）并部署 `pipi-relay`（`linux/amd64`）至公网 VPS：
+    - 专用非登录系统用户 `pipirelay` + `systemd` 沙箱加固（`NoNewPrivileges=true`、`ProtectSystem=strict`、`0600` `config.toml` & Apple `.p8`）；
+    - 在现有 Nginx 环境中独立挂载 443 TLS 反向代理与 WebSocket `/v1/ws` 长连接升级，并经 Certbot 自动签发 Let's Encrypt 证书与续期任务。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` 100% 全绿（`0 issues`）；无缓存 `-race -count=1 -cover`：`hub` `69.7%`、`cmd/pipid` `47.9%`、`transport` `55.6%`。
+  - 公网实测 `GET /healthz` 返回 `HTTP 200`（`ok: true`, `apnsEnabled: true`），`GET /v1/ws` 无 Token 正确透传返回 `HTTP 401 UNAUTHORIZED`。
+- **Next Session Notes**:
+  - M1 服务端底座已 100% 就绪！下一任务认领 **`M1-08`**（建议切到 **Gemini 4 Neon High** 或 **Carbon High**）：初始化 Swift 6 Xcode 工程 `ios-app/`（`com.wyq.pipi`, iOS 17.0+），实现 `CryptoKit` E2EE + Keychain 持久化 `epoch`（跑通 `e2ee_v1.json` & `protocol_frames.json`）、`RelayWSTransport` 与扫码配对。
 
 ### 2026-12-22 — Plannotator Watcher, Anti-SSRF Native Adapter, Scrubbed Push & Session Hub (`M1-06`)
 - **Completed**:

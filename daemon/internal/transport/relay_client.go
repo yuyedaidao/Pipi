@@ -212,7 +212,23 @@ func (w *RelayWSConn) SendEnvelope(ctx context.Context, env protocol.OuterE2EEEn
 	if err != nil {
 		return fmt.Errorf("marshal outer envelope: %w", err)
 	}
+	return w.SendRawFrame(ctx, raw)
+}
+
+// SendRawFrame 直接发送已编码的 UTF-8 JSON 文本帧。
+func (w *RelayWSConn) SendRawFrame(ctx context.Context, raw []byte) error {
+	if w == nil || w.ws == nil {
+		return errors.New("relay ws connection is closed")
+	}
 	return w.ws.Write(ctx, websocket.MessageText, raw)
+}
+
+// Ping 发送协议层 WebSocket Ping 并等待对端 Pong 响应（用于 20s/60s 保活探测）。
+func (w *RelayWSConn) Ping(ctx context.Context) error {
+	if w == nil || w.ws == nil {
+		return errors.New("relay ws connection is closed")
+	}
+	return w.ws.Ping(ctx)
 }
 
 // ReadRawFrame 从中继读取一条原始 UTF-8 JSON 文本帧（外层 E2EE 帧或控制错误帧）。

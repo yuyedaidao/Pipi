@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/yuyedaidao/Pipi/daemon/internal/config"
 	"github.com/yuyedaidao/Pipi/daemon/internal/crypto"
 	"github.com/yuyedaidao/Pipi/daemon/internal/store"
@@ -309,5 +311,119 @@ func TestCLIPairDevicesAndDoctorEndToEnd(t *testing.T) {
 	var listAfter, listAfterErr bytes.Buffer
 	if c := run([]string{"devices", "list", "--config", cfgPath, "--all"}, &listAfter, &listAfterErr); c != 0 || !strings.Contains(listAfter.String(), "revoked") {
 		t.Fatalf("devices list --all failed: code=%d out=%q err=%q", c, listAfter.String(), listAfterErr.String())
+	}
+}
+
+type syncTestBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncTestBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func TestRunStartCLIValidationAndGracefulShutdown(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+
+	// 1. 非法 --log-level 返回退出码 2。
+	var out, errBuf syncTestBuffer
+	if code := run([]string{"start", "--config", cfgPath, "--log-level", "verbose"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit code 2 for invalid log-level, got %d (stderr=%q)", code, errBuf.String())
+	}
+
+	// 2. 尚未配对（缺少 relay.token）返回退出码 1 并引导运行 pipid pair。
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"start", "--config", cfgPath}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "pipid pair") {
+		t.Fatalf("expected missing token guidance, got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// 3. 写入 0600 relay.token 并连接模拟 WS，收到 ctx 取消后优雅退出返回 0 且日志零泄露。
+	cfg, _, err := config.LoadOrInit(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadOrInit: %v", err)
+	}
+	const secretHostToken = "ppr_h_start_cli_secret_token_987"
+	if err := config.SaveRelayToken(cfg.Relay.TokenPath, secretHostToken); err != nil {
+		t.Fatalf("SaveRelayToken: %v", err)
+	}
+
+	connectedCh := make(chan struct{}, 1)
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/ws" || r.Header.Get("Authorization") != "Bearer "+secretHostToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		conn, acceptErr := websocket.Accept(w, r, nil)
+		if acceptErr != nil {
+			return
+		}
+		defer func() {
+			if closeErr := conn.Close(websocket.StatusNormalClosure, "server done"); closeErr != nil {
+				return
+			}
+		}()
+		select {
+		case connectedCh <- struct{}{}:
+		default:
+		}
+		for {
+			if _, _, readErr := conn.Read(r.Context()); readErr != nil {
+				return
+			}
+		}
+	}))
+	defer wsSrv.Close()
+
+	cfg.Relay.URL = wsSrv.URL
+	cfg.Power.PreventSleep = false
+	cfg.Paths.PlannotatorBinary = filepath.Join(tmpDir, "missing-plannotator")
+	if err := config.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	startCtx, cancel := context.WithCancel(context.Background())
+	out.Reset()
+	errBuf.Reset()
+	exitCh := make(chan int, 1)
+	go func() {
+		exitCh <- runWithContext(startCtx, []string{"start", "--config", cfgPath, "--log-level", "debug"}, &out, &errBuf)
+	}()
+
+	select {
+	case <-connectedCh:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for pipid start to connect ws; stdout=%q stderr=%q", out.String(), errBuf.String())
+	}
+
+	cancel()
+	select {
+	case code := <-exitCh:
+		if code != 0 {
+			t.Fatalf("expected graceful exit code 0, got %d (stdout=%q stderr=%q)", code, out.String(), errBuf.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pipid start graceful shutdown")
+	}
+
+	if strings.Contains(out.String(), secretHostToken) || strings.Contains(errBuf.String(), secretHostToken) {
+		t.Fatalf("pipid start leaked relay host token in output")
 	}
 }
