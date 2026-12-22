@@ -80,7 +80,7 @@ func TestRelayClientHTTPAndWS(t *testing.T) {
 		t.Fatalf("unexpected healthz: %+v err=%v", hz, err)
 	}
 
-	if err := client.RevokeDevice(ctx, "dev-1", "tok-1"); err != nil {
+	if err = client.RevokeDevice(ctx, "dev-1", "tok-1"); err != nil {
 		t.Fatalf("RevokeDevice valid: %v", err)
 	}
 	err = client.RevokeDevice(ctx, "dev-1", "bad-tok")
@@ -109,7 +109,7 @@ func TestRelayClientHTTPAndWS(t *testing.T) {
 		Counter:    1,
 		Ciphertext: "YWJjZA",
 	}
-	if err := wsConn.SendEnvelope(ctx, env); err != nil {
+	if err = wsConn.SendEnvelope(ctx, env); err != nil {
 		t.Fatalf("SendEnvelope: %v", err)
 	}
 	raw, err := wsConn.ReadRawFrame(ctx)

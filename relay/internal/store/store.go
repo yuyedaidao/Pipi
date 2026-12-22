@@ -116,7 +116,7 @@ func Open(dbPath string) (*Store, error) {
 	s := &Store{db: db}
 	if err := s.initSchema(isMemory); err != nil {
 		if closeErr := db.Close(); closeErr != nil {
-			return nil, fmt.Errorf("%w (close db: %v)", err, closeErr)
+			return nil, fmt.Errorf("%w (close db: %w)", err, closeErr)
 		}
 		return nil, err
 	}
@@ -125,7 +125,7 @@ func Open(dbPath string) (*Store, error) {
 		// 收紧数据库文件权限为 0600，防止同机非特权用户读取设备推送 Token 与哈希。
 		if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
 			if closeErr := db.Close(); closeErr != nil {
-				return nil, fmt.Errorf("chmod sqlite db: %w (close db: %v)", err, closeErr)
+				return nil, fmt.Errorf("chmod sqlite db: %w (close db: %w)", err, closeErr)
 			}
 			return nil, fmt.Errorf("chmod sqlite db: %w", err)
 		}

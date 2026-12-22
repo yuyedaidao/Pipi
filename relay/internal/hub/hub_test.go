@@ -134,7 +134,7 @@ func TestHubBlindForwardingAndZeroKnowledgeLogs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	if err := devConn.Write(ctx, websocket.MessageText, []byte(c2hRaw)); err != nil {
+	if err = devConn.Write(ctx, websocket.MessageText, []byte(c2hRaw)); err != nil {
 		t.Fatalf("device write: %v", err)
 	}
 	msgType, got, err := hostConn.Read(ctx)
@@ -147,7 +147,7 @@ func TestHubBlindForwardingAndZeroKnowledgeLogs(t *testing.T) {
 
 	// 反向 h2c 盲转。
 	h2cRaw := `{"v":1,"kind":"e2ee","from":"host-1","to":"dev-1","epoch":2,"counter":7,"ciphertext":"H2C_OPAQUE_PAYLOAD_987654321"}`
-	if err := hostConn.Write(ctx, websocket.MessageText, []byte(h2cRaw)); err != nil {
+	if err = hostConn.Write(ctx, websocket.MessageText, []byte(h2cRaw)); err != nil {
 		t.Fatalf("host write: %v", err)
 	}
 	_, gotDev, err := devConn.Read(ctx)
@@ -202,7 +202,7 @@ func TestHubReturnsHostOfflineWithLastSeenAt(t *testing.T) {
 	defer cancel()
 
 	frame := `{"v":1,"kind":"e2ee","from":"dev-1","to":"host-1","epoch":1,"counter":1,"ciphertext":"YWJjZA"}`
-	if err := devConn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
+	if err = devConn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
 		t.Fatalf("device write: %v", err)
 	}
 
@@ -237,7 +237,7 @@ func TestHubRejectsSpoofedRoutingAndKicksRevokedDevice(t *testing.T) {
 
 	// 伪造目标 hostId 必须被 UNAUTHORIZED 拦截。
 	spoofed := `{"v":1,"kind":"e2ee","from":"dev-1","to":"other-host","epoch":1,"counter":1,"ciphertext":"YWJjZA"}`
-	if err := devConn.Write(ctx, websocket.MessageText, []byte(spoofed)); err != nil {
+	if err = devConn.Write(ctx, websocket.MessageText, []byte(spoofed)); err != nil {
 		t.Fatalf("write spoofed: %v", err)
 	}
 	_, raw, err := devConn.Read(ctx)
@@ -254,7 +254,7 @@ func TestHubRejectsSpoofedRoutingAndKicksRevokedDevice(t *testing.T) {
 
 	// 携带非白名单外层字段必须被 INVALID_FRAME 拦截。
 	badExtra := `{"v":1,"kind":"e2ee","from":"dev-1","to":"host-1","epoch":1,"counter":1,"ciphertext":"YWJjZA","plaintext":"leak"}`
-	if err := devConn.Write(ctx, websocket.MessageText, []byte(badExtra)); err != nil {
+	if err = devConn.Write(ctx, websocket.MessageText, []byte(badExtra)); err != nil {
 		t.Fatalf("write bad extra: %v", err)
 	}
 	_, raw2, err := devConn.Read(ctx)

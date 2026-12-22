@@ -22,7 +22,7 @@ func TestStoreHostRegistrationAndTokenHashing(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer func() {
-		if err := st.Close(); err != nil {
+		if err = st.Close(); err != nil {
 			t.Errorf("close store: %v", err)
 		}
 	}()
@@ -46,7 +46,7 @@ func TestStoreHostRegistrationAndTokenHashing(t *testing.T) {
 
 	// 核查数据库内仅存 SHA-256 哈希，不存明文令牌。
 	var storedHash string
-	if err := st.db.QueryRowContext(ctx, `SELECT token_hash FROM hosts WHERE host_id = ?`, "host-1").Scan(&storedHash); err != nil {
+	if err = st.db.QueryRowContext(ctx, `SELECT token_hash FROM hosts WHERE host_id = ?`, "host-1").Scan(&storedHash); err != nil {
 		t.Fatalf("query token_hash: %v", err)
 	}
 	if storedHash == hostToken || storedHash != HashToken(hostToken) {
@@ -54,11 +54,11 @@ func TestStoreHostRegistrationAndTokenHashing(t *testing.T) {
 	}
 
 	// 未携带或错误令牌二次注册同一 hostId 必须返回 ErrUnauthorized。
-	if _, _, err := st.RegisterOrVerifyHost(ctx, "host-1", "Hijack", "darwin", testHostPubKey, "", 2000); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized without token, got %v", err)
+	if _, _, opErr := st.RegisterOrVerifyHost(ctx, "host-1", "Hijack", "darwin", testHostPubKey, "", 2000); !errors.Is(opErr, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized without token, got %v", opErr)
 	}
-	if _, _, err := st.RegisterOrVerifyHost(ctx, "host-1", "Hijack", "darwin", testHostPubKey, "wrong-token", 2000); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("expected ErrUnauthorized with wrong token, got %v", err)
+	if _, _, opErr := st.RegisterOrVerifyHost(ctx, "host-1", "Hijack", "darwin", testHostPubKey, "wrong-token", 2000); !errors.Is(opErr, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized with wrong token, got %v", opErr)
 	}
 
 	// 携带合法令牌更新元数据成功且不重复签发新令牌。
@@ -71,7 +71,7 @@ func TestStoreHostRegistrationAndTokenHashing(t *testing.T) {
 	}
 
 	// 更新与读取 lastSeenAt。
-	if err := st.UpdateHostLastSeen(ctx, "host-1", 9999); err != nil {
+	if err = st.UpdateHostLastSeen(ctx, "host-1", 9999); err != nil {
 		t.Fatalf("update last seen: %v", err)
 	}
 	seen, err := st.GetHostLastSeen(ctx, "host-1")
@@ -87,7 +87,7 @@ func TestStoreMultiHostIsolationAndRevoke(t *testing.T) {
 		t.Fatalf("open memory store: %v", err)
 	}
 	defer func() {
-		if err := st.Close(); err != nil {
+		if err = st.Close(); err != nil {
 			t.Errorf("close store: %v", err)
 		}
 	}()
@@ -116,7 +116,7 @@ func TestStoreMultiHostIsolationAndRevoke(t *testing.T) {
 
 	// 为两台主机注册 APNs Token。
 	for _, hostID := range []string{"host-mac", "host-linux"} {
-		if err := st.UpsertPushRegistration(ctx, PushRegistration{
+		if err = st.UpsertPushRegistration(ctx, PushRegistration{
 			HostID:      hostID,
 			DeviceID:    "ios-1",
 			DeviceToken: "deadbeefdeadbeefdeadbeefdeadbeef",
@@ -133,8 +133,8 @@ func TestStoreMultiHostIsolationAndRevoke(t *testing.T) {
 	if err != nil || !revoked {
 		t.Fatalf("revoke mac device: revoked=%v err=%v", revoked, err)
 	}
-	if _, err := st.AuthenticateToken(ctx, devTokMac); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("expected revoked mac token to fail auth, got %v", err)
+	if _, opErr := st.AuthenticateToken(ctx, devTokMac); !errors.Is(opErr, ErrUnauthorized) {
+		t.Fatalf("expected revoked mac token to fail auth, got %v", opErr)
 	}
 	regsMac, err := st.GetPushRegistrations(ctx, "host-mac", []string{"ios-1"})
 	if err != nil || len(regsMac) != 0 {

@@ -187,19 +187,19 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("%w: open stdin pipe: %v", ErrPiStartFailed, err)
+		return nil, fmt.Errorf("%w: open stdin pipe: %w", ErrPiStartFailed, err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("%w: open stdout pipe: %v", ErrPiStartFailed, err)
+		return nil, fmt.Errorf("%w: open stdout pipe: %w", ErrPiStartFailed, err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, fmt.Errorf("%w: open stderr pipe: %v", ErrPiStartFailed, err)
+		return nil, fmt.Errorf("%w: open stderr pipe: %w", ErrPiStartFailed, err)
 	}
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPiStartFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrPiStartFailed, err)
 	}
 
 	nowMs := p.now().UnixMilli()
@@ -498,7 +498,10 @@ func (s *piRPCSession) RespondUI(ctx context.Context, resp UIResponse) error {
 	if resp.Cancelled {
 		wire["cancelled"] = true
 	} else if method == "confirm" {
-		confirmed, _ := resp.Value.(bool)
+		confirmed, ok := resp.Value.(bool)
+		if !ok {
+			confirmed = false
+		}
 		wire["confirmed"] = confirmed
 	} else {
 		wire["value"] = resp.Value
@@ -645,7 +648,10 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 		s.provider.logger.Debug("ignore non-json line from pi rpc stdout", "sessionId", s.id, "bytes", len(raw))
 		return
 	}
-	evType, _ := msg["type"].(string)
+	evType, ok := msg["type"].(string)
+	if !ok {
+		return
+	}
 	switch evType {
 	case "response":
 		s.handleRPCResponse(msg)
@@ -687,7 +693,10 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 			"chunk":      chunk,
 		})
 	case "tool_execution_end", "tool_end":
-		isError, _ := msg["isError"].(bool)
+		isError, ok := msg["isError"].(bool)
+		if !ok {
+			isError = false
+		}
 		okVal := !isError
 		if explicitOK, hasOK := msg["ok"].(bool); hasOK {
 			okVal = explicitOK
@@ -735,8 +744,14 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 }
 
 func (s *piRPCSession) handleRPCResponse(msg map[string]any) {
-	cmdName, _ := msg["command"].(string)
-	success, _ := msg["success"].(bool)
+	cmdName, ok := msg["command"].(string)
+	if !ok {
+		cmdName = ""
+	}
+	success, ok := msg["success"].(bool)
+	if !ok {
+		success = false
+	}
 	if !success {
 		errText := firstString(msg, "error", "message")
 		if errText != "" {
@@ -781,9 +796,12 @@ func (s *piRPCSession) handleMessageUpdate(msg map[string]any) {
 	if !ok {
 		return
 	}
-	subType, _ := ame["type"].(string)
-	delta, _ := ame["delta"].(string)
-	if delta == "" {
+	subType, ok := ame["type"].(string)
+	if !ok {
+		return
+	}
+	delta, ok := ame["delta"].(string)
+	if !ok || delta == "" {
 		return
 	}
 	switch subType {
@@ -796,7 +814,10 @@ func (s *piRPCSession) handleMessageUpdate(msg map[string]any) {
 
 // handleExtensionUIRequest 严格按 docs/spike-findings.md §2.1 白名单过滤阻塞交互类弹窗。
 func (s *piRPCSession) handleExtensionUIRequest(msg map[string]any) {
-	method, _ := msg["method"].(string)
+	method, ok := msg["method"].(string)
+	if !ok {
+		return
+	}
 	var kind string
 	switch method {
 	case "confirm":

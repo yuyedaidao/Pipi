@@ -509,7 +509,7 @@ func (s *Service) handleConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req ConfirmRequest
-	if err := decodeStrictJSON(r, &req, maxPairBodyBytes); err != nil {
+	if err = decodeStrictJSON(r, &req, maxPairBodyBytes); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}

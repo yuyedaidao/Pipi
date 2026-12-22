@@ -104,7 +104,7 @@ func verifyES256JWT(t *testing.T, jwt string, pub *ecdsa.PublicKey, wantKeyID, w
 		t.Fatalf("decode header: %v", err)
 	}
 	var hdr map[string]string
-	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+	if err = json.Unmarshal(hdrBytes, &hdr); err != nil {
 		t.Fatalf("unmarshal header: %v", err)
 	}
 	if hdr["alg"] != "ES256" || hdr["kid"] != wantKeyID {
@@ -119,7 +119,7 @@ func verifyES256JWT(t *testing.T, jwt string, pub *ecdsa.PublicKey, wantKeyID, w
 		Iss string `json:"iss"`
 		Iat int64  `json:"iat"`
 	}
-	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+	if err = json.Unmarshal(claimsBytes, &claims); err != nil {
 		t.Fatalf("unmarshal claims: %v", err)
 	}
 	if claims.Iss != wantTeamID {
@@ -200,7 +200,7 @@ func TestBuildAPNsPayloadMatchesGoldenVector(t *testing.T) {
 	var vec struct {
 		APNsPayload json.RawMessage `json:"apnsPayload"`
 	}
-	if err := json.Unmarshal(raw, &vec); err != nil {
+	if err = json.Unmarshal(raw, &vec); err != nil {
 		t.Fatalf("unmarshal golden vector: %v", err)
 	}
 
@@ -342,17 +342,17 @@ func TestPushGatewayHTTP2Routing410CleanupScrubbingDedupAndRateLimit(t *testing.
 	defer relayTS.Close()
 
 	post := func(path, bearer string, rawBody string) *http.Response {
-		req, err := http.NewRequest(http.MethodPost, relayTS.URL+path, strings.NewReader(rawBody))
-		if err != nil {
-			t.Fatalf("new req: %v", err)
+		req, opErr := http.NewRequest(http.MethodPost, relayTS.URL+path, strings.NewReader(rawBody))
+		if opErr != nil {
+			t.Fatalf("new req: %v", opErr)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("do req %s: %v", path, err)
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatalf("do req %s: %v", path, doErr)
 		}
 		return resp
 	}

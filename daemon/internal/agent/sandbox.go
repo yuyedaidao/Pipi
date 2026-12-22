@@ -16,7 +16,7 @@ func ValidateAllowedDir(cwd string, allowedRoots []string) (string, error) {
 	}
 	info, err := os.Stat(canonical)
 	if err != nil {
-		return "", fmt.Errorf("%w: stat %q: %v", ErrCwdNotAllowed, canonical, err)
+		return "", fmt.Errorf("%w: stat %q: %w", ErrCwdNotAllowed, canonical, err)
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("%w: %q is not a directory", ErrCwdNotAllowed, canonical)
@@ -36,11 +36,11 @@ func ValidateAllowedPath(targetPath string, allowedRoots []string) (string, erro
 
 	absTarget, err := filepath.Abs(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve abs path: %v", ErrCwdNotAllowed, err)
+		return "", fmt.Errorf("%w: resolve abs path: %w", ErrCwdNotAllowed, err)
 	}
 	canonicalTarget, err := filepath.EvalSymlinks(absTarget)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve symlinks for %q: %v", ErrCwdNotAllowed, absTarget, err)
+		return "", fmt.Errorf("%w: resolve symlinks for %q: %w", ErrCwdNotAllowed, absTarget, err)
 	}
 	canonicalTarget = filepath.Clean(canonicalTarget)
 

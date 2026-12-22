@@ -111,7 +111,7 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if slotResp.RelayHostToken != "" {
 		hostToken = slotResp.RelayHostToken
 		redactor.AddSecret(hostToken)
-		if err := config.SaveRelayToken(cfg.Relay.TokenPath, hostToken); err != nil {
+		if err = config.SaveRelayToken(cfg.Relay.TokenPath, hostToken); err != nil {
 			writeErrf(stderr, "pipid pair: save relay host token failed: %v\n", err)
 			return 1
 		}
@@ -129,7 +129,7 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		PairCode:   pairCode,
 		ExpiresAt:  slotResp.ExpiresAt,
 	}
-	if err := qrPayload.Validate(); err != nil {
+	if err = qrPayload.Validate(); err != nil {
 		writeErrf(stderr, "pipid pair: invalid qr payload: %v\n", err)
 		return 1
 	}

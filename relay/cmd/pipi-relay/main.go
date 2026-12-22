@@ -78,7 +78,7 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	if dataDir != "" {
 		cfg.Server.DataDir = dataDir
 	}
-	if err := cfg.Validate(); err != nil {
+	if err = cfg.Validate(); err != nil {
 		if _, werr := fmt.Fprintf(stderr, "pipi-relay: invalid config: %v\n", err); werr != nil {
 			return 1
 		}

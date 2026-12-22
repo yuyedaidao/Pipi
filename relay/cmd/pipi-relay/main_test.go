@@ -299,7 +299,7 @@ func TestRelayEndToEndPairRoutePushAndRevoke(t *testing.T) {
 	}()
 
 	e2eeFrame := `{"v":1,"kind":"e2ee","from":"ios-e2e","to":"host-e2e","epoch":1,"counter":1,"ciphertext":"E2E_OPAQUE_CIPHERTEXT_XYZ"}`
-	if err := devWS.Write(ctx, websocket.MessageText, []byte(e2eeFrame)); err != nil {
+	if err = devWS.Write(ctx, websocket.MessageText, []byte(e2eeFrame)); err != nil {
 		t.Fatalf("dev write: %v", err)
 	}
 	_, gotFrame, err := hostWS.Read(ctx)
@@ -342,13 +342,13 @@ func TestRelayEndToEndPairRoutePushAndRevoke(t *testing.T) {
 	if revokeResp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke failed: %d", revokeResp.StatusCode)
 	}
-	if _, _, err := devWS.Read(ctx); err == nil {
+	if _, _, opErr := devWS.Read(ctx); opErr == nil {
 		t.Fatal("expected revoked device WS to disconnect")
 	}
 
 	// 宿主机向已吊销设备发帧会收到 UNAUTHORIZED 控制错误。
 	h2cFrame := `{"v":1,"kind":"e2ee","from":"host-e2e","to":"ios-e2e","epoch":1,"counter":2,"ciphertext":"YWJjZA"}`
-	if err := hostWS.Write(ctx, websocket.MessageText, []byte(h2cFrame)); err != nil {
+	if err = hostWS.Write(ctx, websocket.MessageText, []byte(h2cFrame)); err != nil {
 		t.Fatalf("host write to revoked dev: %v", err)
 	}
 	_, ctrlRaw, err := hostWS.Read(ctx)

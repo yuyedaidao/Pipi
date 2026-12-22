@@ -207,12 +207,12 @@ func (s *RelayServer) handleRevokeDevice(w http.ResponseWriter, r *http.Request)
 	var req revokeDeviceRequest
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || strings.TrimSpace(req.DeviceID) == "" {
+	if err = dec.Decode(&req); err != nil || strings.TrimSpace(req.DeviceID) == "" {
 		writeRelayError(w, http.StatusBadRequest, "INVALID_REQUEST", "deviceId is required")
 		return
 	}
 	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+	if err = dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		writeRelayError(w, http.StatusBadRequest, "INVALID_REQUEST", "unexpected trailing data")
 		return
 	}

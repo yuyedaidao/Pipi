@@ -165,9 +165,5 @@ func (g *SleepGuard) cancelTimerLocked() {
 	}
 }
 
-type noopAssertion struct{}
-
-func (noopAssertion) Release() error { return nil }
-
 // ErrSleepAssertionUnavailable 在平台工具缺失时可用于标识断言不可用。
 var ErrSleepAssertionUnavailable = errors.New("power: sleep assertion unavailable")

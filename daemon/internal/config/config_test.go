@@ -38,33 +38,33 @@ func TestLoadOrInitAndStrict0600Permissions(t *testing.T) {
 	}
 
 	// 放宽 config.toml 权限至 0644 必须报错拒绝。
-	if err := os.Chmod(cfgPath, 0o644); err != nil {
+	if err = os.Chmod(cfgPath, 0o644); err != nil {
 		t.Fatalf("chmod 0644: %v", err)
 	}
-	if _, _, err := LoadOrInit(cfgPath); err == nil {
+	if _, _, opErr := LoadOrInit(cfgPath); opErr == nil {
 		t.Fatal("expected error for 0644 config.toml")
 	}
-	if err := os.Chmod(cfgPath, 0o600); err != nil {
+	if err = os.Chmod(cfgPath, 0o600); err != nil {
 		t.Fatalf("restore 0600: %v", err)
 	}
 
 	// 放宽 host.key 权限至 0644 必须报错拒绝。
-	if err := os.Chmod(cfg1.Host.KeyPath, 0o644); err != nil {
+	if err = os.Chmod(cfg1.Host.KeyPath, 0o644); err != nil {
 		t.Fatalf("chmod key 0644: %v", err)
 	}
-	if _, _, err := LoadOrInit(cfgPath); err == nil {
+	if _, _, opErr := LoadOrInit(cfgPath); opErr == nil {
 		t.Fatal("expected error for 0644 host.key")
 	}
 
 	// RelayToken 0600 读写与权限校验。
-	if err := SaveRelayToken(cfg1.Relay.TokenPath, "ppr_h_secret_token_value"); err != nil {
+	if err = SaveRelayToken(cfg1.Relay.TokenPath, "ppr_h_secret_token_value"); err != nil {
 		t.Fatalf("SaveRelayToken: %v", err)
 	}
 	tok, err := LoadRelayToken(cfg1.Relay.TokenPath)
 	if err != nil || tok != "ppr_h_secret_token_value" {
 		t.Fatalf("LoadRelayToken: got %q err=%v", tok, err)
 	}
-	if err := os.Chmod(cfg1.Relay.TokenPath, 0o644); err != nil {
+	if err = os.Chmod(cfg1.Relay.TokenPath, 0o644); err != nil {
 		t.Fatalf("chmod token 0644: %v", err)
 	}
 	if _, err := LoadRelayToken(cfg1.Relay.TokenPath); err == nil {

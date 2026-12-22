@@ -224,7 +224,7 @@ func (s *Service) handleNotify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req NotifyRequest
-	if err := decodeStrictJSON(r, &req, maxPushBodyBytes); err != nil {
+	if err = decodeStrictJSON(r, &req, maxPushBodyBytes); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
@@ -232,7 +232,7 @@ func (s *Service) handleNotify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "UNAUTHORIZED", "hostId does not match authenticated token")
 		return
 	}
-	if err := ValidateNotifyRequest(req); err != nil {
+	if err = ValidateNotifyRequest(req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}

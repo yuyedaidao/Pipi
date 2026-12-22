@@ -99,6 +99,7 @@ func (c *APNsClient) Send(ctx context.Context, env, bundleID, deviceToken string
 	}
 
 	endpoint := baseURL + "/3/device/" + deviceToken
+	// #nosec G704 -- baseURL is restricted to configured Apple APNs sandbox/production endpoints.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build apns request: %w", err)
@@ -109,6 +110,7 @@ func (c *APNsClient) Send(ctx context.Context, env, bundleID, deviceToken string
 	req.Header.Set("apns-priority", "10")
 	req.Header.Set("content-type", "application/json")
 
+	// #nosec G704 -- target host is strictly controlled by baseURL.
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		// 仅返回脱敏网络错误，严禁将包含 deviceToken 的完整 URL 透出到日志。

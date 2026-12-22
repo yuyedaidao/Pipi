@@ -50,7 +50,7 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 		t.Fatalf("derive keys: %v", err)
 	}
 
-	if err := st.UpsertPairedDevice(ctx, "ios-1", "iPhone 16 Pro", "com.wyq.pipi", devKP.PublicKeyBase64URL(), keys, 1000); err != nil {
+	if err = st.UpsertPairedDevice(ctx, "ios-1", "iPhone 16 Pro", "com.wyq.pipi", devKP.PublicKeyBase64URL(), keys, 1000); err != nil {
 		t.Fatalf("upsert paired device: %v", err)
 	}
 	dev, err := st.GetPairedDevice(ctx, "ios-1")
@@ -92,15 +92,15 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 	if err != nil || ep1 != 1 {
 		t.Fatalf("advance host send epoch: ep=%d err=%v", ep1, err)
 	}
-	if _, err := clientSess.AdvanceSendEpoch(ctx); err != nil {
-		t.Fatalf("advance client send epoch: %v", err)
+	if _, opErr := clientSess.AdvanceSendEpoch(ctx); opErr != nil {
+		t.Fatalf("advance client send epoch: %v", opErr)
 	}
 	frameC2H, err := clientSess.Seal([]byte(`{"v":1,"id":"m1","type":"session.list","ts":1,"payload":{}}`))
 	if err != nil {
 		t.Fatalf("client seal: %v", err)
 	}
-	if _, err := hostSess.Open(ctx, frameC2H); err != nil {
-		t.Fatalf("host open: %v", err)
+	if _, opErr := hostSess.Open(ctx, frameC2H); opErr != nil {
+		t.Fatalf("host open: %v", opErr)
 	}
 
 	// 验证 send_epoch=1 与 recv_epoch=1 已持久化进 SQLite。
@@ -114,12 +114,12 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 	if err != nil || !revoked {
 		t.Fatalf("revoke device: revoked=%v err=%v", revoked, err)
 	}
-	if err := st.SaveSendEpoch(ctx, "ios-1", 2); err == nil {
+	if err = st.SaveSendEpoch(ctx, "ios-1", 2); err == nil {
 		t.Fatal("expected SaveSendEpoch to fail for revoked device")
 	}
 
 	// 3. 验证 sessions + session_events 持久化与增量补帧查询。
-	if err := st.UpsertSession(ctx, SessionRecord{
+	if err = st.UpsertSession(ctx, SessionRecord{
 		SessionID:   "sess_1",
 		Provider:    "pi-rpc",
 		Source:      "rpc",
@@ -134,7 +134,7 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 		t.Fatalf("upsert session: %v", err)
 	}
 	for seq := uint64(1); seq <= 3; seq++ {
-		if err := st.AppendSessionEvent(ctx, SessionEventRecord{
+		if err = st.AppendSessionEvent(ctx, SessionEventRecord{
 			SessionID: "sess_1",
 			Seq:       seq,
 			Kind:      "text_delta",
@@ -164,7 +164,7 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 	}
 
 	// 5. 验证 audit_logs 写入与倒序读取。
-	if err := st.AppendAuditLog(ctx, AuditLogEntry{
+	if err = st.AppendAuditLog(ctx, AuditLogEntry{
 		TS:     3000,
 		Actor:  "cli",
 		Action: "device_revoke",

@@ -150,7 +150,7 @@ func LoadOrInit(configPath string) (Config, *crypto.KeyPair, error) {
 		if err != nil {
 			return Config{}, nil, err
 		}
-		if err := SaveConfig(configPath, cfg); err != nil {
+		if err = SaveConfig(configPath, cfg); err != nil {
 			return Config{}, nil, err
 		}
 	} else if statErr != nil {
@@ -175,7 +175,7 @@ func LoadConfig(configPath string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err := CheckPrivateFilePerms(expanded); err != nil {
+	if err = CheckPrivateFilePerms(expanded); err != nil {
 		return Config{}, fmt.Errorf("config file %q: %w", expanded, err)
 	}
 	raw, err := os.ReadFile(expanded) // #nosec G304 -- 路径来自用户显式 --config 或默认 ~/.config/pipi/config.toml
@@ -299,7 +299,7 @@ func LoadOrGenerateHostKey(keyPath string) (*crypto.KeyPair, error) {
 		defer clear(privBytes)
 		encoded := []byte(hex.EncodeToString(privBytes) + "\n")
 		defer clear(encoded)
-		if err := writeFileAtomic0600(expanded, encoded); err != nil {
+		if err = writeFileAtomic0600(expanded, encoded); err != nil {
 			return nil, fmt.Errorf("write host key: %w", err)
 		}
 		return kp, nil
@@ -307,7 +307,7 @@ func LoadOrGenerateHostKey(keyPath string) (*crypto.KeyPair, error) {
 		return nil, fmt.Errorf("stat host key %q: %w", expanded, statErr)
 	}
 
-	if err := CheckPrivateFilePerms(expanded); err != nil {
+	if err = CheckPrivateFilePerms(expanded); err != nil {
 		return nil, fmt.Errorf("host key %q: %w", expanded, err)
 	}
 	raw, err := os.ReadFile(expanded) // #nosec G304 -- 路径来自配置项 host.key_path
@@ -329,7 +329,7 @@ func LoadRelayToken(tokenPath string) (string, error) {
 	} else if statErr != nil {
 		return "", fmt.Errorf("stat relay token %q: %w", expanded, statErr)
 	}
-	if err := CheckPrivateFilePerms(expanded); err != nil {
+	if err = CheckPrivateFilePerms(expanded); err != nil {
 		return "", fmt.Errorf("relay token %q: %w", expanded, err)
 	}
 	raw, err := os.ReadFile(expanded) // #nosec G304 -- 路径来自配置项 relay.token_path
@@ -388,7 +388,7 @@ func writeFileAtomic0600(path string, data []byte) error {
 		return err
 	}
 	dir := filepath.Dir(expanded)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create dir %q: %w", dir, err)
 	}
 

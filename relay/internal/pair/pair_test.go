@@ -136,7 +136,10 @@ func TestPairFullHandshakeSingleUseAndLogRedaction(t *testing.T) {
 	})
 	defer closeBody(t, createResp.Body)
 	if createResp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(createResp.Body)
+		body, readErr := io.ReadAll(createResp.Body)
+		if readErr != nil {
+			t.Fatalf("expected 201, got %d (read body err: %v)", createResp.StatusCode, readErr)
+		}
 		t.Fatalf("expected 201, got %d: %s", createResp.StatusCode, string(body))
 	}
 	var created CreateResponse
@@ -186,7 +189,7 @@ func TestPairFullHandshakeSingleUseAndLogRedaction(t *testing.T) {
 		t.Fatalf("expected 200 poll, got %d", pollResp.StatusCode)
 	}
 	var polled PollResponse
-	if err := json.NewDecoder(pollResp.Body).Decode(&polled); err != nil {
+	if err = json.NewDecoder(pollResp.Body).Decode(&polled); err != nil {
 		t.Fatalf("decode poll: %v", err)
 	}
 	if polled.Status != "claimed" || polled.Claim == nil || polled.Claim.DeviceID != "ios-pro" || polled.Claim.Proof != pairTestProof {
@@ -378,7 +381,10 @@ func TestPairProofRejectionCountsTowardMaxAttempts(t *testing.T) {
 			done <- r.StatusCode
 		}()
 
-		pollReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/pair/poll?slotId="+created.SlotID, nil)
+		pollReq, reqErr := http.NewRequest(http.MethodGet, ts.URL+"/v1/pair/poll?slotId="+created.SlotID, nil)
+		if reqErr != nil {
+			t.Fatalf("build poll request %d: %v", i, reqErr)
+		}
 		pollReq.Header.Set("Authorization", "Bearer "+created.RelayHostToken)
 		pr, err := http.DefaultClient.Do(pollReq)
 		if err != nil {

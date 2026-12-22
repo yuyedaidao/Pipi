@@ -184,7 +184,7 @@ func TestCLIPairDevicesAndDoctorEndToEnd(t *testing.T) {
 	defer relayTS.Close()
 
 	cfg.Relay.URL = relayTS.URL
-	if err := config.SaveConfig(cfgPath, cfg); err != nil {
+	if err = config.SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("save test config: %v", err)
 	}
 
@@ -217,7 +217,7 @@ func TestCLIPairDevicesAndDoctorEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePairSlot: %v", err)
 	}
-	if err := config.SaveRelayToken(cfg.Relay.TokenPath, slotResp.RelayHostToken); err != nil {
+	if err = config.SaveRelayToken(cfg.Relay.TokenPath, slotResp.RelayHostToken); err != nil {
 		t.Fatalf("SaveRelayToken: %v", err)
 	}
 
