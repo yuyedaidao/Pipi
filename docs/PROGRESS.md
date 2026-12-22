@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-05`**（实现 `agent.Provider`/`SessionHandle` 抽象、`PiRPCProvider` 基础版（16MB 严格 `\n` JSONL 分帧、`EvalSymlinks` 白名单沙箱、阻塞型 `extension_ui_request` 过滤、进程组 `SIGINT->SIGKILL`）与 macOS 按需 `caffeinate -i -w` 防休眠，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M1-06`**（Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批支持）与脱敏推送触发，严格 `127.0.0.1` 防 SSRF）
+- **Last Completed Task**: **`M1-06`**（实现 `daemon/internal/plannotator/` 自适应轮询监听与双层防 SSRF 原生 JSON 适配器（含 `sessionId=nil` 独立跨 Agent 审批、`plan`→`/api/deny` vs `annotate`→`/api/feedback` 与 `409`→`REVIEW_STALE`）、`daemon/internal/push/` 脱敏推送触发器与 `daemon/internal/hub/` 会话/审阅/防休眠编排中枢，`make verify` 100% 全绿）
+- **Next Recommended Task**: **`M1-07`**（VPS 部署 `pipi-relay`、`pipid start` 守护进程运行循环接线与 M1 服务端端到端集成测试）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -23,12 +23,12 @@
 | `M0-02` | 升级本机 Go 1.27+ 与 VPS/APNs 前置核对 | `[x]` | `8f11bf0` | `/opt/homebrew/bin/go` 已升至 `1.27.5` |
 | `M0-03` | Pi RPC 与 Plannotator 0.29.24 实测探针（产出 `docs/spike-findings.md`） | `[x]` | `8f11bf0` | 锁定 `setStatus` 过滤、`/api/deny` vs `/api/feedback`、`serverSession` 乐观锁 |
 | `M1-01` | 初始化 Go 1.27 工程骨架与共享协议模型 | `[x]` | `1a1666d` | `CGO_ENABLED=0` 构建、`protocol_frames.json` 与 Schema 枚举校验 100% 通过 |
-| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[x]` | pending | Go 1.27 标准库实现，`e2ee_v1.json` 正负向全通过，`-race` 语句覆盖率 92.1% |
-| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[x]` | pending | 纯 Go SQLite + `coder/websocket` + `.p8` ES256 HTTP/2，`make verify` 与 `-race` 全绿 |
-| `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[x]` | pending | 纯 Go `modernc.org/sqlite` 5 表 + `crypto.EpochStore` + `0600` 校验 + 脱敏日志，`make verify` 全绿 |
-| `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | pending | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
-| `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[ ]` | — | 下一个待执行任务（严格 `127.0.0.1` 防 SSRF，支持 `sessionId=null` 独立审批） |
-| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 5G 公网底座就绪（覆盖关联+独立审批） |
+| `M1-02` | E2EE 密码学引擎与持久化 `epoch` 防重放 | `[x]` | `8e311e1` | Go 1.27 标准库实现，`e2ee_v1.json` 正负向全通过，`-race` 语句覆盖率 92.1% |
+| `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[x]` | `2dd7e5d` | 纯 Go SQLite + `coder/websocket` + `.p8` ES256 HTTP/2，`make verify` 与 `-race` 全绿 |
+| `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[x]` | `2dd7e5d` | 纯 Go `modernc.org/sqlite` 5 表 + `crypto.EpochStore` + `0600` 校验 + 脱敏日志，`make verify` 全绿 |
+| `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | `2dd7e5d` | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
+| `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | pending | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
+| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 下一个待执行任务（5G 公网底座就绪，覆盖关联+独立审批） |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[ ]` | — | 跑通 `e2ee_v1.json` & `protocol_frames.json` |
 | `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
@@ -40,6 +40,22 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-22 — Plannotator Watcher, Anti-SSRF Native Adapter, Scrubbed Push & Session Hub (`M1-06`)
+- **Completed**:
+  - `daemon/internal/plannotator/`（`types.go`, `watcher.go`, `client.go`, `plannotator_test.go`）：
+    - 实现自适应轮询监听器 `Watcher`（活跃会话或待审实例 `1s` / 空闲 `5s` + `NotifyBusy` 立即唤醒），按 `pn-<pid>-<port>` 稳定派生缺失的 `reviewId`，维护并发安全白名单并广播 `plannotator.opened`/`closed`；
+    - 支持**关联会话审批（`sessionId != nil`）与独立跨 Agent 审批（`sessionId == nil`）**双模式；
+    - 落地双层防 SSRF 策略：`ValidateLoopbackURL` 仅允许本机回环 HTTP 并统一重写为 `http://127.0.0.1:<port>`，传输层 `DialContext` 限制仅拨号 loopback IP 且强制禁用一切 HTTP 重定向（含自定义 `HTTPClient` 注入场景）；
+    - `Adapter` 实现 `FetchPlan`（`GET /api/plan` 并缓存 `mode`/`serverSession`/`planRevision`）、`Approve`（`POST /api/approve`）与 `Deny`（按 `mode` 自动路由 `plan`→`POST /api/deny`、`annotate`→`POST /api/feedback`，附结构化段落批注与 `:::question` 回答），并将上游 `HTTP 409` 映射为 `ErrReviewStale`（`REVIEW_STALE`）。
+  - `daemon/internal/push/`（`trigger.go`, `trigger_test.go`）：
+    - 实现 `HTTPRelaySender`（`POST /v1/push/notify`）与 `Trigger`，接入 SQLite `push_dedup` 持久化去重、滑动窗口限频、控制字符清洗与 64 字符标签截断；支持 `plannotator_opened`（含 `sessionId=nil` 独立审批）、离线 `ui_request` 与长任务完成/异常提醒。
+  - `daemon/internal/hub/`（`hub.go`, `hub_test.go`）：
+    - 实现宿主机业务编排中枢 `Hub`，串联 `agent.Provider`、`plannotator.Watcher`/`Adapter`、`push.Trigger`、`power.SleepGuard` 与 SQLite `store.Store`，处理全部 M1 内层控制指令与错误码映射，且在活跃独立审批期间自动持有防休眠断言并记录 `audit_logs`。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` 100% 全绿（`0 issues`）；`CGO_ENABLED=0`（`darwin/arm64` & `linux/amd64`）编译通过；`-race` 语句覆盖率：`plannotator` `69.1%`、`push` `70.9%`、`hub` `46.8%`。
+- **Next Session Notes**:
+  - 认领 **`M1-07`**：交叉编译并部署 `pipi-relay` 至公网 VPS（Caddy 443 TLS + `.p8`），将 `Hub` / `Watcher` / `PiRPCProvider` / `E2EE` 接入 `pipid start` 运行循环，并编写完整 Go 端到端集成测试（经真实 `pipi-relay` 跑通配对、发任务、`extension_ui_request`、关联+独立 `review.fetch`/`deny`/`approve` 闭环并核查中继零明文）。
 
 ### 2026-12-22 — Product Strategy Alignment & Scope Tightening (Post Pi Roam Release)
 - **Completed**:

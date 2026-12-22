@@ -1,0 +1,1102 @@
+// Package hub 提供 pipid 宿主机业务编排中枢，统一联动：
+//   - agent.Provider（托管 Pi RPC 会话生命周期、事件流持久化与补帧）；
+//   - plannotator.Watcher & Adapter（含关联会话与独立跨 Agent 审批、严格防 SSRF）；
+//   - push.Trigger（脱敏 APNs 推送触发与离线唤醒）；
+//   - power.SleepGuard（按活跃会话数 + 待审 Plannotator 数动态持有/释放防休眠断言）；
+//   - store.Store（SQLite 会话元数据、热事件表与安全审计日志）。
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/yuyedaidao/Pipi/daemon/internal/agent"
+	"github.com/yuyedaidao/Pipi/daemon/internal/plannotator"
+	"github.com/yuyedaidao/Pipi/daemon/internal/power"
+	"github.com/yuyedaidao/Pipi/daemon/internal/protocol"
+	"github.com/yuyedaidao/Pipi/daemon/internal/store"
+)
+
+const (
+	defaultAttachReplayLimit = 200
+)
+
+// Broadcaster 将宿主机主动产生的内层业务信封投递给指定在线设备（由 M1-07 传输层或测试注入）。
+type Broadcaster func(deviceID string, env protocol.InnerEnvelope)
+
+// PushNotifier 抽象脱敏推送触发能力（由 daemon/internal/push.Trigger 实现）。
+type PushNotifier interface {
+	NotifyPlannotatorOpened(ctx context.Context, projectName string, sessionID *string, reviewID string) (string, error)
+	NotifyUIRequest(ctx context.Context, projectName, sessionID, requestID string) (string, error)
+	NotifyTaskFinished(ctx context.Context, projectName, sessionID string, isError bool, duration time.Duration) (string, error)
+}
+
+// PushTriggerAdapter 将 *push.Trigger 适配为 hub.PushNotifier，避免循环依赖并保持 outcome 可观测。
+type PushTriggerAdapter struct {
+	PlannotatorOpened func(ctx context.Context, projectName string, sessionID *string, reviewID string) (string, error)
+	UIRequest         func(ctx context.Context, projectName, sessionID, requestID string) (string, error)
+	TaskFinished      func(ctx context.Context, projectName, sessionID string, isError bool, duration time.Duration) (string, error)
+}
+
+func (a PushTriggerAdapter) NotifyPlannotatorOpened(ctx context.Context, projectName string, sessionID *string, reviewID string) (string, error) {
+	if a.PlannotatorOpened == nil {
+		return "", nil
+	}
+	return a.PlannotatorOpened(ctx, projectName, sessionID, reviewID)
+}
+
+func (a PushTriggerAdapter) NotifyUIRequest(ctx context.Context, projectName, sessionID, requestID string) (string, error) {
+	if a.UIRequest == nil {
+		return "", nil
+	}
+	return a.UIRequest(ctx, projectName, sessionID, requestID)
+}
+
+func (a PushTriggerAdapter) NotifyTaskFinished(ctx context.Context, projectName, sessionID string, isError bool, duration time.Duration) (string, error) {
+	if a.TaskFinished == nil {
+		return "", nil
+	}
+	return a.TaskFinished(ctx, projectName, sessionID, isError, duration)
+}
+
+// Options 配置 Hub 运行所需的全部依赖组件。
+type Options struct {
+	HostID               string
+	HostName             string
+	AllowedRoots         []string
+	PlannotatorAvailable bool
+	Store                *store.Store
+	Provider             agent.Provider
+	Watcher              *plannotator.Watcher
+	Adapter              *plannotator.Adapter
+	Push                 PushNotifier
+	SleepGuard           *power.SleepGuard
+	Broadcaster          Broadcaster
+	Now                  func() time.Time
+	Logger               *slog.Logger
+}
+
+type managedSession struct {
+	handle          agent.SessionHandle
+	summary         protocol.SessionSummary
+	turnStartedAt   time.Time
+	hasActiveTurn   bool
+	createdAt       int64
+	subscribers     map[string]struct{} // deviceID 集合
+	pendingReviewID *string
+}
+
+// Hub 协调宿主机全部会话、独立/关联 Plannotator 审批、防休眠与脱敏推送（并发安全）。
+type Hub struct {
+	hostID               string
+	hostName             string
+	allowedRoots         []string
+	plannotatorAvailable bool
+
+	store      *store.Store
+	provider   agent.Provider
+	watcher    *plannotator.Watcher
+	adapter    *plannotator.Adapter
+	push       PushNotifier
+	sleepGuard *power.SleepGuard
+	now        func() time.Time
+	logger     *slog.Logger
+
+	mu            sync.RWMutex
+	broadcaster   Broadcaster
+	onlineDevices map[string]struct{}
+	sessions      map[string]*managedSession
+
+	stopCh  chan struct{}
+	stopOne sync.Once
+	wg      sync.WaitGroup
+}
+
+// New 创建宿主机业务编排中枢。
+func New(opts Options) *Hub {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	roots := make([]string, len(opts.AllowedRoots))
+	copy(roots, opts.AllowedRoots)
+
+	return &Hub{
+		hostID:               strings.TrimSpace(opts.HostID),
+		hostName:             strings.TrimSpace(opts.HostName),
+		allowedRoots:         roots,
+		plannotatorAvailable: opts.PlannotatorAvailable,
+		store:                opts.Store,
+		provider:             opts.Provider,
+		watcher:              opts.Watcher,
+		adapter:              opts.Adapter,
+		push:                 opts.Push,
+		sleepGuard:           opts.SleepGuard,
+		broadcaster:          opts.Broadcaster,
+		now:                  opts.Now,
+		logger:               opts.Logger,
+		onlineDevices:        make(map[string]struct{}),
+		sessions:             make(map[string]*managedSession),
+		stopCh:               make(chan struct{}),
+	}
+}
+
+// SetBroadcaster 动态设置下行广播回调（并发安全）。
+func (h *Hub) SetBroadcaster(fn Broadcaster) {
+	h.mu.Lock()
+	h.broadcaster = fn
+	h.mu.Unlock()
+}
+
+// SetDeviceOnline 更新某个已配对移动设备的在线状态；下线时自动清理其会话订阅。
+func (h *Hub) SetDeviceOnline(deviceID string, online bool) {
+	trimmed := strings.TrimSpace(deviceID)
+	if trimmed == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if online {
+		h.onlineDevices[trimmed] = struct{}{}
+		return
+	}
+	delete(h.onlineDevices, trimmed)
+	for _, ms := range h.sessions {
+		delete(ms.subscribers, trimmed)
+	}
+}
+
+// HasOnlineDevice 返回当前是否至少有一台已配对移动设备在线。
+func (h *Hub) HasOnlineDevice() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.onlineDevices) > 0
+}
+
+// HasActiveWork 返回宿主机当前是否存在活跃会话或活跃待审 Plannotator（供 Watcher 自适应 1s/5s 轮询判定）。
+func (h *Hub) HasActiveWork() bool {
+	return h.activeWorkCount() > 0
+}
+
+// MatchPlannotatorSession 尝试将 Plannotator 条目按目录/项目名匹配到 pipid 托管的活跃会话。
+// 若未命中任何 pipid 会话（例如本机终端原生 pi / Claude Code / OpenCode 独立触发），返回 nil 表示独立审批。
+func (h *Hub) MatchPlannotatorSession(entry plannotator.SessionEntry) *string {
+	target := filepath.Clean(strings.TrimSpace(entry.Target))
+	project := strings.ToLower(strings.TrimSpace(entry.Project))
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	var (
+		bestID     string
+		bestPrefix int
+		bestScore  int
+	)
+
+	for id, ms := range h.sessions {
+		if ms.summary.State == "closed" {
+			continue
+		}
+		cwd := filepath.Clean(strings.TrimSpace(ms.summary.Cwd))
+		score := 0
+		prefixLen := 0
+
+		if target != "" && target != "." && cwd != "" && cwd != "." {
+			if target == cwd || strings.HasPrefix(target, cwd+string(filepath.Separator)) {
+				score = 2
+				prefixLen = len(cwd)
+			}
+		}
+		if score == 0 && project != "" && strings.ToLower(strings.TrimSpace(ms.summary.ProjectName)) == project {
+			score = 1
+			prefixLen = len(project)
+		}
+
+		if score > 0 && (score > bestScore || (score == bestScore && prefixLen > bestPrefix)) {
+			bestScore = score
+			bestPrefix = prefixLen
+			bestID = id
+		}
+	}
+
+	if bestID == "" {
+		return nil
+	}
+	return &bestID
+}
+
+// Start 启动内部后台事件消费者（监听 Plannotator Watcher 事件），在 ctx 取消或 Close 时退出。
+func (h *Hub) Start(ctx context.Context) {
+	if h.watcher != nil {
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			h.consumeWatcherEvents(ctx)
+		}()
+	}
+}
+
+// Close 停止 Hub 后台事件循环并释放全部托管会话资源。
+func (h *Hub) Close(ctx context.Context) error {
+	h.stopOne.Do(func() {
+		close(h.stopCh)
+	})
+
+	h.mu.Lock()
+	handles := make([]agent.SessionHandle, 0, len(h.sessions))
+	for _, ms := range h.sessions {
+		if ms.handle != nil {
+			handles = append(handles, ms.handle)
+		}
+	}
+	h.mu.Unlock()
+
+	var firstErr error
+	for _, handle := range handles {
+		if err := handle.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	h.wg.Wait()
+	if h.sleepGuard != nil {
+		if err := h.sleepGuard.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// HandleMessage 处理单条解密后的客户端内层指令，返回同步应答信封列表（如 ack / error / host.status / session.snapshot / review.detail）。
+func (h *Hub) HandleMessage(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) ([]protocol.InnerEnvelope, error) {
+	if err := msg.Validate(); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}, nil
+	}
+
+	switch msg.Type {
+	case protocol.TypeHostHello:
+		return h.handleHostHello(deviceID, msg), nil
+	case protocol.TypeSessionList:
+		return h.handleSessionList(msg), nil
+	case protocol.TypeSessionCreate:
+		return h.handleSessionCreate(ctx, deviceID, msg), nil
+	case protocol.TypeSessionAttach:
+		return h.handleSessionAttach(ctx, deviceID, msg), nil
+	case protocol.TypeSessionDetach:
+		return h.handleSessionDetach(deviceID, msg), nil
+	case protocol.TypeSessionPrompt:
+		return h.handleSessionPrompt(ctx, deviceID, msg), nil
+	case protocol.TypeSessionSteer:
+		return h.handleSessionSteer(ctx, msg), nil
+	case protocol.TypeSessionFollowUp:
+		return h.handleSessionFollowUp(ctx, msg), nil
+	case protocol.TypeSessionAbort:
+		return h.handleSessionAbort(ctx, msg), nil
+	case protocol.TypeSessionUIResponse:
+		return h.handleSessionUIResponse(ctx, msg), nil
+	case protocol.TypeSessionClose:
+		return h.handleSessionClose(ctx, deviceID, msg), nil
+	case protocol.TypeReviewFetch:
+		return h.handleReviewFetch(ctx, msg), nil
+	case protocol.TypeReviewApprove:
+		return h.handleReviewApprove(ctx, deviceID, msg), nil
+	case protocol.TypeReviewDeny:
+		return h.handleReviewDeny(ctx, deviceID, msg), nil
+	default:
+		return []protocol.InnerEnvelope{
+			h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, fmt.Sprintf("unsupported message type %q", msg.Type), nil),
+		}, nil
+	}
+}
+
+func (h *Hub) handleHostHello(deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	h.SetDeviceOnline(deviceID, true)
+	providers := make([]string, 0, 1)
+	if h.provider != nil {
+		providers = append(providers, h.provider.Kind())
+	}
+	sleepPrevented := h.sleepGuard != nil && h.sleepGuard.IsPrevented()
+
+	env := h.mustEnvelope(protocol.TypeHostStatus, nil, protocol.HostStatusPayload{
+		HostID:               h.hostID,
+		HostName:             h.hostName,
+		AllowedRoots:         append([]string(nil), h.allowedRoots...),
+		Providers:            providers,
+		PlannotatorAvailable: h.plannotatorAvailable,
+		SleepPrevented:       sleepPrevented,
+	})
+	return []protocol.InnerEnvelope{env}
+}
+
+func (h *Hub) handleSessionList(_ protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessions := h.listSessionSummaries()
+	reviews := h.listActiveReviews()
+
+	env := h.mustEnvelope(protocol.TypeSessionSnapshot, nil, protocol.SessionSnapshotPayload{
+		Sessions: sessions,
+		Reviews:  reviews,
+	})
+	return []protocol.InnerEnvelope{env}
+}
+
+func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	if h.provider == nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrPiStartFailed, "agent provider is not configured", nil)}
+	}
+	var req protocol.SessionCreatePayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrPiStartFailed, err.Error(), nil)}
+	}
+
+	sessionID := "sess_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	spec := agent.SessionSpec{
+		SessionID: sessionID,
+		Cwd:       req.Cwd,
+		Title:     req.Title,
+		Mode:      req.Mode,
+	}
+	if req.ResumeSessionPath != nil {
+		spec.ResumeSessionPath = *req.ResumeSessionPath
+	}
+
+	handle, err := h.provider.Start(ctx, spec)
+	if err != nil {
+		code := mapAgentError(err)
+		h.recordAudit(ctx, deviceID, "session.create", req.Cwd, "error", string(code))
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, code, err.Error(), nil)}
+	}
+
+	nowMs := h.now().UnixMilli()
+	summary := handle.Summary()
+	ms := &managedSession{
+		handle:      handle,
+		summary:     summary,
+		createdAt:   nowMs,
+		subscribers: map[string]struct{}{deviceID: {}},
+	}
+
+	h.mu.Lock()
+	h.sessions[summary.SessionID] = ms
+	h.mu.Unlock()
+
+	h.persistSessionSummary(ctx, summary, nowMs)
+	h.recordAudit(ctx, deviceID, "session.create", summary.SessionID, "ok", summary.ProjectName)
+	h.syncSleepGuard()
+	if h.watcher != nil {
+		h.watcher.NotifyBusy()
+	}
+
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		h.consumeSessionEvents(summary.SessionID, handle)
+	}()
+
+	ackData := mustMarshalJSON(map[string]any{"sessionId": summary.SessionID})
+	ack := h.mustEnvelope(protocol.TypeAck, &summary.SessionID, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    ackData,
+	})
+	updated := h.mustEnvelope(protocol.TypeSessionUpdated, &summary.SessionID, summary)
+	return []protocol.InnerEnvelope{ack, updated}
+}
+
+func (h *Hub) handleSessionAttach(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, ok := requireSessionID(msg)
+	if !ok {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrSessionNotFound, "sessionId is required", nil)}
+	}
+	var req protocol.SessionAttachPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, err.Error(), nil)}
+	}
+
+	h.mu.Lock()
+	ms, exists := h.sessions[sessionID]
+	if !exists {
+		h.mu.Unlock()
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
+	}
+	ms.subscribers[deviceID] = struct{}{}
+	summary := ms.summary
+	h.mu.Unlock()
+
+	out := []protocol.InnerEnvelope{
+		h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID}),
+		h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, summary),
+	}
+
+	if h.store != nil {
+		events, err := h.store.ListSessionEventsAfter(ctx, sessionID, req.LastSeq, defaultAttachReplayLimit)
+		if err != nil {
+			h.logger.Warn("replay session events failed", "sessionId", sessionID, "err", err)
+		} else {
+			if len(events) > 0 && req.LastSeq > 0 && events[0].Seq > req.LastSeq+1 {
+				out = append(out, h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSnapshotRequired, "missed events exceed local hot buffer", map[string]any{
+					"earliestSeq": events[0].Seq,
+				}))
+			}
+			for _, ev := range events {
+				out = append(out, h.mustEnvelope(protocol.TypeSessionEvent, &sessionID, protocol.SessionEventPayload{
+					Seq:    ev.Seq,
+					Kind:   ev.Kind,
+					TurnID: ev.TurnID,
+					Data:   json.RawMessage(ev.DataJSON),
+				}))
+			}
+		}
+	}
+	return out
+}
+
+func (h *Hub) handleSessionDetach(deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, ok := requireSessionID(msg)
+	if !ok {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrSessionNotFound, "sessionId is required", nil)}
+	}
+	h.mu.Lock()
+	if ms, exists := h.sessions[sessionID]; exists {
+		delete(ms.subscribers, deviceID)
+	}
+	h.mu.Unlock()
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionPrompt(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionPromptPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrPiStartFailed, err.Error(), nil)}
+	}
+	if err := handle.Prompt(ctx, req.Text, nil); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	h.recordAudit(ctx, deviceID, "session.prompt", sessionID, "ok", "")
+	if h.watcher != nil {
+		h.watcher.NotifyBusy()
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionSteer(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionSteerPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrPiStartFailed, err.Error(), nil)}
+	}
+	if err := handle.Steer(ctx, req.Text); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionFollowUp(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionFollowUpPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrPiStartFailed, err.Error(), nil)}
+	}
+	if err := handle.FollowUp(ctx, req.Text); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionAbort(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	if err := handle.Abort(ctx); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionUIResponse(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionUIResponsePayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrUIRequestExpired, err.Error(), nil)}
+	}
+	if err := handle.RespondUI(ctx, agent.UIResponse{
+		RequestID: req.RequestID,
+		Cancelled: req.Cancelled,
+		Value:     req.Value,
+	}); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionClose(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	if err := handle.Close(ctx); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	h.mu.Lock()
+	if ms, exists := h.sessions[sessionID]; exists {
+		ms.summary.State = "closed"
+		ms.summary.UpdatedAt = h.now().UnixMilli()
+		h.persistSessionSummary(ctx, ms.summary, ms.createdAt)
+	}
+	h.mu.Unlock()
+
+	h.recordAudit(ctx, deviceID, "session.close", sessionID, "ok", "")
+	h.syncSleepGuard()
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleReviewFetch(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	if h.adapter == nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, "plannotator adapter is not configured", nil)}
+	}
+	var req protocol.ReviewFetchPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+
+	detail, err := h.adapter.FetchPlan(ctx, req.ReviewID, msg.ID)
+	if err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, mapReviewError(err), err.Error(), nil)}
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeReviewDetail, nil, detail)}
+}
+
+func (h *Hub) handleReviewApprove(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	if h.adapter == nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, "plannotator adapter is not configured", nil)}
+	}
+	var req protocol.ReviewApprovePayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+
+	if err := h.adapter.Approve(ctx, req); err != nil {
+		code := mapReviewError(err)
+		h.recordAudit(ctx, deviceID, "review.approve", req.ReviewID, "error", string(code))
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, code, err.Error(), nil)}
+	}
+
+	h.recordAudit(ctx, deviceID, "review.approve", req.ReviewID, "ok", "")
+	ackData := mustMarshalJSON(map[string]any{"reviewId": req.ReviewID, "decision": "approved"})
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, nil, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    ackData,
+	})}
+}
+
+func (h *Hub) handleReviewDeny(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	if h.adapter == nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, "plannotator adapter is not configured", nil)}
+	}
+	var req protocol.ReviewDenyPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+
+	if err := h.adapter.Deny(ctx, req); err != nil {
+		code := mapReviewError(err)
+		h.recordAudit(ctx, deviceID, "review.deny", req.ReviewID, "error", string(code))
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, msg.SessionID, code, err.Error(), nil)}
+	}
+
+	h.recordAudit(ctx, deviceID, "review.deny", req.ReviewID, "ok", fmt.Sprintf("comments=%d answers=%d", len(req.Comments), len(req.Answers)))
+	ackData := mustMarshalJSON(map[string]any{"reviewId": req.ReviewID, "decision": "denied"})
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, nil, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    ackData,
+	})}
+}
+
+func (h *Hub) consumeWatcherEvents(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.stopCh:
+			return
+		case ev, ok := <-h.watcher.Events():
+			if !ok {
+				return
+			}
+			h.handleWatcherEvent(ctx, ev)
+		}
+	}
+}
+
+func (h *Hub) handleWatcherEvent(ctx context.Context, ev plannotator.WatcherEvent) {
+	switch ev.Kind {
+	case plannotator.WatcherEventOpened:
+		review := ev.Review
+		var updatedSummary *protocol.SessionSummary
+		if review.SessionID != nil {
+			h.mu.Lock()
+			if ms, exists := h.sessions[*review.SessionID]; exists {
+				revID := review.ReviewID
+				ms.pendingReviewID = &revID
+				ms.summary.PendingReviewID = &revID
+				if ms.summary.State != "closed" {
+					ms.summary.State = "waiting_review"
+				}
+				ms.summary.UpdatedAt = h.now().UnixMilli()
+				cp := ms.summary
+				updatedSummary = &cp
+				h.persistSessionSummary(ctx, cp, ms.createdAt)
+			}
+			h.mu.Unlock()
+		}
+
+		// 无论关联会话还是独立跨 Agent 审批，都立即更新防休眠断言并向在线设备广播。
+		h.syncSleepGuard()
+		openedPayload := review.ToOpenedPayload()
+		h.broadcastOnline(h.mustEnvelope(protocol.TypePlannotatorOpened, openedPayload.SessionID, openedPayload))
+		if updatedSummary != nil {
+			sid := updatedSummary.SessionID
+			h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, *updatedSummary))
+		}
+
+		// Plannotator 待审批是最核心锁屏唤醒节点，始终经去重后触发脱敏 APNs（含 sessionId == nil 独立审批）。
+		if h.push != nil {
+			if _, err := h.push.NotifyPlannotatorOpened(ctx, review.ProjectName, review.SessionID, review.ReviewID); err != nil {
+				h.logger.Warn("notify plannotator_opened failed", "reviewId", review.ReviewID, "err", err)
+			}
+		}
+
+	case plannotator.WatcherEventClosed:
+		review := ev.Review
+		if h.adapter != nil {
+			h.adapter.ClearCache(review.ReviewID)
+		}
+
+		var updatedSummary *protocol.SessionSummary
+		if review.SessionID != nil {
+			h.mu.Lock()
+			if ms, exists := h.sessions[*review.SessionID]; exists {
+				if ms.pendingReviewID != nil && *ms.pendingReviewID == review.ReviewID {
+					ms.pendingReviewID = nil
+					ms.summary.PendingReviewID = nil
+					if ms.summary.State == "waiting_review" {
+						ms.summary.State = "running"
+					}
+					ms.summary.UpdatedAt = ev.ClosedAt
+					cp := ms.summary
+					updatedSummary = &cp
+					h.persistSessionSummary(ctx, cp, ms.createdAt)
+				}
+			}
+			h.mu.Unlock()
+		}
+
+		h.syncSleepGuard()
+		closedPayload := protocol.PlannotatorClosedPayload{
+			ReviewID:  review.ReviewID,
+			SessionID: cloneStrPtr(review.SessionID),
+			ClosedAt:  ev.ClosedAt,
+		}
+		h.broadcastOnline(h.mustEnvelope(protocol.TypePlannotatorClosed, closedPayload.SessionID, closedPayload))
+		if updatedSummary != nil {
+			sid := updatedSummary.SessionID
+			h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, *updatedSummary))
+		}
+	}
+}
+
+func (h *Hub) consumeSessionEvents(sessionID string, handle agent.SessionHandle) {
+	for {
+		select {
+		case <-h.stopCh:
+			return
+		case ev, ok := <-handle.Events():
+			if !ok {
+				return
+			}
+			h.handleAgentEvent(sessionID, ev)
+		}
+	}
+}
+
+func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
+	ctx := context.Background()
+
+	switch ev.Kind {
+	case agent.EventKindSessionEvent:
+		if ev.SessionEvent == nil {
+			return
+		}
+		if h.store != nil {
+			if err := h.store.AppendSessionEvent(ctx, store.SessionEventRecord{
+				SessionID: sessionID,
+				Seq:       ev.SessionEvent.Seq,
+				Kind:      ev.SessionEvent.Kind,
+				TurnID:    ev.SessionEvent.TurnID,
+				DataJSON:  string(ev.SessionEvent.Data),
+				TS:        ev.TS,
+			}); err != nil {
+				h.logger.Warn("persist session event failed", "sessionId", sessionID, "seq", ev.SessionEvent.Seq, "err", err)
+			}
+		}
+
+		var (
+			projectName string
+			turnDur     time.Duration
+			triggerDone bool
+			triggerErr  bool
+		)
+		h.mu.Lock()
+		if ms, exists := h.sessions[sessionID]; exists {
+			if ev.SessionEvent.Seq > ms.summary.LatestSeq {
+				ms.summary.LatestSeq = ev.SessionEvent.Seq
+			}
+			ms.summary.UpdatedAt = ev.TS
+			projectName = ms.summary.ProjectName
+
+			switch ev.SessionEvent.Kind {
+			case "turn_start":
+				ms.turnStartedAt = h.now()
+				ms.hasActiveTurn = true
+			case "turn_end":
+				if ms.hasActiveTurn {
+					turnDur = h.now().Sub(ms.turnStartedAt)
+					ms.hasActiveTurn = false
+				}
+				var turnEnd struct {
+					StopReason string `json:"stopReason"`
+				}
+				if err := json.Unmarshal(ev.SessionEvent.Data, &turnEnd); err == nil && turnEnd.StopReason == "error" {
+					triggerErr = true
+				} else {
+					triggerDone = true
+				}
+			case "agent_error":
+				ms.hasActiveTurn = false
+				triggerErr = true
+			}
+		}
+		h.mu.Unlock()
+
+		sid := sessionID
+		h.broadcastSessionSubscribers(sessionID, h.mustEnvelope(protocol.TypeSessionEvent, &sid, *ev.SessionEvent))
+
+		// 离线时针对长任务结束或异常报错触发脱敏 APNs 提醒。
+		if (triggerDone || triggerErr) && h.push != nil && !h.HasOnlineDevice() {
+			if _, err := h.push.NotifyTaskFinished(ctx, projectName, sessionID, triggerErr, turnDur); err != nil {
+				h.logger.Warn("notify task finished failed", "sessionId", sessionID, "err", err)
+			}
+		}
+
+	case agent.EventKindUIRequest:
+		if ev.UIRequest == nil {
+			return
+		}
+		var projectName string
+		h.mu.Lock()
+		if ms, exists := h.sessions[sessionID]; exists {
+			reqID := ev.UIRequest.RequestID
+			ms.summary.PendingUIRequestID = &reqID
+			ms.summary.State = "waiting_ui"
+			ms.summary.UpdatedAt = ev.TS
+			projectName = ms.summary.ProjectName
+			h.persistSessionSummary(ctx, ms.summary, ms.createdAt)
+		}
+		h.mu.Unlock()
+
+		h.syncSleepGuard()
+		sid := sessionID
+		h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUIRequest, &sid, *ev.UIRequest))
+
+		// 仅当无在线移动设备时触发脱敏推送唤醒，避免手机正盯着对话流时重复弹通知。
+		if h.push != nil && !h.HasOnlineDevice() {
+			if _, err := h.push.NotifyUIRequest(ctx, projectName, sessionID, ev.UIRequest.RequestID); err != nil {
+				h.logger.Warn("notify ui_request failed", "sessionId", sessionID, "requestId", ev.UIRequest.RequestID, "err", err)
+			}
+		}
+
+	case agent.EventKindSessionUpdated:
+		if ev.Summary == nil {
+			return
+		}
+		h.mu.Lock()
+		summary := *ev.Summary
+		if ms, exists := h.sessions[sessionID]; exists {
+			if ms.pendingReviewID != nil {
+				revID := *ms.pendingReviewID
+				summary.PendingReviewID = &revID
+				if summary.State != "closed" {
+					summary.State = "waiting_review"
+				}
+			}
+			ms.summary = summary
+			h.persistSessionSummary(ctx, summary, ms.createdAt)
+		}
+		h.mu.Unlock()
+
+		h.syncSleepGuard()
+		sid := sessionID
+		h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, summary))
+	}
+}
+
+func (h *Hub) lookupHandle(msg protocol.InnerEnvelope) (string, agent.SessionHandle, *protocol.InnerEnvelope) {
+	sessionID, ok := requireSessionID(msg)
+	if !ok {
+		env := h.errorEnvelope(msg.ID, nil, protocol.ErrSessionNotFound, "sessionId is required", nil)
+		return "", nil, &env
+	}
+	h.mu.RLock()
+	ms, exists := h.sessions[sessionID]
+	h.mu.RUnlock()
+	if !exists || ms.handle == nil {
+		env := h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)
+		return "", nil, &env
+	}
+	return sessionID, ms.handle, nil
+}
+
+func (h *Hub) listSessionSummaries() []protocol.SessionSummary {
+	h.mu.RLock()
+	out := make([]protocol.SessionSummary, 0, len(h.sessions))
+	for _, ms := range h.sessions {
+		if ms.summary.State == "closed" {
+			continue
+		}
+		out = append(out, ms.summary)
+	}
+	h.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].SessionID < out[j].SessionID
+	})
+	return out
+}
+
+func (h *Hub) listActiveReviews() []protocol.PlannotatorOpenedPayload {
+	if h.watcher == nil {
+		return []protocol.PlannotatorOpenedPayload{}
+	}
+	active := h.watcher.ListActive()
+	out := make([]protocol.PlannotatorOpenedPayload, 0, len(active))
+	for _, r := range active {
+		out = append(out, r.ToOpenedPayload())
+	}
+	return out
+}
+
+func (h *Hub) activeWorkCount() int {
+	h.mu.RLock()
+	count := 0
+	for _, ms := range h.sessions {
+		switch ms.summary.State {
+		case "running", "waiting_review", "waiting_ui":
+			count++
+		}
+	}
+	h.mu.RUnlock()
+
+	// 活跃待审 Plannotator（含独立跨 Agent 审批）同样计入活跃工作，防止电脑在等人审批期间休眠。
+	if h.watcher != nil {
+		count += h.watcher.ActiveCount()
+	}
+	return count
+}
+
+func (h *Hub) syncSleepGuard() {
+	if h.sleepGuard == nil {
+		return
+	}
+	if err := h.sleepGuard.SetActiveCount(h.activeWorkCount()); err != nil {
+		h.logger.Warn("update sleep guard failed", "err", err)
+	}
+}
+
+func (h *Hub) broadcastOnline(env protocol.InnerEnvelope) {
+	h.mu.RLock()
+	fn := h.broadcaster
+	if fn == nil || len(h.onlineDevices) == 0 {
+		h.mu.RUnlock()
+		return
+	}
+	targets := make([]string, 0, len(h.onlineDevices))
+	for devID := range h.onlineDevices {
+		targets = append(targets, devID)
+	}
+	h.mu.RUnlock()
+
+	for _, devID := range targets {
+		fn(devID, env)
+	}
+}
+
+func (h *Hub) broadcastSessionSubscribers(sessionID string, env protocol.InnerEnvelope) {
+	h.mu.RLock()
+	fn := h.broadcaster
+	ms, exists := h.sessions[sessionID]
+	if fn == nil || !exists || len(ms.subscribers) == 0 {
+		h.mu.RUnlock()
+		return
+	}
+	targets := make([]string, 0, len(ms.subscribers))
+	for devID := range ms.subscribers {
+		if _, online := h.onlineDevices[devID]; online {
+			targets = append(targets, devID)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, devID := range targets {
+		fn(devID, env)
+	}
+}
+
+func (h *Hub) persistSessionSummary(ctx context.Context, s protocol.SessionSummary, createdAt int64) {
+	if h.store == nil {
+		return
+	}
+	if err := h.store.UpsertSession(ctx, store.SessionRecord{
+		SessionID:          s.SessionID,
+		Provider:           s.Provider,
+		Source:             s.Source,
+		Mode:               s.Mode,
+		Cwd:                s.Cwd,
+		WorktreePath:       s.WorktreePath,
+		ProjectName:        s.ProjectName,
+		Title:              s.Title,
+		State:              s.State,
+		Model:              s.Model,
+		ThinkingLevel:      s.ThinkingLevel,
+		LatestSeq:          s.LatestSeq,
+		PendingReviewID:    s.PendingReviewID,
+		PendingUIRequestID: s.PendingUIRequestID,
+		CreatedAt:          createdAt,
+		UpdatedAt:          s.UpdatedAt,
+	}); err != nil {
+		h.logger.Warn("persist session summary failed", "sessionId", s.SessionID, "err", err)
+	}
+}
+
+func (h *Hub) recordAudit(ctx context.Context, actor, action, target, result, detail string) {
+	if h.store == nil {
+		return
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "system"
+	}
+	if err := h.store.AppendAuditLog(ctx, store.AuditLogEntry{
+		TS:     h.now().UnixMilli(),
+		Actor:  actor,
+		Action: action,
+		Target: target,
+		Result: result,
+		Detail: detail,
+	}); err != nil {
+		h.logger.Warn("append audit log failed", "action", action, "err", err)
+	}
+}
+
+func (h *Hub) mustEnvelope(msgType protocol.MessageType, sessionID *string, payload any) protocol.InnerEnvelope {
+	env, err := protocol.NewInnerEnvelope(
+		"evt_"+strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+		msgType,
+		cloneStrPtr(sessionID),
+		h.now().UnixMilli(),
+		payload,
+	)
+	if err != nil {
+		panic(fmt.Sprintf("hub: failed to build inner envelope %q: %v", msgType, err))
+	}
+	return env
+}
+
+func (h *Hub) errorEnvelope(replyTo string, sessionID *string, code protocol.ErrorCode, message string, details map[string]any) protocol.InnerEnvelope {
+	return h.mustEnvelope(protocol.TypeError, sessionID, protocol.ErrorPayload{
+		ReplyTo: replyTo,
+		Code:    code,
+		Message: message,
+		Details: details,
+	})
+}
+
+func requireSessionID(msg protocol.InnerEnvelope) (string, bool) {
+	if msg.SessionID == nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(*msg.SessionID)
+	if trimmed == "" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func mapAgentError(err error) protocol.ErrorCode {
+	switch {
+	case errors.Is(err, agent.ErrCwdNotAllowed):
+		return protocol.ErrCwdNotAllowed
+	case errors.Is(err, agent.ErrSessionBusy):
+		return protocol.ErrSessionBusy
+	case errors.Is(err, agent.ErrSessionNotFound), errors.Is(err, agent.ErrSessionClosed):
+		return protocol.ErrSessionNotFound
+	case errors.Is(err, agent.ErrUIRequestExpired):
+		return protocol.ErrUIRequestExpired
+	default:
+		return protocol.ErrPiStartFailed
+	}
+}
+
+func mapReviewError(err error) protocol.ErrorCode {
+	switch {
+	case errors.Is(err, plannotator.ErrReviewNotFound):
+		return protocol.ErrReviewNotFound
+	case errors.Is(err, plannotator.ErrReviewStale):
+		return protocol.ErrReviewStale
+	default:
+		return protocol.ErrReviewAdapterFailed
+	}
+}
+
+func cloneStrPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func mustMarshalJSON(v any) json.RawMessage {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		panic(fmt.Sprintf("hub: marshal static json payload failed: %v", err))
+	}
+	return raw
+}
