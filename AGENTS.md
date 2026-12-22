@@ -6,7 +6,7 @@
 Before modifying any file, execute this sequence:
 1. Read this file (`AGENTS.md`).
 2. Read `docs/PROGRESS.md` to identify the exact **current atomic Task** and recent handoff notes.
-3. Read the target task definition in `docs/TASKS.md`, plus only the relevant sections of `docs/architecture.md` and `protocol/PROTOCOL.md`.
+3. Read the target task definition in `docs/TASKS.md`, plus only the relevant sections of `docs/architecture.md`, `protocol/PROTOCOL.md`, and (for iOS tasks) `docs/ios-design.md`.
 4. Implement **exactly one atomic Task** at a time. Stay strictly inside its declared file scope.
 5. Run `make verify` (and task-specific tests) until **100% green**.
 6. Update `docs/PROGRESS.md` (status + concise handoff entry) before finishing.
@@ -24,7 +24,7 @@ Violating any invariant below is a blocking defect. Do NOT "simplify" or bypass 
 
 ## 3. Target Toolchains & Stack Guardrails
 - **Go (`relay/`, `daemon/`)**: Target **Go 1.27+** (latest stable; use stdlib `crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `crypto/cipher`). Build with `CGO_ENABLED=0`; use pure-Go SQLite (`modernc.org/sqlite`). All tests must pass `go test -race ./...` and `.golangci.yml`.
-- **iOS (`ios-app/`)**: Target **iOS 17.0+ / Swift 6** strict concurrency (`Sendable`, `actor`). Use Apple native `CryptoKit`, `Security` Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), `URLSessionWebSocketTask`, and `Swift Testing` (rely on system keyboard dictation instead of custom `SFSpeechRecognizer`). Pass `.swiftlint.yml`.
+- **iOS (`ios-app/`)**: Target **iOS 26.0+ / Xcode 27.2+ (`project.xcproj` JSON format + Local SPM `Package.swift`, no Tuist) / Swift 6** strict concurrency (`Sendable`, `actor`). Follow `docs/ios-design.md` (native Liquid Glass for floating controls, ChatGPT/Antigravity-inspired minimalist reading canvas, adaptive Light/Dark). Use Apple native `CryptoKit`, `Security` Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), `URLSessionWebSocketTask`, and `Swift Testing` (rely on system keyboard dictation instead of custom `SFSpeechRecognizer`). Pass `.swiftlint.yml`.
 - **Pi Extension (`pi-extension/`)**: Minimal TypeScript. When `pipid` is offline, degrade silently with zero console noise and zero latency impact; reconnect with exponential backoff using idempotent `clientSessionKey`.
 
 ## 4. Verification Commands (Definition of Done)
@@ -36,6 +36,7 @@ Never claim a task is complete without running and passing:
 ## 5. Key Repository Map
 - `docs/prd.md` — Product scope (streamlined M1 Alpha / M2 Beta vs Non-goals) and iOS pages.
 - `docs/architecture.md` — ADRs (`ADR-01`–`ADR-09`), module boundaries, security model.
+- `docs/ios-design.md` — iOS 26+ Design System (Liquid Glass), Local SPM + Xcode 27 `project.xcproj` architecture, Swift 6/SwiftUI coding & testing standards.
 - `protocol/PROTOCOL.md` — Wire protocol v1 specification.
 - `protocol/schemas/` & `protocol/test-vectors/` — Machine-verifiable schemas & golden vectors.
 - `docs/TASKS.md` — Atomic task breakdown (`M0-01`–`M2-04`) with exact DoD.

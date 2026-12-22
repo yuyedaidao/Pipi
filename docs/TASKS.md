@@ -97,17 +97,17 @@
 
 ### M1-08: Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对
 - **前置依赖**: `M1-02`, `M1-07`
-- **改动范围**: `ios-app/`（工程文件、`Core/Protocol/`, `Core/Crypto/`, `Core/Security/`, `Core/Network/`, `Features/Hosts/`）
-- **核心契约**: `protocol/PROTOCOL.md` §1–§3、`protocol/test-vectors/e2ee_v1.json`, `protocol_frames.json`
+- **改动范围**: `ios-app/`（`Package.swift`、`Pipi.xcodeproj/project.xcproj`、`Sources/PipiProtocol/`、`Sources/PipiCrypto/`、`Sources/PipiStorage/`、`Sources/PipiNetwork/`、`Pipi/DesignSystem/`、`Pipi/Features/Hosts/`）
+- **核心契约**: `docs/ios-design.md`、`protocol/PROTOCOL.md` §1–§3、`protocol/test-vectors/e2ee_v1.json`, `protocol_frames.json`
 - **验收标准 (DoD)**:
-  - Xcode 工程 `Pipi`（`com.wyq.pipi`, iOS 17.0+, Swift 6 严格并发开启）
+  - 初始化 Local SPM（`ios-app/Package.swift`）与 Xcode 27 JSON 工程 `Pipi`（`com.wyq.pipi`, **iOS 26.0+**, `project.xcproj` + Synchronized Folder, Swift 6 严格并发开启，不引入 Tuist）及 `DesignSystem` 基础 Token / 原生 Liquid Glass 封装
   - `CryptoKit` E2EE 引擎 + Keychain 持久化 `epoch`（`AfterFirstUnlockThisDeviceOnly`），`Swift Testing` 100% 通过 `e2ee_v1.json` 与 `protocol_frames.json`
   - 实现 `RemoteTransport` / `RelayWSTransport`（心跳 20s / 指数退避重连 / `lastSeq` 补帧）、主机列表（含离线最后在线时间诊断）与相机扫码配对
 
 ### M1-09: 会话/待审列表与极简高性能流式对话页（含双向 UI 弹窗与草稿暂存）
 - **前置依赖**: `M1-08`
-- **改动范围**: `ios-app/Pipi/Features/Sessions/`, `ios-app/Pipi/Features/Chat/`, `ios-app/Pipi/Core/Storage/`
-- **核心契约**: `docs/prd.md` §2.1, §4、`docs/architecture.md` §5.2
+- **改动范围**: `ios-app/Sources/PipiRuntime/`, `ios-app/Sources/PipiStorage/`, `ios-app/Pipi/Features/Sessions/`, `ios-app/Pipi/Features/Chat/`
+- **核心契约**: `docs/ios-design.md`、`docs/prd.md` §2.1, §4、`docs/architecture.md` §5.2
 - **验收标准 (DoD)**:
   - 会话列表展示顶部待审快捷栏（含独立跨 Agent Plannotator 待审项）、活跃托管会话及白名单目录新建任务浮窗
   - 对话页保持极简高效：后台 `actor` 实现 33~50ms `DeltaCoalescer`、折叠工具卡片、向上浏览不抢滚动条、`prompt`/`steer`/`abort`
@@ -115,8 +115,8 @@
 
 ### M1-10: 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达（M1 闭环达成）
 - **前置依赖**: `M1-09`, `M1-06`
-- **改动范围**: `ios-app/Pipi/Features/PlanReview/`, `ios-app/Pipi/Core/Push/`, `ios-app/Pipi/App/`
-- **核心契约**: `docs/prd.md` §2.1, §4、`docs/architecture.md` §5.3, §5.4、`protocol/PROTOCOL.md` §4, §6
+- **改动范围**: `ios-app/Sources/PipiMarkdown/`, `ios-app/Pipi/Features/PlanReview/`, `ios-app/Pipi/App/`
+- **核心契约**: `docs/ios-design.md`、`docs/prd.md` §2.1, §4、`docs/architecture.md` §5.3, §5.4、`protocol/PROTOCOL.md` §4, §6
 - **验收标准 (DoD)**:
   - 纯原生 SwiftUI `PlanReviewView`：Markdown 分块渲染（标题/段落/列表/可横滑代码块）、点击段落添加/编辑/删除 Comment 气泡、`:::question` 渲染为原生单/多选卡片、底部「退回修改（带批注）」(`review.deny`) 与「批准执行」(`review.approve`)、`REVIEW_STALE` 自动刷新、完成后触觉反馈自动返回；同时支持关联会话审阅与独立跨 Agent 审阅
   - 开通 Push Notifications，`UNUserNotificationCenter` 上报 `deviceToken` 与 `apnsEnv`，冷/热启动均正确路由 `pipi://review/...` 与 `pipi://session/...`

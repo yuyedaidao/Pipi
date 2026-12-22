@@ -1,0 +1,200 @@
+# Pipi iOS 客户端设计、架构与代码规范（iOS 26+）
+
+> 本文档是 **`ios-app/`（`com.wyq.pipi`）** 在 **`M1-08` ~ `M2-04`** 阶段的单一设计与工程规范源。所有 iOS 视觉样式、工程构建、模块分层、Swift 6 并发写法、SwiftUI 性能与测试验收均以本文档为准，同时须严格遵守 [AGENTS.md](../AGENTS.md)、[architecture.md](architecture.md) 与 [PROTOCOL.md](../protocol/PROTOCOL.md)。
+
+---
+
+## 1. 目标环境与工程定位
+
+| 维度 | 基准约定 | 说明 |
+| :--- | :--- | :--- |
+| **Bundle ID** | `com.wyq.pipi` | 对齐 Apple APNs 与 DeepLink (`pipi://`) |
+| **最低系统版本** | **iOS 26.0+** | 原生拥抱 **Liquid Glass** 与最新 SwiftUI 能力，无旧版系统兼容包袱 |
+| **工具链与语言** | **Xcode 27.2+（本机 27.3） / Swift 6** | 强制开启 `SWIFT_STRICT_CONCURRENCY = complete` |
+| **工程文件格式** | **Xcode 27 JSON (`project.xcproj`)** | 取代传统 `project.pbxproj`，配合 Synchronized Folders，对 Git Diff 与 AI Agent 极度友好 |
+| **构建体系** | **Local SPM (`Package.swift`) + 薄 App 壳** | **不引入 Tuist**；零重型第三方依赖（`ADR-09`） |
+| **产品形态** | **薄聊天壳 + 厚审阅页** | 聚焦收锁屏提醒、毫秒级原生看 Plan + 段落 Comment + 审批、轻量派活与看进度 |
+
+---
+
+## 2. 视觉设计风格与 Design System
+
+### 2.1 设计美学原则（对标 ChatGPT / Antigravity / DeepSeek iOS）
+1. **画布极致克制**：拒绝厚重卡片边框与桌面 IDE 式信息堆砌。对话流与 Plan 审阅正文采用大面积纯净 Edge-to-Edge 画布，让正文排版、代码块与批注气泡成为绝对视觉中心。
+2. **Liquid Glass 分层红线（只用于悬浮交互层，绝不用于内容阅读层）**：
+   - **必须使用原生 Liquid Glass**：顶部悬浮导航控件、底部悬浮输入胶囊（Composer Pill）、悬浮「Plan 待审批」横幅、Plan 审阅页底部悬浮审批操作栏（`GlassEffectContainer`）、回到底部悬浮圆钮、轻浮层状态胶囊。
+   - **禁止使用玻璃材质**：对话消息区、代码块、Plan 审阅正文段落、列表内容区一律使用纯净语义底色，确保长文阅读与深色模式下的极致对比度。
+3. **单手拇指热区优先**：高频动作（发指令 / 插话中止 / 点段落加批注 / 退回修改 / 批准执行）全部收敛在拇指自然可达的底部悬浮区或正文直接点按交互中。
+
+### 2.2 色彩 Token 体系（`PipiColor`）
+默认 **跟随系统深浅色（System）**，设置页支持手动覆盖（`跟随系统 / 浅色 / 深色`）。界面主体采用 **中性单色画布（Monochrome）**，仅在主交互和关键状态点缀主题色与语义色：
+
+| Token | Light Mode | Dark Mode（OLED 友好） | 用途 |
+| :--- | :--- | :--- | :--- |
+| `bgCanvas` | `#FFFFFF` | `#0B0B0D` | 主画布（Chat、Plan 审阅正文） |
+| `bgSurface` | `#F5F5F7` | `#16161A` | 列表分组面、用户消息气泡、代码块底色 |
+| `bgElevated` | `#FFFFFF` | `#1F1F25` | Sheet、弹出浮层、可折叠工具卡、减透明度实底 |
+| `borderSubtle` | `black @ 6%` | `white @ 8%` | `0.5pt` 极细分隔线与代码块轻描边 |
+| `textPrimary` | `#111114` | `#F2F2F7` | 主正文与标题 |
+| `textSecondary` | `#63636A` | `#9A9AA3` | 时间戳、主机诊断信息、思考摘要、次级标签 |
+| `accent`（主题色） | `#2563EB`（靛青蓝） | `#5B8CFF`（暗色提亮） | 主操作按钮、发送键、选中态、当前焦点 |
+| `semanticPending` | `#D97706`（琥珀） | `#F59E0B` | **Plan 待审批**、阻塞 UI 弹窗、段落批注高亮条 |
+| `semanticSuccess` | `#16A34A`（翡翠绿） | `#22C55E` | 主机在线呼吸点、批准执行、工具执行成功 |
+| `semanticDanger` | `#DC2626`（警示红） | `#EF4444` | 中止（`abort`）、退回警告、错误/离线告警 |
+
+> **铁律**：全部色彩收敛在 `Resources/Assets.xcassets` 与 `DesignSystem/PipiColor.swift` 静态 Token，业务 View **严禁硬编码 `Color(red:...)` 或十六进制色值**。
+
+### 2.3 排版、间距与圆角规范（`PipiTypography` / `PipiSpacing`）
+- **动态字号（Dynamic Type）**：全量基于语义字体阶梯，确保系统字号放大不截断、不重叠：
+  - 正文阅读（Chat / Plan）：`.body` + `lineSpacing(5)`，段落间距 `12pt`；宽屏/横屏下正文阅读容器最大宽度 `680pt`。
+  - 标题层级：`H1` `.title2.bold()`、`H2` `.title3.semibold()`、`H3` `.headline`。
+  - 代码 / 路径 / 命令 / Diff：`.system(.callout, design: .monospaced)`；围栏代码块正文用 `.system(.footnote, design: .monospaced)` + 流畅横向滚动 + 右上角语言标签与一键复制按钮。
+- **网格与同心圆角（Concentric Corners）**：
+  - 间距 4pt 步进：`xs(4) / sm(8) / md(12) / lg(16) / xl(24)`。
+  - 悬浮输入栏 / 审批操作栏使用 `.capsule` 或 `.rect(cornerRadius: 24, style: .continuous)`；卡片 `16pt`；代码块 `12pt`；微徽标 `8pt`。
+
+### 2.4 原生 Liquid Glass 使用规范（`DesignSystem/PipiGlass.swift`）
+基于 **iOS 26.0+** 原生 API，在 `DesignSystem` 中封装统一修饰符，收口交互态、形状与无障碍行为：
+- 单个悬浮控件（如悬浮按钮、状态横幅、输入胶囊）：使用 `.glassEffect(.regular.interactive(), in: shape)`（纯展示型横幅省略 `.interactive()`）。
+- 相邻多个悬浮控件（如 Plan 审阅页底部「退回修改 + 批准执行」双按钮、Chat 顶部状态与中止组合）：统一包裹在 **`GlassEffectContainer(spacing:)`** 中以获得原生液态融合动效。
+- 顶部导航栏与 Toolbar 优先沿用系统原生 iOS 26 玻璃质感，不额外叠加自定义毛玻璃背景造成双重模糊。
+- **无障碍兼容**：统一检查 `@Environment(\.accessibilityReduceTransparency)`，开启减透明度时自动回退为高对比度 `bgElevated` + `borderSubtle` 描边。
+
+### 2.5 动效与触觉反馈规范
+- **统一动效曲线**：交互展开、折叠、悬浮条进出统一使用 `.spring(response: 0.32, dampingFraction: 0.86)`；当 `@Environment(\.accessibilityReduceMotion)` 为 `true` 时退化为 `.easeInOut(duration: 0.15)` 淡入淡出。
+- **触觉反馈（`sensoryFeedback`）**：
+  - 配对成功 / 审批批准成功 → `.success`
+  - 添加段落批注 / 选中 `:::question` 选项 / 切换模式 → `.selection`
+  - 中止任务 / 退回修改 / 错误提示 → `.warning` / `.error`
+
+### 2.6 四大核心页面布局与交互规格
+
+| 页面 | 视觉布局规范 | 关键交互与性能要求 |
+| :--- | :--- | :--- |
+| **1. 主机列表（`Hosts`）** | 大标题 `Pipi` + 右上角玻璃扫码按钮；精简主机行（OS 图标、名称、绿/灰呼吸点、活跃会话数、琥珀待审角标）；离线主机清晰展示最后在线相对时间与原因诊断 | 下拉刷新连通性；左滑重命名/解绑；无主机时呈现极简两步引导（`pipid pair` → 扫码） |
+| **2. 会话与待审列表（`Sessions`）** | **置顶「待审批快捷栏」**（琥珀强调条，显式标注「独立审批」`sessionId == nil` 或所属项目名，同时展示待处理 UI 弹窗）；活跃会话列表（M2 叠加 `终端同步` 徽标）；右下角悬浮玻璃「新建任务」按钮 | 点击待审批项毫秒直达 `PlanReviewView`；新建任务 Sheet 仅展示 `allowed_roots` 白名单目录（M2 叠加 `Plan-Only` 开关） |
+| **3. 极简流式对话页（`Chat`）** | **用户消息**右对齐 `bgSurface` 圆角气泡；**Agent 回复**无气泡左对齐通栏排版（看齐 ChatGPT / DeepSeek）；思考过程与工具调用默认单行可折叠微胶囊；顶栏仅保留项目名 + 状态点 + 只读上下文占比 + 运行中红色中止键（M2 叠加轻量 Git 改动数胶囊）；底部悬浮玻璃输入胶囊（Composer Pill） | 后台 `actor` 33ms 节流合帧；用户一旦上滑浏览历史**绝不抢滚动条**并浮现「回到底部」玻璃小圆钮；空闲发 `prompt` / 运行中切 `steer`（M2 叠加 `follow_up`）；离线自动落盘草稿；阻塞型 `session.ui_request` 弹出半屏原生 Sheet；语音复用系统键盘听写 |
+| **4. 纯原生计划审阅页（`PlanReviewView`）** | 原生导航栏（标题、批注计数徽标、刷新、关闭）+ 纯原生分块 Markdown 正文（标题/段落/列表/横向滚动代码块）+ **`:::question` 原生单/多选卡片**（标出 `Recommended` 与补充输入）+ 底部常驻 `GlassEffectContainer` 双操作栏（「退回修改 (N 条批注)」与「批准执行」） | **零 WebView，目标打开耗时 <50ms**；轻点/长按任意段落弹出原生批注输入框，已批注段落左侧显示 `3pt` 琥珀竖条并内联批注气泡（支持编辑/左滑删除）；独立审批与关联会话审批体验一致；`REVIEW_STALE` 保留本地未提交批注并自动刷新；完成或收到 `plannotator.closed` 触发 `.success` 触觉并自动返回；M2 扩展原生 Diff Review 视图 |
+
+---
+
+## 3. 基础工程架构与目录规划
+
+### 3.1 双层架构：Local SPM (`PipiCore`) + Xcode 27 `project.xcproj`
+为同时满足 **3 秒无模拟器跑完核心单测（`make verify-ios`）** 与 **AI Agent 零冲突维护 Xcode 工程**，采用苹果官方推荐的双层解耦结构，**不引入 Tuist**：
+
+1. **纯 Swift 逻辑全部沉入 `ios-app/Package.swift`**：
+   - `swift-tools-version: 6.0`，平台声明 `.iOS(.v26), .macOS(.v26)`，让 macOS 宿主无需启动 iOS Simulator 即可在 `make verify` 中直接运行全套 `Swift Testing` 单测（含跨语言黄金向量验证）。
+   - 编译期强制模块单向依赖，彻底禁止下层模块 `import SwiftUI` 或 `import UIKit`。
+2. **薄 Xcode App 工程 `ios-app/Pipi.xcodeproj`**：
+   - 采用 **Xcode 27 JSON 格式（`project.xcproj`）** + **Synchronized Folder (`Pipi/`)**，新增/移动 `.swift` 文件零手动改工程文件。
+   - 仅依赖本地 Swift Package `ios-app/`，负责 SwiftUI 视图、Camera 扫码、APNs `AppDelegate`、DeepLink、Entitlements 与 `com.wyq.pipi` 签名打包。
+
+### 3.2 目录拓扑与单向依赖边界
+
+```text
+ios-app/
+├── Package.swift                     # Local SPM（Swift 6, .iOS(.v26), .macOS(.v26)）
+├── Sources/
+│   ├── PipiProtocol/                 # 零依赖：外层/内层信封、业务模型、17 个标准错误码、DeepLink 解析器
+│   ├── PipiCrypto/                   # 依赖 PipiProtocol + CryptoKit：X25519 + HKDF-SHA256 + AES-GCM + (epoch, counter) 引擎
+│   ├── PipiStorage/                  # 依赖 PipiProtocol：Keychain 协议与实现、EpochStore、HostStore、DraftStore
+│   ├── PipiNetwork/                  # 依赖 PipiProtocol + PipiCrypto + PipiStorage：RemoteTransport、RelayWSTransport、PairClient、PushClient
+│   ├── PipiMarkdown/                 # 零依赖：Plan Markdown 分块解析器（稳定 blockId）、:::question 解析、代码块切分
+│   └── PipiRuntime/                  # 依赖上述模块：DeltaCoalescer (33ms actor)、SessionStreamReducer、HostCoordinator
+├── Tests/
+│   ├── PipiProtocolTests/            # 加载 protocol/test-vectors/protocol_frames.json 全量编解码断言
+│   ├── PipiCryptoTests/              # 加载 protocol/test-vectors/e2ee_v1.json 全正负向 + 重启防重放断言
+│   ├── PipiNetworkTests/             # Mock WS：心跳 20s/60s、退避重连、HOST_OFFLINE、lastSeq 补帧、send_epoch 自增
+│   ├── PipiMarkdownTests/            # 标题/列表/代码块/:::question/畸形输入/blockId 稳定性测试
+│   └── PipiRuntimeTests/             # 33ms 合帧顺序压测、DraftStore 离线防抖、DeepLink 路由队列测试
+├── Pipi.xcodeproj/
+│   └── project.xcproj                # Xcode 27 JSON 工程格式（薄 App Target + Synchronized Folder）
+└── Pipi/                             # Xcode Synchronized Folder（仅 UI 与 iOS 系统集成）
+    ├── App/                          # PipiApp.swift, AppDelegate (APNs), AppStore, DeepLinkRouter
+    ├── DesignSystem/                 # PipiColor, PipiTypography, PipiSpacing, PipiGlass, 原子组件
+    ├── Features/
+    │   ├── Hosts/                    # HostListView, HostRowView, QRScannerView, PairConfirmSheet
+    │   ├── Sessions/                 # SessionListView, PendingReviewsBar, CreateSessionSheet
+    │   ├── Chat/                     # ChatView, MessageListView, ToolCallCard, ComposerBar, UIRequestSheet
+    │   ├── PlanReview/               # PlanReviewView, PlanBlockView, QuestionCardView, CommentSheet, ApprovalDock
+    │   └── Settings/                 # 外观主题切换（System/Light/Dark）、关于与主机管理
+    └── Resources/                    # Assets.xcassets, Info.plist, Pipi.entitlements
+```
+
+**依赖方向铁律（单向无环）**：
+`PipiProtocol` ← `PipiCrypto` / `PipiStorage` ← `PipiNetwork` ← `PipiRuntime` ← `Pipi (UI Features)`。
+`PipiMarkdown` 保持零外部依赖，可由 `PipiRuntime` 与 `PlanReview` / `Chat` 复用。
+
+### 3.3 状态管理与关键子系统契约
+1. **UI 状态（`@Observable` + `@MainActor`）**：
+   - 统一采用 Swift Observation 框架，**严禁混用 `ObservableObject` / `@Published` / `Combine`**。
+   - 根状态 `AppStore` 通过 `.environment(appStore)` 注入；页面级 `ViewModel` 为 `@Observable @MainActor final class`，通过依赖注入接收协议接口（而非直接创建 `URLSession` 或 `Keychain`）。
+2. **`E2EESession`（`actor`，`PipiCrypto`）**：
+   - 严格串行化每对 `(deviceId, hostId)` 的加解密。
+   - **建连/重启强制落盘 `send_epoch += 1`**：调用 `EpochStore.advanceSendEpoch(hostId:)` 持久化成功后方可将内存 `counter` 置 `1` 发帧（落盘失败则 Fail-Closed 拒绝加密）；接收端严格校验 `(epoch > lastRecvEpoch) || (epoch == lastRecvEpoch && counter > lastRecvCounter)`，跨代际落盘 `recv_epoch`，重启恢复非零 `recv_epoch` 时将 `lastRecvCounter` 置为 `UInt64.max` 彻底封死同代际重放。
+3. **`RelayWSTransport`（`actor`，`PipiNetwork`）**：
+   - 实现 `RemoteTransport` 协议，封装 `URLSessionWebSocketTask`。
+   - 遵循 `PROTOCOL.md`：每 `20s` Ping/Pong、连续 `60s` 超时判离、`1s → 30s` 指数退避 + Jitter 重连、断线重连后对活跃会话自动带 `lastSeq` 发送 `session.attach` 补帧；中继返回 `HOST_OFFLINE` 时提取 `lastSeenAt` 更新主机诊断态。
+4. **`DeltaCoalescer`（`actor`，`PipiRuntime`）**：
+   - 后台聚合高频 `text_delta` / `thinking_delta`，固定 **33ms（~30fps）** 节拍批量输出给 `@MainActor` 更新当前尾部消息块，严禁单 token 触发一次 SwiftUI 布局重算。
+5. **`DraftStore`（`actor`，`PipiStorage`）**：
+   - 按 `(hostId, sessionId)` 对输入草稿做 `300ms` 防抖落盘（存于 `Application Support/Pipi/drafts/` 并标记 `isExcludedFromBackup = true`），弱网/离线/杀进程重开零丢失。
+6. **`DeepLinkRouter`（`@MainActor`，`Pipi/App`）**：
+   - 统一消费冷启动与热后台 APNs / 相机扫码拉起的 `pipi://review/{hostId}/{reviewId}`、`pipi://session/{hostId}/{sessionId}`、`pipi://pair?data=...`。
+   - 冷启动时先缓存 `pendingRoute`，待 Keychain 主机加载完成并建立/复用对应主机连接后自动跳转；若目标主机离线，展示含最后在线时间与「重试」按钮的明确提示页。
+
+---
+
+## 4. Swift 6 与 SwiftUI 代码规范
+
+### 4.1 Swift 6 严格并发铁律
+1. **零警告编译**：`SWIFT_STRICT_CONCURRENCY = complete`，不允许用降级语言模式掩盖并发告警。
+2. **显式 `Sendable`**：跨隔离域传递的模型、事件、错误类型必须为不可变值类型（`struct` / `enum`）并显式遵循 `Sendable`。
+3. **禁用逃逸后门**：默认禁止 `@unchecked Sendable` 与 `nonisolated(unsafe)`；仅当桥接 Apple 旧 Objective-C Delegate（如 `AVCaptureMetadataOutputObjectsDelegate`）确无替代时，须限制在最小私有类内并附单行安全注释。
+4. **结构化并发生命周期**：
+   - View 内异步订阅统一使用 `.task` / `.task(id:)`，离场自动取消；严禁在 View `init` 中启动 `Task.detached`。
+   - 长驻后台任务（心跳、读循环）须支持显式 `cancel()` 并优雅处理 `CancellationError`。
+
+### 4.2 SwiftUI 性能与现代化写法规范
+1. **组件粒度与文件阈值**：严格通过 [.swiftlint.yml](../.swiftlint.yml)（`file_length` 警告 500 / 错误 900；`type_body_length` 350 / 600；`function_body_length` 80 / 150），单个 View 文件建议控制在 250–300 行以内，子视图优先拆为独立 `struct`。
+2. **`body` 纯净原则**：禁止在 `body` 中执行 Markdown 解析、正则匹配、排序过滤、`DateFormatter` 构造或密码学操作；所有派生数据在 `ViewModel` / 后台 `actor` 预计算缓存。
+3. **稳定 Identity**：`ForEach` 严禁使用 `\.self` 或数组下标索引；消息流与 Plan 分块必须使用稳定 `id`（`messageId` / `blockId`），已完成消息块缓存渲染结果。
+4. **现代 API 约定**：
+   - 导航统一 `NavigationStack` + 类型安全 `NavigationPath`（禁 `NavigationView`）。
+   - 样式统一 `.foregroundStyle(...)`（禁 `.foregroundColor`）、`.clipShape(.rect(cornerRadius:style:))`（禁 `.cornerRadius`）、`.onChange(of:) { old, new in }` 两参写法、`.sensoryFeedback(...)`。
+   - **禁止使用 `AnyView`**（一律使用 `@ViewBuilder` 或泛型）。
+
+### 4.3 安全、隐私与错误处理规范
+1. **Keychain 保护级别（强制）**：`devicePrivKey`、`key_c2h`、`key_h2c`、`relayDeviceToken`、持久化 `send_epoch` / `recv_epoch` 必须写入 Keychain 且属性严格设为 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`（不进 iCloud 备份，严禁存 `UserDefaults` 或明文文件）。
+2. **脱敏日志（`OSLog`）**：统一使用 `os.Logger(subsystem: "com.wyq.pipi", category: ...)`，严禁 `print()`；严禁记录私钥、对称密钥、Token、`pairCode`、`deviceToken`、用户 Prompt 或 Plan 正文（必要调试字段须标记 `privacy: .private`）。
+3. **强类型错误映射**：`PipiError` 必须完整覆盖 [PROTOCOL.md §7](../protocol/PROTOCOL.md#7-标准错误码errorcode) 全部 17 个标准错误码，并在 UI 层提供清晰可恢复动作（`HOST_OFFLINE` 展示离线时长与重试、`REVIEW_STALE` 自动刷新、`UNAUTHORIZED` 引导重新配对）。
+4. **静态检查零警告**：`swiftlint lint --config .swiftlint.yml` 必须 0 error（业务代码要求 0 `force_cast` / 0 `force_try` / 0 `force_unwrapping`）。
+
+---
+
+## 5. 测试策略与标准研发流程（DoD）
+
+### 5.1 分层测试规范（统一使用 `Swift Testing`）
+全部单元测试使用现代 `import Testing`（`@Suite` / `@Test` / `#expect` / `#require` / 参数化 `@Test(arguments:)`），不新增旧式 `XCTestCase`：
+1. **跨语言黄金向量测试（阻断门禁）**：
+   - `PipiProtocolTests`：直接读取仓库 `protocol/test-vectors/protocol_frames.json`，校验二维码载荷、全部内层消息编解码 round-trip 与 APNs payload 100% 匹配。
+   - `PipiCryptoTests`：直接读取 `protocol/test-vectors/e2ee_v1.json`，校验 X25519 + HKDF 派生、双向加解密、AAD 篡改、错方向密钥、重复 `counter`、重启降级 `epoch` 全部正负向用例 100% 通过。
+2. **核心引擎与状态机测试**：
+   - `PipiNetworkTests`：Mock `WebSocketClient`，验证 20s/60s 心跳、指数退避重连、建连前 `send_epoch += 1` 落盘、`HOST_OFFLINE` 处理、`lastSeq` 补帧。
+   - `PipiMarkdownTests`：验证标题、嵌套列表、代码块、`:::question` 单多选卡片、空/畸形 Markdown 容错及 `blockId` 确定性。
+   - `PipiRuntimeTests`：验证 `DeltaCoalescer` 并发合帧无丢字无乱序、`DraftStore` 持久化与恢复、`DeepLinkRouter` 冷/热启动排队与消费。
+3. **UI 预览覆盖（`#Preview` 矩阵）**：
+   - 每个主页面与关键复合组件必须提供 `#Preview`（至少覆盖浅色/深色、空态/加载/离线错误态、真实 Plan 含代码块与 `:::question` 样本）。
+
+### 5.2 单个原子任务交付门禁（Definition of Done）
+遵循 [AGENTS.md](../AGENTS.md) 每次仅推进 **1 个原子 Task**，完成前必须全数通过：
+1. **统一门禁**：`make verify`（含密钥扫描、协议校验、文档链接校验、`swiftlint`、`cd ios-app && swift test`）100% 全绿。
+2. **iOS 工程编译**：`xcodebuild -project ios-app/Pipi.xcodeproj -scheme Pipi -destination 'generic/platform=iOS Simulator' build` 零错误零 Swift 6 并发告警。
+3. **真机闭环验收（`M1-10`）**：5G 网络 + 常用代理 App 开启状态下，完整跑通「手机派活审批」与「电脑终端独立跨 Agent Plannotator 审批」两条 APNs 锁屏 → Face ID → `PlanReviewView` 批注/放行闭环。
+
+### 5.3 任务落盘边界映射（对齐 [TASKS.md](TASKS.md)）
+- **`M1-08`**：初始化 `ios-app/Package.swift` + Xcode 27 `Pipi.xcodeproj/project.xcproj` + `DesignSystem`（Token + `PipiGlass`）+ `PipiProtocol` + `PipiCrypto` + `PipiStorage`（Keychain & 持久化 `epoch`）+ `PipiNetwork`（`RelayWSTransport` & 配对）+ `Hosts` 列表与相机扫码配对。
+- **`M1-09`**：`PipiRuntime`（33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`）+ `Sessions`（含顶部独立跨 Agent 待审快捷栏 & 白名单新建任务）+ `Chat`（极简流式对话 + 工具折叠卡 + 阻塞型 `session.ui_request` 弹窗）。
+- **`M1-10`**：`PipiMarkdown`（分块 AST + `:::question`）+ `PlanReviewView`（原生批注气泡 + 底部玻璃审批栏 + `REVIEW_STALE` 自动刷新）+ APNs 注册 + `DeepLinkRouter` 冷热启动闭环 + 5G 真机验收。
+- **`M2-02` ~ `M2-04`**：在既有模块分层上增量演进（`Sessions` 加终端同步徽标、`Chat` 加 `Plan-Only` / `follow_up` / 向上分页 / Git 状态条、`PlanReview` 扩展原生 Diff Review），不破坏底层架构边界。

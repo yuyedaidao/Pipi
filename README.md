@@ -40,7 +40,7 @@ flowchart LR
 
 ## 仓库规划结构
 
-> 当前处于 **M1 极速垂直闭环实施阶段**（已完成 `M0` 全量与 `M1-01`~`M1-05` Go 服务端底座，下一步推进 `M1-06` Plannotator 原生适配器与独立审批）。
+> 当前处于 **M1 极速垂直闭环实施阶段**（已完成 `M0` 全量与 `M1-01`~`M1-07` Go 服务端底座及公网 VPS 部署，并已冻结 [docs/ios-design.md](docs/ios-design.md) iOS 26+ 设计与工程规范，下一步推进 `M1-08`）。
 
 ```text
 /Users/wyq/Work/Project/2026/Pipi/
@@ -59,6 +59,7 @@ flowchart LR
 ├── docs/
 │   ├── prd.md                   # 产品需求文档（精简聚焦 M1/M2 边界、用户故事、iOS 页面规范）
 │   ├── architecture.md          # 详细架构设计（ADR 01–09、E2EE 防重放、独立+关联原生审阅、安全边界）
+│   ├── ios-design.md            # iOS 26+ 设计风格、Liquid Glass、Local SPM + project.xcproj 架构与 Swift 6 代码规范
 │   ├── roadmap.md               # M0 ~ M2 垂直切片 + Dogfooding 实施路线与验收清单
 │   ├── TASKS.md                 # 17 个原子化任务拆解（M0-01 ~ M2-04，单会话可独立交付）
 │   ├── PROGRESS.md              # 实时进度看板与跨会话交接日志（Session Handoff）
@@ -71,9 +72,9 @@ flowchart LR
 │   ├── schemas/                 # 机器可验证 JSON Schema（envelope.schema.json）
 │   └── test-vectors/            # 跨语言黄金测试向量（e2ee_v1 / jsonl_framing / protocol_frames）
 ├── relay/                       # [M1-03 已完成] Go 零知识 E2EE 中继与集中 APNs 网关 (pipi-relay)
-├── daemon/                      # [M1-05 进行中] Go 跨平台宿主机守护进程 (pipid)
+├── daemon/                      # [M1-07 已完成] Go 跨平台宿主机守护进程 (pipid)
 ├── pi-extension/                # [M2-02 待实施] 轻量 TypeScript Pi Extension（终端会话同步）
-└── ios-app/                     # [M1-08 待实施] 原生 iOS App（Swift 6 + SwiftUI, com.wyq.pipi）
+└── ios-app/                     # [M1-08 待实施] 原生 iOS App（iOS 26+ / Swift 6 + SwiftUI, com.wyq.pipi）
 ```
 
 ---
@@ -87,6 +88,7 @@ flowchart LR
 | [docs/PROGRESS.md](docs/PROGRESS.md) | 实时进度状态矩阵与跨会话交接日志（Session Handoff） | 跨 Agent / 跨模型续做 |
 | [docs/prd.md](docs/prd.md) | 产品目标、精简聚焦版 M1/M2 边界、独立跨 Agent 审批、iOS 页面与原生审阅规范 | 产品设计 / iOS 开发 |
 | [docs/architecture.md](docs/architecture.md) | 架构决策（ADR 01–09）、E2EE 持久化 `epoch`、Plannotator 原生适配器、Provider 与安全模型 | 全栈架构 / Go / iOS |
+| [docs/ios-design.md](docs/ios-design.md) | iOS 26+ 视觉设计体系（Liquid Glass）、Local SPM + Xcode 27 `project.xcproj` 架构、Swift 6/SwiftUI 规范与测试门禁 | iOS 设计与研发必读 |
 | [protocol/PROTOCOL.md](protocol/PROTOCOL.md) | E2EE 帧格式、配对握手、中继路由、指令/事件集、原生 `review.*` 契约、APNs 契约 | Go / TS / Swift 联调基准 |
 | [protocol/test-vectors/README.md](protocol/test-vectors/README.md) | Go / Swift / TS 跨语言黄金加密与协议测试向量说明 | 密码学与联调测试 |
 | [docs/roadmap.md](docs/roadmap.md) | M0 探针 → M1 真机可用闭环（Dogfooding）→ M2 精简高价值增强路线 | 项目推进与排期 |
@@ -104,5 +106,5 @@ flowchart LR
 | Plannotator | `/Users/wyq/.local/bin/plannotator` (`0.29.24`) | 本地计划/代码批注与审批服务 |
 | Go | **Go 1.27.5**（`/opt/homebrew/bin/go` 已就绪；注意终端 PATH 需优先于 `~/.gvm/gos/go1.25.0/bin`） | 构建跨平台 `pipid` 与 `pipi-relay` |
 | Node.js | `v26.13.0` | 构建 `pi-extension` |
-| Xcode | `27.2 (Build 27B52)` | 构建原生 iOS App（Bundle ID: `com.wyq.pipi`） |
+| Xcode | `27.3 (Build 27C47)` | 构建原生 iOS 26+ App（`project.xcproj` JSON 格式，Bundle ID: `com.wyq.pipi`） |
 | Relay VPS | 已具备公网 VPS 与域名（支持 443 TLS） | M1 阶段直接部署单文件 Go `pipi-relay` |

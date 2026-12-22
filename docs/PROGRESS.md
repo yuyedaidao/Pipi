@@ -8,7 +8,7 @@
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
 - **Last Completed Task**: **`M1-07`**（完成 `pipid start` 守护进程运行循环接线、基于真实 `pipi-relay` 的 M1 服务端全链路 E2E 集成测试与三层零明文核查，并交叉编译部署 `pipi-relay` 至公网 VPS（Nginx 443 TLS + Certbot + `systemd` + `0600` `.p8` APNs 启用），公网 `/healthz` 返回 `ok: true, apnsEnabled: true`，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M1-08`**（Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对，跑通 `e2ee_v1.json` & `protocol_frames.json`）
+- **Next Recommended Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 初始化 Local SPM + Xcode 27 `project.xcproj` iOS 26+ 工程、`DesignSystem`、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 与扫码配对，跑通 `e2ee_v1.json` & `protocol_frames.json`）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -40,6 +40,16 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-22 — iOS 26+ Design System, Architecture & Coding Standards Freeze (`docs/ios-design.md`)
+- **Completed**:
+  - 经与用户对齐，正式沉淀并冻结 [docs/ios-design.md](ios-design.md)，作为 `M1-08` ~ `M2-04` 的 iOS 统一设计与研发规范：
+    1. **视觉风格**：对标 iOS ChatGPT / Antigravity / DeepSeek 的极简原生 AI 体验；默认跟随系统深浅色（支持手动切换）+ 中性单色画布 + 主题色与语义色；**原生 Liquid Glass 优先**（仅用于悬浮交互层，阅读正文层保持纯净语义底色）。
+    2. **最低版本与工程构建（经用户确认更新 `ADR-09`）**：最低部署目标调整为 **iOS 26.0+**；采用 **Local SPM (`ios-app/Package.swift`) + Xcode 27 JSON 工程 (`Pipi.xcodeproj/project.xcproj`) + Synchronized Folder (`Pipi/`)**，**不引入 Tuist**，兼顾 `make verify-ios` 无模拟器秒跑 `swift test` 与 AI 零冲突维护工程文件。
+    3. **代码与测试规范**：明确 6 个纯 Swift SPM 模块单向依赖边界、Swift 6 严格并发、`@Observable`/`actor` 分层、SwiftUI 性能红线、Keychain `AfterFirstUnlockThisDeviceOnly`、OSLog 隐私脱敏与 `Swift Testing` 黄金向量验收门禁。
+  - 同步更新 `AGENTS.md`、`README.md`、`docs/architecture.md`（`ADR-09` & §5.1）与 `docs/TASKS.md`（`M1-08`~`M1-10` 契约与目录映射）索引引用；尚未初始化 `ios-app/` 代码。
+- **Next Session Notes**:
+  - 下一步正式认领 **`M1-08`**（严格按 [docs/ios-design.md](ios-design.md) 落地 `ios-app/`）。
 
 ### 2026-12-22 — `pipid start` E2EE Runner Wiring, Real `pipi-relay` E2E Suite & VPS Deployment (`M1-07`)
 - **Completed**:
