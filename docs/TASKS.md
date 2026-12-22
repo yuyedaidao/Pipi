@@ -4,12 +4,12 @@
 
 ---
 
-## M0：文档冻结、工具链升级与技术探针（0.5 天）
+## M0：文档冻结、工具链升级与技术探针（已完成）
 
 ### M0-01: 同步需求优化文档与协议黄金向量
 - **改动范围**: `README.md`, `AGENTS.md`, `docs/*`, `protocol/PROTOCOL.md`, `protocol/schemas/envelope.schema.json`, `protocol/test-vectors/`
 - **验收标准 (DoD)**:
-  - 全套文档对齐纯原生 `PlanReviewView`、持久化 `epoch`、移除锁屏盲审与 HTTP/SSE 隧道、M0–M3 垂直切片路线
+  - 全套文档对齐纯原生 `PlanReviewView`、持久化 `epoch`、移除锁屏盲审与 HTTP/SSE 隧道
   - `make verify` 100% 全绿
 
 ### M0-02: 升级本机 Go 1.27+ 与 VPS/APNs 前置核对
@@ -76,14 +76,15 @@
   - 实现 `allowed_roots` + `filepath.EvalSymlinks` 白名单防穿越、`PLANNOTATOR_BROWSER=none` / `PLANNOTATOR_ORIGIN=pi` 注入、`prompt`/`steer`/`abort`、`extension_ui_request/response`、进程组 `SIGINT -> SIGKILL` 回收
   - 实现 macOS 按需 `caffeinate -i -w` 防休眠控制器（Linux 提供 no-op 实现）
 
-### M1-06: Plannotator 监听、原生 JSON 适配器与脱敏推送触发
+### M1-06: Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发
 - **前置依赖**: `M1-04`, `M0-03`
 - **改动范围**: `daemon/internal/plannotator/`, `daemon/internal/push/`, `daemon/internal/hub/`
 - **核心契约**: `protocol/PROTOCOL.md` §3.3 D, §4, §6.2、`docs/architecture.md` §4.4、`docs/spike-findings.md`
 - **验收标准 (DoD)**:
-  - 自适应轮询 `plannotator sessions --json`（活跃 1s / 空闲 5s）并广播 `plannotator.opened/closed`
-  - 在 `internal/plannotator/client.go` 隔离实现 `review.fetch`（`GET /api/plan`）、`review.approve`（`POST /api/approve`）与 `review.deny`（格式化 `comments[]`/`answers[]`/`summary` → `POST /api/deny`），严格校验活跃 `reviewId` 白名单与 `127.0.0.1`（附 SSRF 拦截单测）
-  - 当触发 `plannotator.opened`、客户端离线遇到 `session.ui_request`、或长任务结束/报错时调用 `POST /v1/push/notify`（带去重与限频）
+  - 自适应轮询 `plannotator sessions --json`（有活跃会话或活跃审批 `1s` / 空闲 `5s`），按 `pn-<pid>-<port>` 稳定派生缺失的 `reviewId` 并广播 `plannotator.opened/closed`
+  - **支持独立（Standalone）跨 Agent 审批**：不强绑定 `pipid` 管理的 `sessionId`——若某本机 Plannotator 实例由终端原生 `pi`、Claude Code、OpenCode 等外部进程独立触发，允许 `sessionId == null`，同样纳入白名单、纳入 `session.snapshot.reviews`、触发防休眠并发送脱敏 APNs 推送
+  - 在 `internal/plannotator/client.go` 隔离实现 `review.fetch`（`GET /api/plan` 并缓存 `mode`/`serverSession`/`planRevision`）、`review.approve`（`POST /api/approve`）与 `review.deny`（按 `mode` 自动路由至 `POST /api/deny` 或 `POST /api/feedback`，HTTP `409` 映射 `REVIEW_STALE`），严格校验活跃 `reviewId` 白名单与 `127.0.0.1`（附 SSRF 拦截单测）
+  - 当触发 `plannotator.opened`（含独立审批）、客户端离线遇到 `session.ui_request`、或长任务结束/报错时调用 `POST /v1/push/notify`（带去重与限频）
 
 ### M1-07: VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试
 - **前置依赖**: `M1-03`, `M1-05`, `M1-06`
@@ -91,7 +92,7 @@
 - **核心契约**: `docs/setup-relay.md`、`docs/setup-apns.md`
 - **验收标准 (DoD)**:
   - 交叉编译并部署 `pipi-relay` 至公网 VPS（Caddy 443 TLS + `.p8`），`/healthz` 返回正常
-  - 编写完整 Go 端到端集成测试：模拟客户端经 `pipi-relay` 完成 E2EE 配对、发任务、回复 `extension_ui_request`、调用 `review.fetch` / `review.deny` / `review.approve` 全闭环，核查中继零明文
+  - 编写完整 Go 端到端集成测试：模拟客户端经 `pipi-relay` 完成 E2EE 配对、发任务、回复 `extension_ui_request`、调用 `review.fetch` / `review.deny` / `review.approve`（同时覆盖关联会话审阅与 `sessionId=null` 独立审阅），核查中继零明文
   - `make verify` 全绿
 
 ### M1-08: Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对
@@ -103,95 +104,64 @@
   - `CryptoKit` E2EE 引擎 + Keychain 持久化 `epoch`（`AfterFirstUnlockThisDeviceOnly`），`Swift Testing` 100% 通过 `e2ee_v1.json` 与 `protocol_frames.json`
   - 实现 `RemoteTransport` / `RelayWSTransport`（心跳 20s / 指数退避重连 / `lastSeq` 补帧）、主机列表（含离线最后在线时间诊断）与相机扫码配对
 
-### M1-09: 会话列表与高性能流式对话页（含双向 UI 弹窗与草稿暂存）
+### M1-09: 会话/待审列表与极简高性能流式对话页（含双向 UI 弹窗与草稿暂存）
 - **前置依赖**: `M1-08`
 - **改动范围**: `ios-app/Pipi/Features/Sessions/`, `ios-app/Pipi/Features/Chat/`, `ios-app/Pipi/Core/Storage/`
 - **核心契约**: `docs/prd.md` §2.1, §4、`docs/architecture.md` §5.2
 - **验收标准 (DoD)**:
-  - 会话列表展示待审快捷栏、活跃托管会话及白名单目录新建任务浮窗
-  - 后台 `actor` 实现 33~50ms `DeltaCoalescer`、折叠工具卡片、向上浏览不抢滚动条、`prompt`/`steer`/`abort`
-  - 实现 `session.ui_request` 原生弹窗（`confirm`/`select`/`input`）与离线输入草稿本地持久化防丢失
+  - 会话列表展示顶部待审快捷栏（含独立跨 Agent Plannotator 待审项）、活跃托管会话及白名单目录新建任务浮窗
+  - 对话页保持极简高效：后台 `actor` 实现 33~50ms `DeltaCoalescer`、折叠工具卡片、向上浏览不抢滚动条、`prompt`/`steer`/`abort`
+  - 实现阻塞型 `session.ui_request` 原生弹窗（`confirm`/`select`/`input`）与离线输入草稿本地持久化防丢失
 
 ### M1-10: 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达（M1 闭环达成）
 - **前置依赖**: `M1-09`, `M1-06`
 - **改动范围**: `ios-app/Pipi/Features/PlanReview/`, `ios-app/Pipi/Core/Push/`, `ios-app/Pipi/App/`
 - **核心契约**: `docs/prd.md` §2.1, §4、`docs/architecture.md` §5.3, §5.4、`protocol/PROTOCOL.md` §4, §6
 - **验收标准 (DoD)**:
-  - 纯原生 SwiftUI `PlanReviewView`：Markdown 分块渲染（标题/段落/列表/可横滑代码块）、点击段落添加/编辑/删除 Comment 气泡、`:::question` 渲染为原生单/多选卡片、底部「退回修改（带批注）」(`review.deny`) 与「批准执行」(`review.approve`)，完成后触觉反馈自动返回
+  - 纯原生 SwiftUI `PlanReviewView`：Markdown 分块渲染（标题/段落/列表/可横滑代码块）、点击段落添加/编辑/删除 Comment 气泡、`:::question` 渲染为原生单/多选卡片、底部「退回修改（带批注）」(`review.deny`) 与「批准执行」(`review.approve`)、`REVIEW_STALE` 自动刷新、完成后触觉反馈自动返回；同时支持关联会话审阅与独立跨 Agent 审阅
   - 开通 Push Notifications，`UNUserNotificationCenter` 上报 `deviceToken` 与 `apnsEnv`，冷/热启动均正确路由 `pipi://review/...` 与 `pipi://session/...`
-  - **5G 真机验收（开启日常代理 App）**：锁屏 3 秒内收推送 → Face ID 直达原生审阅页 → 加段落 Comment 退回 → 二次审批通过，标记 M1 完成并开启 Dogfooding！
+  - **5G 真机验收（开启日常代理 App）**：完成「手机派活审批」与「电脑终端触发独立 Plannotator 审批」两条闭环（锁屏 3 秒内收推送 → Face ID 直达原生审阅页 → 加段落 Comment 退回 → 二次审批通过），标记 M1 完成并开启 Dogfooding！
 
 ---
 
-## M2：高频日常体验增强 Beta（6 个原子任务）
+## M2：精简高价值增强 Beta（4 个原子任务）
 
-### M2-01: 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`）
-- **前置依赖**: `M1-05`
+### M2-01: 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨
+- **前置依赖**: `M1-07`
+- **改动范围**: `Makefile`, `deploy/`（`launchd` / `systemd` 模板）, `daemon/`, `relay/`
+- **验收标准 (DoD)**:
+  - 产出 `darwin/arm64`、`linux/amd64`、`linux/arm64` 单文件构建
+  - 提供开箱即用的 macOS `launchd` 与 Linux `systemd --user` 常驻配置模板，实测宿主机重启后 `pipid` 自动无感在线并恢复 E2EE 持久化 `epoch`
+
+### M2-02: 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`）
+- **前置依赖**: `M1-05`, `M1-09`
 - **改动范围**: `daemon/internal/agent/pi_bridge.go`, `pi-extension/`, `ios-app/Pipi/Features/Sessions/`
 - **核心契约**: `protocol/PROTOCOL.md` §5、`docs/architecture.md` §4.2
 - **验收标准 (DoD)**:
   - `pipid` 仅监听 `127.0.0.1` + `0600` `bridge.secret` 按 `clientSessionKey` 幂等复用 `sessionId`
   - `pi-extension` 在 `pipid` 未启动时零报错零延迟；后启动或重启 `pipid` 5 秒内自动接管且无重复列表项；iOS 列表显示「终端同步」徽标；`make verify` 全绿
 
-### M2-02: Pi 原生 JSONL 历史会话树索引、一键续跑与分页快照
+### M2-03: 轻量交互体验补齐（`Plan-Only` 安全模式 + `follow_up` 追问 + 当前会话向上分页）
 - **前置依赖**: `M1-05`, `M1-09`
-- **改动范围**: `daemon/internal/store/pi_history.go`, `daemon/internal/hub/`, `ios-app/Pipi/Features/Sessions/`, `Features/Chat/`
-- **核心契约**: `protocol/PROTOCOL.md` §3.2 (`session.history`, `session.get_events`)、`docs/architecture.md` §4.3
+- **改动范围**: `daemon/internal/agent/pi_rpc.go`, `daemon/internal/hub/`, `ios-app/Pipi/Features/Sessions/`, `ios-app/Pipi/Features/Chat/`
+- **核心契约**: `protocol/PROTOCOL.md` §3.2 (`mode`, `session.follow_up`, `session.get_events`)
 - **验收标准 (DoD)**:
-  - 按 `parentId` 树拓扑解析 `~/.pi/agent/sessions/*.jsonl` 活跃分支，支持 iOS 端浏览并传入 `resumeSessionPath` 一键续跑
-  - 实现 `session.get_events(beforeSeq, limit)` 向上分页拉取历史事件
+  - 新建任务支持勾选 `Plan-Only` 安全模式（外出派活防误改代码）
+  - 会话运行态支持切换「立即插话 (`steer`)」与「排队追问 (`follow_up`)」（复用 `M1-05` 已有后端能力）
+  - 基于 SQLite `session_events` 实现 `session.get_events(beforeSeq, limit)` 当前会话向上分页拉取历史消息
 
-### M2-03: Plan-Only 安全模式 + 同目录并发检测与 Git Worktree 隔离
-- **前置依赖**: `M1-05`, `M1-09`
-- **改动范围**: `daemon/internal/agent/worktree.go`, `daemon/internal/agent/pi_rpc.go`, `ios-app/Pipi/Features/Sessions/`
-- **核心契约**: `protocol/PROTOCOL.md` §3.2 (`mode`, `worktree`)、`docs/architecture.md` §4.2
-- **验收标准 (DoD)**:
-  - 新建任务支持勾选 `Plan-Only` 安全模式
-  - 同目录存在运行中会话时返回 `CWD_CONCURRENT_ACTIVE`，iOS 弹窗提供一键「在独立 Git Worktree 启动」并在关闭会话时支持清理 Worktree
-
-### M2-04: Apple 端侧语音听写与 `follow_up` 排队追问
-- **前置依赖**: `M1-09`
-- **改动范围**: `daemon/internal/agent/pi_rpc.go`, `ios-app/Pipi/Features/Chat/`
-- **核心契约**: `docs/prd.md` §2.2、`protocol/PROTOCOL.md` §3.2 (`session.follow_up`)
-- **验收标准 (DoD)**:
-  - iOS 输入栏集成 Apple 原生 `SFSpeechRecognizer`（`requiresOnDeviceRecognition`）按住口述流式上屏
-  - 会话运行态支持切换「立即插话 (`steer`)」与「排队追问 (`follow_up`)」
-
-### M2-05: 对话顶栏上下文控制（Context 用量条 + 模型/Thinking 胶囊 + `/compact`）
-- **前置依赖**: `M1-09`
-- **改动范围**: `daemon/internal/agent/pi_rpc.go`, `ios-app/Pipi/Features/Chat/`
-- **核心契约**: `protocol/PROTOCOL.md` §3.2 (`set_model`, `set_thinking_level`, `compact`)
-- **验收标准 (DoD)**:
-  - 对话顶栏实时展示 Context 占用百分比进度条、模型/Thinking 档位快捷切换胶囊与一键 `/compact`
-
-### M2-06: 轻量 Git 状态条与 Diff Review
+### M2-04: 轻量 Git 状态条与原生 Diff Review（第二护城河）
 - **前置依赖**: `M1-06`, `M1-10`
-- **改动范围**: `daemon/internal/plannotator/`, `ios-app/Pipi/Features/Chat/`, `ios-app/Pipi/Features/PlanReview/`
+- **改动范围**: `daemon/internal/plannotator/`, `daemon/internal/hub/`, `ios-app/Pipi/Features/Chat/`, `ios-app/Pipi/Features/PlanReview/`
 - **核心契约**: `docs/prd.md` §2.2、`protocol/PROTOCOL.md` §3.2 (`session.open_diff_review`)
 - **验收标准 (DoD)**:
   - 对话页展示当前工作区改动文件数与增删行摘要
-  - 支持一键拉取并原生查看 Git Diff 变更列表与轻量行级评论
+  - 支持一键拉取并在手机端原生查看 Git Diff 变更列表与提交轻量行级评论，形成「审 Plan → 写代码 → 审 Diff」完整闭环
 
 ---
 
-## M3：跨平台发布与 V1.1 扩展（4 个原子任务）
+## 已裁剪 / 暂缓需求记录（2026-12-22 战略收敛）
 
-### M3-01: 跨平台交叉编译、保活模板（`launchd`/`systemd`）与设备吊销打磨
-- **前置依赖**: `M2-01`
-- **改动范围**: `Makefile`, `deploy/`（`launchd` / `systemd` 模板）, `daemon/`, `relay/`
-- **验收标准 (DoD)**: 产出 `darwin/arm64`、`linux/amd64`、`linux/arm64` 单文件构建，实测 Mac + Linux 双机同时纳管与独立 APNs 推送
-
-### M3-02: 局域网 Bonjour/mDNS（`_pipi._tcp`）直连快路径与可选 Tailscale 切换
-- **前置依赖**: `M1-08`
-- **改动范围**: `daemon/internal/transport/mdns.go`, `ios-app/Pipi/Core/Network/DirectTransport.swift`
-- **验收标准 (DoD)**: 同 Wi-Fi 下自动发现并直连（仍走 E2EE），离开 Wi-Fi 无缝回落 `pipi-relay`
-
-### M3-03: 截图/图片附件加密上传（`attachments`）
-- **前置依赖**: `M1-09`, `M1-05`
-- **改动范围**: `daemon/internal/attachments/`, `ios-app/Pipi/Features/Chat/`
-- **验收标准 (DoD)**: iOS 选相册/截图加密传输至宿主机缓存目录并作为 Pi 图片上下文发送，含体积上限与定时清理
-
-### M3-04: iOS Live Activities（灵动岛实时进度 Widget Extension）
-- **前置依赖**: `M1-10`
-- **改动范围**: `ios-app/PipiWidgets/`, `relay/internal/push/liveactivity.go`, `daemon/internal/push/`
-- **验收标准 (DoD)**: 锁屏与灵动岛实时展示当前执行工具与耗时，待审批态高亮提醒
+为避免与官方 Pi Roam / 桌面 IDE 功能同质化，以下原任务已从主线移除（协议层保留必要前向兼容字段）：
+- **按需预留**：原 `M3-03` 截图/图片附件加密上传（`attachments`），未来有高频需求再启用。
+- **明确裁剪**：原 `M2-02` Pi JSONL 历史会话树索引、原 `M2-03` Git Worktree 并发管理、原 `M2-04` 自研 `SFSpeechRecognizer` 语音听写、原 `M2-05` 对话顶栏重型控制胶囊、原 `M3-02` 局域网 mDNS/Tailscale 多通道切换、原 `M3-04` iOS Live Activities 灵动岛 Widget。

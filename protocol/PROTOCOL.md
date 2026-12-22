@@ -6,9 +6,9 @@
 
 ## 1. 传输分层与基础约定
 
-Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务数据始终保持**端到端加密（E2EE）**：
-- **外层路由信封（Transport Envelope）**：用于 `pipi-relay`（WSS 443）或局域网/Tailscale 直连通道路由，仅含 `from`、`to`、`kind`、`epoch`、`counter` 与 `ciphertext`，**绝不含业务明文**。
-- **内层业务信封（E2EE Inner Payload）**：仅在 `pipid` 与 iOS App 两端加解密，包含所有控制指令、会话事件与纯原生 Plannotator 审批指令。
+Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密（E2EE）**：
+- **外层路由信封（Transport Envelope）**：用于 `pipi-relay`（WSS 443）通道路由，仅含 `from`、`to`、`kind`、`epoch`、`counter` 与 `ciphertext`，**绝不含业务明文**。
+- **内层业务信封（E2EE Inner Payload）**：仅在 `pipid` 与 iOS App 两端加解密，包含所有控制指令、会话事件与纯原生 Plannotator 审批指令（含独立跨 Agent 审批）。
 
 基础规范：
 - **协议版本**：`v = 1`（中继 HTTP 路径前缀 `/v1`，内层业务信封均携带 `"v": 1`）。
@@ -122,27 +122,28 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 | :--- | :---: | :--- | :--- |
 | `host.hello` | M1 | 建连后首包握手，上报客户端版本与能力 | `{"deviceId":"...","appVersion":"0.1.0","platform":"ios"}` |
 | `session.list` | M1 | 拉取全部活跃会话与待审批 Plannotator 列表 | `{}` |
-| `session.create` | M1 | 新建（M2 扩展续跑/Worktree/Plan-Only）`pi --mode rpc` 会话 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
+| `session.create` | M1 | 新建（M2 扩展 `Plan-Only`）`pi --mode rpc` 会话（`worktree`/`resumeSessionPath` 为协议预留字段） | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
 | `session.attach` | M1 | 订阅会话实时流并按 `lastSeq` 增量补帧 | `{"lastSeq":42}` |
 | `session.detach` | M1 | 取消订阅某会话实时流 | `{}` |
-| `session.prompt` | M1 | 会话空闲时发送新一轮指令（M3 预留 `attachments`） | `{"text":"先梳理并发风险并出计划","attachments":[]}` |
+| `session.prompt` | M1 | 会话空闲时发送新一轮指令（`attachments` 为协议预留字段） | `{"text":"先梳理并发风险并出计划","attachments":[]}` |
 | `session.steer` | M1 | 执行中**立即插话纠偏**（当前工具结束后打断） | `{"text":"先别改 A 文件，聚焦 B 模块"}` |
 | `session.abort` | M1 | 立即中止当前 Agent 生成或工具执行 | `{}` |
 | `session.ui_response` | M1 | 回复 `session.ui_request` 双向扩展弹窗 | `{"requestId":"ui_01","cancelled":false,"value":true}` |
-| `session.close` | M1 | 终止并回收一个 `rpc` 托管会话（M2 可选清理 Worktree） | `{"cleanupWorktree":false}` |
-| `review.fetch` | M1 | 拉取指定 Plannotator 计划全文与元信息（纯原生审阅） | `{"reviewId":"pn-abc123"}` |
+| `session.close` | M1 | 终止并回收一个 `rpc` 托管会话 | `{"cleanupWorktree":false}` |
+| `review.fetch` | M1 | 拉取指定 Plannotator 计划全文与元信息（含关联会话与独立跨 Agent 审批） | `{"reviewId":"pn-abc123"}` |
 | `review.approve` | M1 | 批准指定 Plannotator 评审（可附可选指导备注） | `{"reviewId":"pn-abc123","note":null}` |
 | `review.deny` | M1 | 退回修改并提交段落 Comment、总评与 `:::question` 答案 | `{"reviewId":"pn-abc123","summary":"请调整第 3 步","comments":[...],"answers":[...]}` |
-| `session.history` | M2 | 分页拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
-| `session.get_events` | M2 | 分页拉取历史标准化事件（避免大历史打爆 WS） | `{"beforeSeq":120,"limit":50}` |
+| `session.get_events` | M2 | 分页拉取当前会话历史标准化事件（避免大历史打爆 WS） | `{"beforeSeq":120,"limit":50}` |
 | `session.follow_up` | M2 | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
-| `session.set_model` | M2 | 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
-| `session.set_thinking_level` | M2 | 切换思考深度档位 | `{"level":"high"}` |
-| `session.compact` | M2 | 触发会话上下文压缩（`/compact`） | `{"customInstructions":null}` |
-| `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与 Diff Review | `{"target":"working_tree"}` |
+| `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与原生 Diff Review | `{"target":"working_tree"}` |
+| `session.history` | 预留 | [已裁剪/协议预留] 拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
+| `session.set_model` | 预留 | [已裁剪/协议预留] 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
+| `session.set_thinking_level` | 预留 | [已裁剪/协议预留] 切换思考深度档位 | `{"level":"high"}` |
+| `session.compact` | 预留 | [已裁剪/协议预留] 触发会话上下文压缩（日常可直接发送 `/compact`） | `{"customInstructions":null}` |
 
 > `session.create.mode` 枚举：`"normal"`（默认）| `"plan_only"`（M2 仅规划安全模式）。
-> `session.prompt.attachments`（V1 协议预留，M3 启用）：`[{"id":"att_01","mimeType":"image/png","filename":"bug.png"}]`。
+> `session.prompt.attachments`（V1 协议按需预留，不阻断 M1/M2）：`[{"id":"att_01","mimeType":"image/png","filename":"bug.png"}]`。
+> 标为「预留」的指令保留在 v1 Schema 枚举中以保持跨语言黄金向量向后兼容，V1/M2 不要求客户端实现对应 UI。
 
 ---
 
@@ -256,6 +257,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 }
 ```
 - `mode` 枚举：`"plan"` | `"annotate"` | `"review"` | `"unknown"`。
+- `sessionId` **可为 `null`**：当本机 Plannotator 实例由终端原生 `pi`、Claude Code、OpenCode 等外部进程独立触发（未匹配到 `pipid` 管理的会话）时，外层与内层 `sessionId` 均为 `null`，表示**独立（Standalone）审批**；客户端将其展示在顶部「待审批快捷栏」并允许直接进入 `PlanReviewView` 批注或审批。
 
 2. `plannotator.closed`：
 ```json
@@ -265,6 +267,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
   "closedAt": 1797600240000
 }
 ```
+> 独立审批关闭时 `sessionId` 同样为 `null`。
 
 ---
 
@@ -334,7 +337,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 
 ---
 
-## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`，M2-01）
+## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`，M2-02）
 
 仅绑定本机 `127.0.0.1:<bridgePort>`（默认 `19480`，可配置），绝不暴露给外部网卡：
 - **本地鉴权**：`pipid` 启动时写入 `~/.config/pipi/bridge.secret`（权限 `0600`），`pi-extension` 附带 `X-Pipi-Bridge-Secret` 请求头；连接断开时采用指数退避静默重连。
@@ -375,6 +378,7 @@ Pipi 通信分为两层，以确保无论经过中继还是直连，所有业务
 }
 ```
 > 隐私约束：`pipi-relay` 拒绝上述白名单以外的任何文本正文，代码、Prompt 与 Plan 内容永不进入推送网关。
+> 独立 Plannotator 审批场景：`event == "plannotator_opened"` 时允许 `sessionId` 为 `null`（仅要求 `reviewId` 非空）；`pipi-relay` 自动以 `reviewId` 生成 `thread-id` 与 `pipi://review/{hostId}/{reviewId}` DeepLink。
 
 ### 6.3 下发至 Apple APNs 的 JSON Payload（Bundle ID：`com.wyq.pipi`）
 ```json

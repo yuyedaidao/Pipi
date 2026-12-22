@@ -17,14 +17,14 @@ Violating any invariant below is a blocking defect. Do NOT "simplify" or bypass 
 2. **APNs `.p8` Isolation & No Blind Lock-Screen Approval (`ADR-05`)**: Apple `.p8` private keys live ONLY on `pipi-relay` (`0600`). NEVER distribute `.p8` to `pipid`, NEVER bundle into `ios-app`, NEVER commit secrets. Push triggers carry ONLY scrubbed metadata (no code/plan text). Lock-screen notifications open the native `PlanReviewView` after Face ID/unlock rather than blind unauthenticated approval.
 3. **Protocol Single Source of Truth**: Any cross-end field or message change MUST first update `protocol/PROTOCOL.md`, `protocol/schemas/`, and `protocol/test-vectors/` before code changes.
 4. **Cross-Language Golden Vectors**: Go (`daemon/`, `relay/`) and Swift (`ios-app/`) crypto and protocol unit tests MUST load and pass the exact same files in `protocol/test-vectors/` (`e2ee_v1.json`, `jsonl_framing.json`, `protocol_frames.json`).
-5. **Plannotator Native Adapter & Anti-SSRF (`ADR-04`)**: iOS renders Plan review and paragraph comments natively in SwiftUI via structured E2EE commands (`review.fetch`, `review.approve`, `review.deny`) — NO WebView HTTP/SSE tunneling. `pipid` MUST isolate all upstream Plannotator HTTP calls inside `internal/plannotator/`, validate `reviewId` against the active watcher allowlist, and connect strictly to `127.0.0.1` only.
+5. **Plannotator Native Adapter & Anti-SSRF (`ADR-04`)**: iOS renders Plan review and paragraph comments natively in SwiftUI via structured E2EE commands (`review.fetch`, `review.approve`, `review.deny`) — NO WebView HTTP/SSE tunneling. `pipid` MUST isolate all upstream Plannotator HTTP calls inside `internal/plannotator/`, support both session-bound and standalone cross-agent reviews (`sessionId == null`), validate `reviewId` against the active watcher allowlist, and connect strictly to `127.0.0.1` only.
 6. **Pi RPC Strict `\n` Framing (`ADR-06`)**: Go code parsing `pi --mode rpc` stdout MUST use `bufio.Reader.ReadBytes('\n')` with a 16MB safety cap. NEVER use `bufio.Scanner` or scanners that split on `U+2028`/`U+2029` or choke at 64KB.
 7. **Workspace Root Sandbox**: `session.create` (`cwd`) and `resumeSessionPath` MUST be canonicalized with `filepath.EvalSymlinks` and verified inside `allowed_roots`.
 8. **ADR Change Gate**: Do NOT silently overturn frozen ADRs (`ADR-01`–`ADR-09` in `docs/architecture.md`) or add heavy third-party dependencies. If genuinely blocked, log the issue in `docs/PROGRESS.md` (`Deviations & Escalations`) and ask the user.
 
 ## 3. Target Toolchains & Stack Guardrails
 - **Go (`relay/`, `daemon/`)**: Target **Go 1.27+** (latest stable; use stdlib `crypto/ecdh`, `crypto/hkdf`, `crypto/aes`, `crypto/cipher`). Build with `CGO_ENABLED=0`; use pure-Go SQLite (`modernc.org/sqlite`). All tests must pass `go test -race ./...` and `.golangci.yml`.
-- **iOS (`ios-app/`)**: Target **iOS 17.0+ / Swift 6** strict concurrency (`Sendable`, `actor`). Use Apple native `CryptoKit`, `Security` Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), `URLSessionWebSocketTask`, `Speech` (`SFSpeechRecognizer`), and `Swift Testing`. Pass `.swiftlint.yml`.
+- **iOS (`ios-app/`)**: Target **iOS 17.0+ / Swift 6** strict concurrency (`Sendable`, `actor`). Use Apple native `CryptoKit`, `Security` Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), `URLSessionWebSocketTask`, and `Swift Testing` (rely on system keyboard dictation instead of custom `SFSpeechRecognizer`). Pass `.swiftlint.yml`.
 - **Pi Extension (`pi-extension/`)**: Minimal TypeScript. When `pipid` is offline, degrade silently with zero console noise and zero latency impact; reconnect with exponential backoff using idempotent `clientSessionKey`.
 
 ## 4. Verification Commands (Definition of Done)
@@ -34,11 +34,11 @@ Never claim a task is complete without running and passing:
 - `make verify-secrets` — Secret & private key leak scanner.
 
 ## 5. Key Repository Map
-- `docs/prd.md` — Product scope (M1 Alpha / M2 Beta / M3 V1.1 vs Non-goals) and iOS pages.
+- `docs/prd.md` — Product scope (streamlined M1 Alpha / M2 Beta vs Non-goals) and iOS pages.
 - `docs/architecture.md` — ADRs (`ADR-01`–`ADR-09`), module boundaries, security model.
 - `protocol/PROTOCOL.md` — Wire protocol v1 specification.
 - `protocol/schemas/` & `protocol/test-vectors/` — Machine-verifiable schemas & golden vectors.
-- `docs/TASKS.md` — Atomic task breakdown (`M0-01`–`M3-04`) with exact DoD.
+- `docs/TASKS.md` — Atomic task breakdown (`M0-01`–`M2-04`) with exact DoD.
 - `docs/PROGRESS.md` — Live task status and cross-session handoff log.
 - `docs/setup-relay.md` / `docs/setup-apns.md` / `docs/setup-tailscale.md` — Deployment guides.
 
@@ -50,6 +50,6 @@ Never claim a task is complete without running and passing:
 ## 7. Recommended Model & Thinking Effort
 Select model and thinking level by task risk (full table in [docs/roadmap.md](docs/roadmap.md)):
 - **High-risk security / concurrency** (`M1-02`, `M1-03`, `M1-05`, `M1-08`): **Gemini 4 Neon (High)** or **Gemini 4 Carbon (High)**.
-- **Standard core development** (`M1-01`, `M1-04`, `M1-06`, `M1-09`, `M1-10`, `M2-01`–`M2-06`): **Gemini 4 Neon (Medium)** or **Orchestrator (Neon)**.
+- **Standard core development** (`M1-01`, `M1-04`, `M1-06`, `M1-09`, `M1-10`, `M2-02`–`M2-04`): **Gemini 4 Neon (Medium)** or **Orchestrator (Neon)**.
 - **Cross-file integration / hard debugging** (`M1-07`, crypto/Swift 6 bugs): **Orchestrator (Carbon)** or **Gemini 4 Carbon (High)** (escalate to **Neon XHigh** only for extreme blockers).
-- **Scaffolding / docs / small fixes / commits**: **Gemini 4 Hydrogen (Medium / Low)** or **Gemini 4 Neon (Low)**.
+- **Scaffolding / packaging / docs / small fixes / commits** (`M2-01`, docs, CI): **Gemini 4 Hydrogen (Medium / Low)** or **Gemini 4 Neon (Low)**.

@@ -8,7 +8,7 @@
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
 - **Last Completed Task**: **`M1-05`**（实现 `agent.Provider`/`SessionHandle` 抽象、`PiRPCProvider` 基础版（16MB 严格 `\n` JSONL 分帧、`EvalSymlinks` 白名单沙箱、阻塞型 `extension_ui_request` 过滤、进程组 `SIGINT->SIGKILL`）与 macOS 按需 `caffeinate -i -w` 防休眠，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M1-06`**（Plannotator 监听、原生 JSON 适配器与脱敏推送触发，严格 `127.0.0.1` 防 SSRF）
+- **Next Recommended Task**: **`M1-06`**（Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批支持）与脱敏推送触发，严格 `127.0.0.1` 防 SSRF）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -27,25 +27,30 @@
 | `M1-03` | `pipi-relay` 配对撮合 + WSS 盲路由 + 集中 `.p8` APNs 网关 | `[x]` | pending | 纯 Go SQLite + `coder/websocket` + `.p8` ES256 HTTP/2，`make verify` 与 `-race` 全绿 |
 | `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[x]` | pending | 纯 Go `modernc.org/sqlite` 5 表 + `crypto.EpochStore` + `0600` 校验 + 脱敏日志，`make verify` 全绿 |
 | `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | pending | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
-| `M1-06` | Plannotator 监听、原生 JSON 适配器与脱敏推送触发 | `[ ]` | — | 下一个待执行任务（严格 `127.0.0.1` 防 SSRF） |
-| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 5G 公网底座就绪 |
+| `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[ ]` | — | 下一个待执行任务（严格 `127.0.0.1` 防 SSRF，支持 `sessionId=null` 独立审批） |
+| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[ ]` | — | 5G 公网底座就绪（覆盖关联+独立审批） |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[ ]` | — | 跑通 `e2ee_v1.json` & `protocol_frames.json` |
-| `M1-09` | 会话列表与高性能流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 离线容错 |
-| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点 |
-| `M2-01` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 高频刚需大幅前移 |
-| `M2-02` | Pi JSONL 历史会话树索引、一键续跑与分页快照 | `[ ]` | — | — |
-| `M2-03` | Plan-Only 安全模式 + 同目录并发检测与 Git Worktree 隔离 | `[ ]` | — | — |
-| `M2-04` | Apple 端侧语音听写与 `follow_up` 排队追问 | `[ ]` | — | — |
-| `M2-05` | 对话顶栏上下文控制（Context 条 + 模型/Thinking 胶囊 + `/compact`） | `[ ]` | — | — |
-| `M2-06` | 轻量 Git 状态条与 Diff Review | `[ ]` | — | — |
-| `M3-01` | 跨平台交叉编译、保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | — |
-| `M3-02` | 局域网 Bonjour/mDNS 直连快路径与可选 Tailscale 切换 | `[ ]` | — | — |
-| `M3-03` | 截图/图片附件加密上传（`attachments`） | `[ ]` | — | — |
-| `M3-04` | iOS Live Activities 灵动岛 Widget Extension | `[ ]` | — | — |
+| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
+| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
+| `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |
+| `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 工位终端 `pi` 离席完整接管 |
+| `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[ ]` | — | 保留精华，复用 `M1-05` 已有 `follow_up` 后端 |
+| `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[ ]` | — | 第二核心护城河：补齐 Plan → Diff 审批闭环 |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-22 — Product Strategy Alignment & Scope Tightening (Post Pi Roam Release)
+- **Completed**:
+  - 针对 Pi 官方推出 Pi Roam（Web/PWA 多人协作 Agentic OS + Radius）及社区第三方通用遥控 App，经与用户确认完成全套产品与路线图文档对齐（`README.md`、`AGENTS.md`、`docs/prd.md`、`docs/architecture.md`、`docs/roadmap.md`、`docs/TASKS.md`、`protocol/PROTOCOL.md`、`docs/PROGRESS.md`）：
+    1. **升维 `M1-06` ~ `M1-10`（零架构破坏）**：明确支持**独立（Standalone）跨 Agent Plannotator 审批**（`sessionId == null`，已有 `daemon/internal/protocol` 与 `relay/internal/push` 原生兼容），电脑终端原生 `pi`、Claude Code、OpenCode 触发的本机 Plannotator 均可直接推送手机端纯原生 `PlanReviewView` 批注放行。
+    2. **精简 M2 为 4 个高价值任务（取消冗余 M3）**：将原 `M3-01`（跨平台构建与 `launchd`/`systemd` 常驻保活）提前为 `M2-01`；保留 `M2-02`（终端 `pi` 无缝接管）、`M2-03`（`Plan-Only` + `follow_up` + 当前会话向上分页）、`M2-04`（轻量 Git 状态条与原生 Diff Review）。
+    3. **明确裁剪低性价比外围项**：移出 JSONL 历史树索引、手机端 Worktree 管理、自研 `SFSpeechRecognizer` 听写（改用系统键盘听写）、顶栏重型控制胶囊、mDNS/Tailscale 多通道热切换、iOS Live Activities 灵动岛；图片附件 `attachments` 归为协议按需预留项。
+- **Verification**:
+  - 运行 `make verify` 验证全仓库文档链接、Schema、黄金向量与 Go `-race` 测试全绿。
+- **Next Session Notes**:
+  - 认领 **`M1-06`**：实现 `daemon/internal/plannotator/`、`daemon/internal/push/`、`daemon/internal/hub/`，重点落地自适应轮询、独立审批（`sessionId=nil`）与关联会话双模式、严格 `127.0.0.1` 防 SSRF、按 `mode` 自动路由 `/api/deny` vs `/api/feedback`、`409` → `REVIEW_STALE` 及脱敏 APNs 推送联动。
 
 ### 2026-12-21 — `agent.Provider`, `PiRPCProvider` Base & On-Demand Sleep Guard (`M1-05`)
 - **Completed**:
