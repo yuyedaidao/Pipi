@@ -97,21 +97,21 @@
 
 ### M1-08: Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对
 - **前置依赖**: `M1-02`, `M1-07`
-- **改动范围**: `ios-app/`（`Package.swift`、`Pipi.xcodeproj/project.xcproj`、`Sources/PipiProtocol/`、`Sources/PipiCrypto/`、`Sources/PipiStorage/`、`Sources/PipiNetwork/`、`Pipi/DesignSystem/`、`Pipi/Features/Hosts/`）
+- **改动范围**: `ios-app/`（`Package.swift`、`Pipi.xcodeproj/project.xcproj`、`Sources/PipiProtocol/`、`Sources/PipiCrypto/`、`Sources/PipiStorage/`、`Sources/PipiNetwork/`、`Pipi/DesignSystem/`、`Pipi/Features/Home/` 骨架、`Pipi/Features/Hosts/`、`Pipi/Features/Settings/` 基础项）
 - **核心契约**: `docs/ios-design.md`、`protocol/PROTOCOL.md` §1–§3、`protocol/test-vectors/e2ee_v1.json`, `protocol_frames.json`
 - **验收标准 (DoD)**:
   - 初始化 Local SPM（`ios-app/Package.swift`）与 Xcode 27 JSON 工程 `Pipi`（`com.wyq.pipi`, **iOS 26.0+**, `project.xcproj` + Synchronized Folder, Swift 6 严格并发开启，不引入 Tuist）及 `DesignSystem` 基础 Token / 原生 Liquid Glass 封装
   - `CryptoKit` E2EE 引擎 + Keychain 持久化 `epoch`（`AfterFirstUnlockThisDeviceOnly`），`Swift Testing` 100% 通过 `e2ee_v1.json` 与 `protocol_frames.json`
-  - 实现 `RemoteTransport` / `RelayWSTransport`（心跳 20s / 指数退避重连 / `lastSeq` 补帧）、主机列表（含离线最后在线时间诊断）与相机扫码配对
+  - 实现 `RemoteTransport` / `RelayWSTransport`（心跳 20s / 指数退避重连 / `lastSeq` 补帧）、`Home` 首页首次空态与顶栏融合双入口骨架、独立 `Hosts` 主机管理页（含离线最后在线时间诊断与相机扫码配对）及独立 `Settings` 基础分组（外观/诊断/关于）
 
-### M1-09: 会话/待审列表与极简高性能流式对话页（含双向 UI 弹窗与草稿暂存）
+### M1-09: `Home` 会话/待审工作台与极简高性能流式对话页（含双向 UI 弹窗与草稿暂存）
 - **前置依赖**: `M1-08`
-- **改动范围**: `ios-app/Sources/PipiRuntime/`, `ios-app/Sources/PipiStorage/`, `ios-app/Pipi/Features/Sessions/`, `ios-app/Pipi/Features/Chat/`
+- **改动范围**: `ios-app/Sources/PipiRuntime/`, `ios-app/Sources/PipiStorage/`, `ios-app/Pipi/Features/Home/`, `ios-app/Pipi/Features/Chat/`
 - **核心契约**: `docs/ios-design.md`、`docs/prd.md` §2.1, §4、`docs/architecture.md` §5.2
 - **验收标准 (DoD)**:
-  - 会话列表展示顶部待审快捷栏（含独立跨 Agent Plannotator 待审项）、活跃托管会话及白名单目录新建任务浮窗
+  - `Home` 工作台首页展示跨主机聚合的顶部待审快捷栏（含独立跨 Agent Plannotator 待审项）、按最近活跃倒排的会话列表（单机自动隐藏筛选与主机标签，多机浮现筛选芯片与离线诊断轻条）及白名单目录新建任务浮窗（多机联动切换主机）
   - 对话页保持极简高效：后台 `actor` 实现 33~50ms `DeltaCoalescer`、折叠工具卡片、向上浏览不抢滚动条、`prompt`/`steer`/`abort`
-  - 实现阻塞型 `session.ui_request` 原生弹窗（`confirm`/`select`/`input`）与离线输入草稿本地持久化防丢失
+  - 实现阻塞型 `session.ui_request` 原生弹窗（`confirm`/`select`/`input`）与离线输入草稿本地持久化防丢失（同步接入 `Settings` 草稿管理）
 
 ### M1-10: 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达（M1 闭环达成）
 - **前置依赖**: `M1-09`, `M1-06`
@@ -135,7 +135,7 @@
 
 ### M2-02: 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`）
 - **前置依赖**: `M1-05`, `M1-09`
-- **改动范围**: `daemon/internal/agent/pi_bridge.go`, `pi-extension/`, `ios-app/Pipi/Features/Sessions/`
+- **改动范围**: `daemon/internal/agent/pi_bridge.go`, `pi-extension/`, `ios-app/Pipi/Features/Home/`
 - **核心契约**: `protocol/PROTOCOL.md` §5、`docs/architecture.md` §4.2
 - **验收标准 (DoD)**:
   - `pipid` 仅监听 `127.0.0.1` + `0600` `bridge.secret` 按 `clientSessionKey` 幂等复用 `sessionId`
@@ -143,7 +143,7 @@
 
 ### M2-03: 轻量交互体验补齐（`Plan-Only` 安全模式 + `follow_up` 追问 + 当前会话向上分页）
 - **前置依赖**: `M1-05`, `M1-09`
-- **改动范围**: `daemon/internal/agent/pi_rpc.go`, `daemon/internal/hub/`, `ios-app/Pipi/Features/Sessions/`, `ios-app/Pipi/Features/Chat/`
+- **改动范围**: `daemon/internal/agent/pi_rpc.go`, `daemon/internal/hub/`, `ios-app/Pipi/Features/Home/`, `ios-app/Pipi/Features/Chat/`, `ios-app/Pipi/Features/Settings/`
 - **核心契约**: `protocol/PROTOCOL.md` §3.2 (`mode`, `session.follow_up`, `session.get_events`)
 - **验收标准 (DoD)**:
   - 新建任务支持勾选 `Plan-Only` 安全模式（外出派活防误改代码）

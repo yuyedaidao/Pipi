@@ -27,9 +27,9 @@
 3. **单手拇指热区优先**：高频动作（发指令 / 插话中止 / 点段落加批注 / 退回修改 / 批准执行）全部收敛在拇指自然可达的底部悬浮区或正文直接点按交互中。
 
 ### 2.2 色彩 Token 体系（`PipiColor`）
-默认 **跟随系统深浅色（System）**，设置页支持手动覆盖（`跟随系统 / 浅色 / 深色`）。界面主体采用 **中性单色画布（Monochrome）**，仅在主交互和关键状态点缀主题色与语义色：
+默认 **跟随系统深浅色**，设置页支持手动切换，面向用户的外观选项文案统一为 **`跟随系统 / 浅色 / 深色`**（不使用“OLED 深色”等技术术语）。界面主体采用 **中性单色画布（Monochrome）**，仅在主交互和关键状态点缀主题色与语义色：
 
-| Token | Light Mode | Dark Mode（OLED 友好） | 用途 |
+| Token | 浅色（Light） | 深色（Dark） | 用途 |
 | :--- | :--- | :--- | :--- |
 | `bgCanvas` | `#FFFFFF` | `#0B0B0D` | 主画布（Chat、Plan 审阅正文） |
 | `bgSurface` | `#F5F5F7` | `#16161A` | 列表分组面、用户消息气泡、代码块底色 |
@@ -56,7 +56,7 @@
 ### 2.4 原生 Liquid Glass 使用规范（`DesignSystem/PipiGlass.swift`）
 基于 **iOS 26.0+** 原生 API，在 `DesignSystem` 中封装统一修饰符，收口交互态、形状与无障碍行为：
 - 单个悬浮控件（如悬浮按钮、状态横幅、输入胶囊）：使用 `.glassEffect(.regular.interactive(), in: shape)`（纯展示型横幅省略 `.interactive()`）。
-- 相邻多个悬浮控件（如 Plan 审阅页底部「退回修改 + 批准执行」双按钮、Chat 顶部状态与中止组合）：统一包裹在 **`GlassEffectContainer(spacing:)`** 中以获得原生液态融合动效。
+- 相邻多个悬浮控件（如首页右上角「主机管理 + 设置」融合双按钮、Plan 审阅页底部「退回修改 + 批准执行」双按钮、Chat 顶部状态与中止组合）：统一包裹在 **`GlassEffectContainer(spacing:)`** 中以获得原生液态融合动效。
 - 顶部导航栏与 Toolbar 优先沿用系统原生 iOS 26 玻璃质感，不额外叠加自定义毛玻璃背景造成双重模糊。
 - **无障碍兼容**：统一检查 `@Environment(\.accessibilityReduceTransparency)`，开启减透明度时自动回退为高对比度 `bgElevated` + `borderSubtle` 描边。
 
@@ -67,14 +67,17 @@
   - 添加段落批注 / 选中 `:::question` 选项 / 切换模式 → `.selection`
   - 中止任务 / 退回修改 / 错误提示 → `.warning` / `.error`
 
-### 2.6 四大核心页面布局与交互规格
+### 2.6 五大核心页面布局与交互规格（2 层扁平导航）
+
+> **导航层级约定**：采用对标 Antigravity / ChatGPT 的 **2 层扁平架构**——冷启动直接进入 **`Home`（会话与待审工作台）**，1 步直达 `Chat` 或 `PlanReviewView`；低频的设备运维（`Hosts`）与全局偏好（`Settings`）彻底解耦为两个独立二级页，从首页右上角 **`GlassEffectContainer` 融合双按钮**（`[💻 ● | ⚙️]`）一键进入。
 
 | 页面 | 视觉布局规范 | 关键交互与性能要求 |
 | :--- | :--- | :--- |
-| **1. 主机列表（`Hosts`）** | 大标题 `Pipi` + 右上角玻璃扫码按钮；精简主机行（OS 图标、名称、绿/灰呼吸点、活跃会话数、琥珀待审角标）；离线主机清晰展示最后在线相对时间与原因诊断 | 下拉刷新连通性；左滑重命名/解绑；无主机时呈现极简两步引导（`pipid pair` → 扫码） |
-| **2. 会话与待审列表（`Sessions`）** | **置顶「待审批快捷栏」**（琥珀强调条，显式标注「独立审批」`sessionId == nil` 或所属项目名，同时展示待处理 UI 弹窗）；活跃会话列表（M2 叠加 `终端同步` 徽标）；右下角悬浮玻璃「新建任务」按钮 | 点击待审批项毫秒直达 `PlanReviewView`；新建任务 Sheet 仅展示 `allowed_roots` 白名单目录（M2 叠加 `Plan-Only` 开关） |
-| **3. 极简流式对话页（`Chat`）** | **用户消息**右对齐 `bgSurface` 圆角气泡；**Agent 回复**无气泡左对齐通栏排版（看齐 ChatGPT / DeepSeek）；思考过程与工具调用默认单行可折叠微胶囊；顶栏仅保留项目名 + 状态点 + 只读上下文占比 + 运行中红色中止键（M2 叠加轻量 Git 改动数胶囊）；底部悬浮玻璃输入胶囊（Composer Pill） | 后台 `actor` 33ms 节流合帧；用户一旦上滑浏览历史**绝不抢滚动条**并浮现「回到底部」玻璃小圆钮；空闲发 `prompt` / 运行中切 `steer`（M2 叠加 `follow_up`）；离线自动落盘草稿；阻塞型 `session.ui_request` 弹出半屏原生 Sheet；语音复用系统键盘听写 |
-| **4. 纯原生计划审阅页（`PlanReviewView`）** | 原生导航栏（标题、批注计数徽标、刷新、关闭）+ 纯原生分块 Markdown 正文（标题/段落/列表/横向滚动代码块）+ **`:::question` 原生单/多选卡片**（标出 `Recommended` 与补充输入）+ 底部常驻 `GlassEffectContainer` 双操作栏（「退回修改 (N 条批注)」与「批准执行」） | **零 WebView，目标打开耗时 <50ms**；轻点/长按任意段落弹出原生批注输入框，已批注段落左侧显示 `3pt` 琥珀竖条并内联批注气泡（支持编辑/左滑删除）；独立审批与关联会话审批体验一致；`REVIEW_STALE` 保留本地未提交批注并自动刷新；完成或收到 `plannotator.closed` 触发 `.success` 触觉并自动返回；M2 扩展原生 Diff Review 视图 |
+| **1. 工作台首页（`Home`）** | 大标题 `Pipi` + 副标题在线状态 + 右上角 **`GlassEffectContainer` 融合双按钮**（左：主机管理含绿/琥珀状态点；右：独立设置）；**置顶「待审批与交互快捷栏」**（琥珀强调条，**始终跨主机聚合**，显式标注「独立审批」`sessionId == nil`、关联会话 Plan 或阻塞型 UI 弹窗）；下方「活跃会话列表」（按最近活跃倒排，M2 叠加 `终端同步` 徽标）；右下角悬浮玻璃「新建任务」胶囊 | **单机极简、多机自适应聚合**：仅配对 1 台主机时自动隐藏筛选芯片与每行主机副标签；≥ 2 台主机时浮现主机筛选芯片（`全部 / 各主机`）与轻量主机标签；存在离线主机时按需浮现紧凑离线诊断轻条（在线零占位）；**0 台主机空态**直接在首页呈现两步扫码引导（`pipid pair` → 扫码）；「新建任务」Sheet 在多机时支持顶部切换在线主机并联动刷新 `allowed_roots`（M2 叠加 `Plan-Only` 开关） |
+| **2. 极简流式对话页（`Chat`）** | 从 `Home` 1 步直达、返回回 `Home`。**用户消息**右对齐 `bgSurface` 圆角气泡；**Agent 回复**无气泡左对齐通栏排版；思考过程与工具调用默认单行可折叠微胶囊；顶栏保留项目名 + 所属主机与只读上下文占比 + 运行中红色中止键（M2 叠加轻量 Git 改动数胶囊）；悬浮「Plan 待审批」横幅；底部悬浮玻璃输入胶囊（Composer Pill） | 后台 `actor` 33ms 节流合帧；用户一旦上滑浏览历史**绝不抢滚动条**并浮现「回到底部」玻璃小圆钮；代码块排版遵循设置页「横向滚动 / 自动换行」偏好；空闲发 `prompt` / 运行中切 `steer`（M2 叠加 `follow_up`）；离线自动落盘草稿；阻塞型 `session.ui_request` 弹出半屏原生 Sheet；语音复用系统键盘听写 |
+| **3. 纯原生计划审阅页（`PlanReviewView`）** | 从 `Home` 待审栏、Chat 横幅或锁屏 DeepLink 1 步直达。原生导航栏（返回、标题、独立/会话来源与批注计数、刷新）+ 纯原生分块 Markdown 正文（标题/段落/列表/代码块）+ **`:::question` 原生单/多选卡片**（标出 `Recommended`）+ 底部常驻 `GlassEffectContainer` 双操作栏（「退回修改 (N)」与「批准执行」） | **零 WebView，目标打开耗时 <50ms**；轻点任意段落弹出原生批注输入框，已批注段落左侧显示 `3pt` 琥珀竖条与内联批注气泡（支持编辑/删除）；点击「批准执行」遵循设置页防误触二次确认开关（可附备注 `note`）；独立审批与关联会话审批体验一致；`REVIEW_STALE` 保留本地未提交批注并自动刷新；完成或收到 `plannotator.closed` 触发 `.success` 触觉并自动返回；M2 扩展原生 Diff Review |
+| **4. 主机管理与配对（`Hosts`，独立二级页）** | 从首页右上角融合按钮左侧进入；顶部导航返回工作台 + 居中标题 `主机管理` + 右上角玻璃扫码按钮；顶部 E2EE 中继状态条（`443 WSS · 零明文`）+ 全部已配对主机卡片（OS 图标、名称、绿/灰呼吸点、延迟/防休眠态、离线 `HOST_OFFLINE` 详细诊断与上次在线时间、E2EE `epoch` 状态） | 专注设备运维，**不混放全局应用设置**；支持一键跳转该主机筛选后的会话列表、离线主机手动重试探测、左滑重命名/吊销解绑及相机扫码配对 |
+| **5. 应用设置（`Settings`，独立二级页）** | 从首页右上角融合按钮右侧进入；标准原生分组列表，收敛为 **6 大极简分组**：<br>1. **外观与阅读**：外观模式（`跟随系统 / 浅色 / 深色`）、代码块自动换行、触觉反馈开关；<br>2. **审批与交互习惯**：「批准执行」防误触二次确认、工具卡片默认状态（M2 叠加默认 `Plan-Only` 与运行中默认发送行为）；<br>3. **通知与锁屏提醒（APNs）**：推送授权与 `Production`/`Sandbox` 环境、重新注册、脱敏隐私边界说明、3 类事件提醒偏好；<br>4. **安全、设备与本地数据**：本机设备名（可改）与 `deviceId` 短指纹、Keychain 硬件隔离态（不进 iCloud）、可选 Face ID 应用锁、`DraftStore` 离线草稿计数与清空；<br>5. **连接与诊断**：一键中继连通性自检（iOS Doctor 测 `/healthz` RTT）、导出脱敏 `OSLog` 诊断日志；<br>6. **关于**：极简三行等高列表——左侧 `Pipi` / 右侧 `<版本号> (<构建号>) ›`、`问题反馈与建议 ›`、`隐私政策 ›`（不加多余副标题与底部重复注脚） | 全部设置项与全局页面实时联动；点击「关于」三行分别打开原生 Sheet：关于详情（展示完整版本号、构建号、Bundle ID、`Protocol v1` 与加密套件，支持复制环境信息）、问题反馈（GitHub Issues 与脱敏模板复制）、隐私政策（零知识 E2EE、脱敏推送、Keychain 隔离与零第三方埋点承诺） |
 
 ---
 
@@ -114,11 +117,11 @@ ios-app/
     ├── App/                          # PipiApp.swift, AppDelegate (APNs), AppStore, DeepLinkRouter
     ├── DesignSystem/                 # PipiColor, PipiTypography, PipiSpacing, PipiGlass, 原子组件
     ├── Features/
-    │   ├── Hosts/                    # HostListView, HostRowView, QRScannerView, PairConfirmSheet
-    │   ├── Sessions/                 # SessionListView, PendingReviewsBar, CreateSessionSheet
+    │   ├── Home/                     # HomeView, PendingReviewsBar, HostFilterChips, OfflineBanner, CreateSessionSheet, EmptyOnboardingView
     │   ├── Chat/                     # ChatView, MessageListView, ToolCallCard, ComposerBar, UIRequestSheet
     │   ├── PlanReview/               # PlanReviewView, PlanBlockView, QuestionCardView, CommentSheet, ApprovalDock
-    │   └── Settings/                 # 外观主题切换（System/Light/Dark）、关于与主机管理
+    │   ├── Hosts/                    # HostsManageView, HostRowView, QRScannerView, PairConfirmSheet
+    │   └── Settings/                 # SettingsView（6 大分组）, AboutSheet, FeedbackSheet, PrivacySheet
     └── Resources/                    # Assets.xcassets, Info.plist, Pipi.entitlements
 ```
 
@@ -194,7 +197,7 @@ ios-app/
 3. **真机闭环验收（`M1-10`）**：5G 网络 + 常用代理 App 开启状态下，完整跑通「手机派活审批」与「电脑终端独立跨 Agent Plannotator 审批」两条 APNs 锁屏 → Face ID → `PlanReviewView` 批注/放行闭环。
 
 ### 5.3 任务落盘边界映射（对齐 [TASKS.md](TASKS.md)）
-- **`M1-08`**：初始化 `ios-app/Package.swift` + Xcode 27 `Pipi.xcodeproj/project.xcproj` + `DesignSystem`（Token + `PipiGlass`）+ `PipiProtocol` + `PipiCrypto` + `PipiStorage`（Keychain & 持久化 `epoch`）+ `PipiNetwork`（`RelayWSTransport` & 配对）+ `Hosts` 列表与相机扫码配对。
-- **`M1-09`**：`PipiRuntime`（33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`）+ `Sessions`（含顶部独立跨 Agent 待审快捷栏 & 白名单新建任务）+ `Chat`（极简流式对话 + 工具折叠卡 + 阻塞型 `session.ui_request` 弹窗）。
-- **`M1-10`**：`PipiMarkdown`（分块 AST + `:::question`）+ `PlanReviewView`（原生批注气泡 + 底部玻璃审批栏 + `REVIEW_STALE` 自动刷新）+ APNs 注册 + `DeepLinkRouter` 冷热启动闭环 + 5G 真机验收。
-- **`M2-02` ~ `M2-04`**：在既有模块分层上增量演进（`Sessions` 加终端同步徽标、`Chat` 加 `Plan-Only` / `follow_up` / 向上分页 / Git 状态条、`PlanReview` 扩展原生 Diff Review），不破坏底层架构边界。
+- **`M1-08`**：初始化 `ios-app/Package.swift` + Xcode 27 `Pipi.xcodeproj/project.xcproj` + `DesignSystem`（Token + `PipiGlass`）+ `PipiProtocol` + `PipiCrypto` + `PipiStorage`（Keychain & 持久化 `epoch`）+ `PipiNetwork`（`RelayWSTransport` & 配对）+ `Home` 首次空态与顶栏融合双入口骨架 + 独立 `Hosts` 主机管理与扫码配对 + 独立 `Settings` 基础分组（外观/审批偏好/安全/诊断/关于）。
+- **`M1-09`**：`PipiRuntime`（33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`）+ `Home` 完整工作台（跨主机聚合待审快捷栏、单机极简/多机筛选活跃会话列表、按需离线诊断条与多机联动白名单新建任务）+ `Chat`（极简流式对话 + 工具折叠卡 + 阻塞型 `session.ui_request` 弹窗）。
+- **`M1-10`**：`PipiMarkdown`（分块 AST + `:::question`）+ `PlanReviewView`（原生批注气泡 + 底部玻璃审批栏 + 防误触确认 + `REVIEW_STALE` 自动刷新）+ APNs 注册与 Settings APNs 状态联动 + `DeepLinkRouter` 冷热启动闭环 + 5G 真机验收。
+- **`M2-02` ~ `M2-04`**：在既有模块分层上增量演进（`Home` 加终端同步徽标、`Settings`/`Chat` 加默认 `Plan-Only` 与 `follow_up` / 向上分页 / Git 状态条、`PlanReview` 扩展原生 Diff Review），不破坏底层架构边界。
