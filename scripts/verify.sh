@@ -133,14 +133,44 @@ verify_ts() {
 
 verify_ios() {
   if [[ -d "ios-app" ]] && { [[ -f "ios-app/Package.swift" ]] || compgen -G "ios-app/*.xcodeproj" >/dev/null; }; then
+    if [[ "$(uname -s)" != "Darwin" ]]; then
+      echo "INFO: [ios] Non-macOS host detected ($(uname -s)); skipping iOS verification."
+      return 0
+    fi
+
     echo "==> [ios] Verifying ios-app..."
     if command -v swiftlint >/dev/null 2>&1; then
       swiftlint lint --config .swiftlint.yml
-    fi
-    if [[ -f "ios-app/Package.swift" ]]; then
-      (cd ios-app && swift test)
+    elif [[ "${CI:-false}" == "true" ]]; then
+      echo "ERROR: [ios] swiftlint is required in CI but not installed." >&2
+      return 1
     else
-      echo "INFO: Xcode project detected; run xcodebuild test with target simulator scheme."
+      echo "INFO: [ios] swiftlint not installed locally; skipping lint (enforced in CI)."
+    fi
+
+    if [[ -f "ios-app/Package.swift" ]]; then
+      echo "==> [ios] Running Swift Package tests (PipiCore)..."
+      (cd ios-app && swift test)
+    fi
+
+    if [[ -d "ios-app/Pipi.xcodeproj" ]]; then
+      echo "==> [ios] Building Pipi.xcodeproj for iOS Simulator..."
+      if command -v xcbeautify >/dev/null 2>&1; then
+        set -o pipefail
+        xcodebuild \
+          -project ios-app/Pipi.xcodeproj \
+          -scheme Pipi \
+          -destination 'generic/platform=iOS Simulator' \
+          CODE_SIGNING_ALLOWED=NO \
+          build | xcbeautify --quieter --is-ci --disable-colored-output --disable-logging
+      else
+        xcodebuild \
+          -project ios-app/Pipi.xcodeproj \
+          -scheme Pipi \
+          -destination 'generic/platform=iOS Simulator' \
+          CODE_SIGNING_ALLOWED=NO \
+          build
+      fi
     fi
   else
     echo "INFO: [ios] ios-app/ project not initialized yet; skipping iOS checks."

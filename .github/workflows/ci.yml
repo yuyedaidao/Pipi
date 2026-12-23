@@ -156,10 +156,30 @@ jobs:
     name: Swift / iOS (ios-app)
     needs: verify-base
     if: needs.verify-base.outputs.run_ios == 'true'
-    # 阶段二（M1-08 初始化 ios-app/ 时）统一切换为 xcode-27 并补充工具链校验、xcodebuild build 与 CI 强制 SwiftLint
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Run SwiftLint & tests
+      - name: Verify Xcode 27.2+ & SwiftLint toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_ver="$(xcodebuild -version | awk '/^Xcode /{print $2}')"
+          echo "Detected Xcode version: ${xcode_ver:-unknown}"
+          python3 - "${xcode_ver}" <<'PY'
+          import sys
+          ver_str = (sys.argv[1] if len(sys.argv) > 1 else "").strip()
+          parts = [int(p) for p in ver_str.split(".") if p.isdigit()]
+          while len(parts) < 2:
+              parts.append(0)
+          if (parts[0], parts[1]) < (27, 2):
+              print(f"ERROR: Xcode >= 27.2 is required for Pipi iOS 26+ project.xcproj, got {ver_str!r}", file=sys.stderr)
+              sys.exit(1)
+          PY
+          if ! command -v swiftlint >/dev/null 2>&1; then
+            echo "INFO: swiftlint not preinstalled; installing via Homebrew..."
+            brew install swiftlint
+          fi
+          swiftlint version
+      - name: Run SwiftLint, SPM tests & iOS Simulator build
         run: ./scripts/verify.sh ios

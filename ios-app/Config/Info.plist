@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.wyq.pipi</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pipi</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Pipi 需要使用相机扫描电脑终端生成的端到端加密配对二维码。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Pipi 使用面容 ID 保护已配对主机与计划审批入口。</string>
+</dict>
+</plist>

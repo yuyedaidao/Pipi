@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-07`**（完成 `pipid start` 守护进程运行循环接线、基于真实 `pipi-relay` 的 M1 服务端全链路 E2E 集成测试与三层零明文核查，并交叉编译部署 `pipi-relay` 至公网 VPS（Nginx 443 TLS + Certbot + `systemd` + `0600` `.p8` APNs 启用），公网 `/healthz` 返回 `ok: true, apnsEnabled: true`，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 初始化 Local SPM + Xcode 27 `project.xcproj` iOS 26+ 工程、`DesignSystem`、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 与扫码配对，跑通 `e2ee_v1.json` & `protocol_frames.json`）
+- **Last Completed Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 完成 Local SPM `ios-app/Package.swift` + Xcode 27 JSON `Pipi.xcodeproj/project.xcproj`（`com.wyq.pipi`, iOS 26.0+, Swift 6 严格并发）、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 4 个核心模块与 15 项 `Swift Testing` 测试（100% 跑通 `protocol_frames.json`、`envelope.schema.json` 与 `e2ee_v1.json` 跨语言黄金向量）、`DesignSystem`（自适应色表 + 原生 Liquid Glass）、`Home` 空态与顶栏融合双入口骨架、独立 `Hosts`（含 VisionKit 扫码 + 手动粘贴兜底与配对确认）及独立 `Settings` 基础 6 分组；同步落地 CI 阶段二 `xcode-27` 与 `scripts/verify.sh` 全门禁，全量 36 个 Swift 文件 `swiftlint` 0 违规、`swift test` 与 `xcodebuild build` 100% 全绿）
+- **Next Recommended Task**: **`M1-09`**（落地 `PipiRuntime` 33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`、`Home` 完整工作台跨主机聚合待审快捷栏/活跃会话列表/白名单目录新建任务，以及极简流式 `Chat` 对话页与阻塞型 `session.ui_request` 原生弹窗）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
@@ -28,8 +28,8 @@
 | `M1-04` | `pipid` 配置管理、SQLite 持久化与 `pair`/`devices`/`doctor` CLI | `[x]` | `2dd7e5d` | 纯 Go `modernc.org/sqlite` 5 表 + `crypto.EpochStore` + `0600` 校验 + 脱敏日志，`make verify` 全绿 |
 | `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | `2dd7e5d` | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
 | `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | `810db01` | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
-| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | pending | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
-| `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[ ]` | — | 跑通 `e2ee_v1.json` & `protocol_frames.json` |
+| `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | `fb348b8` | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
+| `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | pending | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
 | `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |
@@ -40,6 +40,41 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-23 — 主机管理空态扫码入口修复（`M1-08`）
+
+- 归档 Gemini 的[五页交互原型 v3](pipi-ios-design-prototype.html)，供后续页面开发参考。
+- 将「扫码配对」改为同组的原生列表按钮，图标与文字整体居中对齐空态说明，分隔线两侧等距，整行可点击。右上角扫码入口复用同一浮窗。
+- `make verify` 通过，15 项 Swift 测试和模拟器构建全绿。带本地签名的 Debug 构建在 iOS 26.5 模拟器上首启未出现 Keychain 提示，深浅色下的两个入口均能打开并关闭扫码浮窗。
+
+### 2026-12-23 — iOS 26+ Swift 6 Foundation, E2EE CryptoKit Engine, RelayWSTransport, Pairing UI & CI Stage-2 (`M1-08`)
+- **Completed**:
+  - **Local SPM + Xcode 27 JSON 双层工程骨架**：
+    - 创建 `ios-app/Package.swift`（`swift-tools-version: 6.2`, `.iOS(.v26), .macOS(.v26)`, Swift 6 + `ExistentialAny` + `MemberImportVisibility`），实现严格单向无环 4 模块：`PipiProtocol` ← `PipiCrypto` / `PipiStorage` ← `PipiNetwork`。
+    - 创建 Xcode 27 原生 JSON 工程 `ios-app/Pipi.xcodeproj/project.xcproj`（经 `xcprojformatter` 规范化，含 `package-product-members` 链接全部 4 个本地 SPM 产物与 Synchronized Folder `Pipi/`）+ 共享 Scheme `Pipi.xcscheme` + `ios-app/Config/Info.plist`（注册 `pipi://` URL Scheme、相机与 Face ID 权限说明）与 `ios-app/Config/Pipi.entitlements`，`PRODUCT_BUNDLE_IDENTIFIER = com.wyq.pipi`，`IPHONEOS_DEPLOYMENT_TARGET = 26.0`，`SWIFT_STRICT_CONCURRENCY = complete`（不引入 Tuist）。
+  - **`PipiProtocol` & `PipiProtocolTests`**：
+    - 实现 `JSONValue`（严格区分 Bool/Int/Double/Null）、全部 32 个 `InnerMessageType`、17 个 `PipiErrorCode`（含中文恢复提示）、`OuterE2EEEnvelope`、`RelayControlErrorFrame`、`InnerEnvelope`、全部会话/审阅/APNs Payload、RFC 4648 无 padding `Base64URL` 与 `PipiDeepLink` 解析器。
+    - `Swift Testing` 直接加载 `protocol/schemas/envelope.schema.json` 与 `protocol/test-vectors/protocol_frames.json` 校验 32 枚举 100% 对齐与全量往返编解码。
+  - **`PipiCrypto` & `PipiCryptoTests`**：
+    - 基于 Apple `CryptoKit` 实现 X25519、`pairCode` SHA-256 / 常量时间 HMAC-SHA256 `proof`、单次 `Extract` + 双向 `Expand` HKDF-SHA256（`KeyC2H`/`KeyH2C`）、AES-256-GCM + AAD + 12B 大端序 Nonce、`ReplayWindow` 与 Swift 6 `actor` `E2EESession`（建连先落盘 `send_epoch += 1` Fail-Closed、重启从非零 `recv_epoch` 恢复置 `lastCounter = UInt64.max`、写盘返回后二次防重入校验、脱敏日志 `[REDACTED]`）。
+    - 100% 跑通 `protocol/test-vectors/e2ee_v1.json` 全部配对派生、双向正向确定性加密/解密与 5 类负向安全向量。
+  - **`PipiStorage` & `PipiStorageTests`**：
+    - 协议化 `SecureStore` / `HostStore` / `PreferencesStore`；生产 `KeychainSecureStore` 强制 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` 且 `kSecAttrSynchronizable = false`（不进 iCloud）；同步提供 `InMemorySecureStore` 供 macOS 宿主零弹窗确定性单测。
+  - **`PipiNetwork` & `PipiNetworkTests`**：
+    - 实现 `PairClient`（`POST /v1/pair/claim` + 本地 ECDH/HKDF 派生落盘）、`RelayDiagnosticsClient`（`GET /healthz` 测 RTT）与 `RelayWSTransport` `actor`（`URLSessionWebSocketTask`、连接代数防竞态、20s Ping/60s 超时、1s→30s 指数退避+Jitter、建连自动 `advanceSendEpoch` + 发 `host.hello` + 按 `lastSeq` 补发 `session.attach`、解析 `HOST_OFFLINE.lastSeenAt`/`UNAUTHORIZED`/`REPLAY_DETECTED` 自动恢复）。
+  - **iOS 26+ SwiftUI App 壳（`ios-app/Pipi/`）**：
+    - `DesignSystem/`：`Assets.xcassets` 11 组 Light/Dark 自适应色彩 Token + `PipiColor`/`PipiTypography`/`PipiSpacing`/`PipiRadius`/`PipiMotion` + `PipiGlass`（原生 `.glassEffect` & `GlassEffectContainer`，支持 `accessibilityReduceTransparency` 实底回退）。
+    - `App/`：`PipiApp`（外观联动 + `.onOpenURL` DeepLink）与 `@Observable @MainActor AppStore`（多机长连接编排、配对/重命名/解绑、脱敏诊断缓冲）。
+    - `Features/Home/`、`Features/Hosts/`、`Features/Settings/`：冷启动首页空态两步扫码引导 + 右上角 `GlassEffectContainer` 融合双入口、独立 `HostsManageView`（在线/离线诊断与 `lastSeenAt`、`epoch` 展示、重试、左滑重命名/解绑）、`QRScannerView`（原生 `VisionKit` `DataScannerViewController` + 底部「粘贴配对链接 / JSON」手动兜底）+ `PairConfirmSheet`、独立 `SettingsView`（6 大极简分组：外观 `跟随系统/浅色/深色`、审批防误触、APNs 隐私边界、安全与 Keychain 隔离态、iOS Doctor `/healthz` 自检、极简三行「关于」与 3 个原生 Sheet）。
+  - **CI 阶段二同步落地**：
+    - `.github/workflows/ci.yml`：`verify-ios` 切换为 `runs-on: xcode-27`，增加 Xcode `>= 27.2` 与 `swiftlint` 工具链校验。
+    - `scripts/verify.sh`：重构 `verify_ios()`（增加非 macOS 保护、CI 强制 `swiftlint`、解除 `Package.swift` 与 `Pipi.xcodeproj` 互斥并同时执行 `swift test` 与 `xcodebuild -project ios-app/Pipi.xcodeproj -scheme Pipi -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`）。
+- **Verification**:
+  - `./scripts/verify.sh base`（密钥扫描、4 个协议 JSON、15 个 Markdown 链接）100% 通过。
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && ./scripts/verify.sh go`（`relay/` & `daemon/` `go vet` / `-race` / `golangci-lint`）100% 通过。
+  - `./scripts/verify.sh ios`：`swiftlint` 36 文件 **0 violations (0 error, 0 warning)**、`swift test` 4 个套件 15 项 `Swift Testing` 用例全绿、`xcodebuild build`（iOS Simulator 26.0+ / Swift 6 严格并发）`Build Succeeded`。
+- **Next Session Notes**:
+  - 认领 **`M1-09`**：在 `ios-app/Package.swift` 新增 `PipiRuntime` 模块（33ms `DeltaCoalescer` actor + 会话流状态机 `SessionStreamReducer`）与 `PipiStorage/DraftStore`（300ms 防抖离线草稿持久化），落地完整 `Home` 工作台（跨主机聚合待审快捷栏含独立审批、单机极简/多机筛选活跃会话列表、白名单目录新建任务 Sheet）以及极简流式 `Chat` 页面与阻塞型 `session.ui_request` 原生弹窗。
 
 ### 2026-12-23 — iOS 5-Page Flat Information Architecture Finalization (`Home` + Independent `Hosts` & `Settings`)
 - **Completed**:

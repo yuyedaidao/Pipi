@@ -26,23 +26,27 @@
    - **禁止使用玻璃材质**：对话消息区、代码块、Plan 审阅正文段落、列表内容区一律使用纯净语义底色，确保长文阅读与深色模式下的极致对比度。
 3. **单手拇指热区优先**：高频动作（发指令 / 插话中止 / 点段落加批注 / 退回修改 / 批准执行）全部收敛在拇指自然可达的底部悬浮区或正文直接点按交互中。
 
-### 2.2 色彩 Token 体系（`PipiColor`）
-默认 **跟随系统深浅色**，设置页支持手动切换，面向用户的外观选项文案统一为 **`跟随系统 / 浅色 / 深色`**（不使用“OLED 深色”等技术术语）。界面主体采用 **中性单色画布（Monochrome）**，仅在主交互和关键状态点缀主题色与语义色：
+### 2.2 色彩 Token 体系（`PipiColor`，系统动态语义色优先）
+默认 **跟随系统深浅色**，设置页支持手动切换，面向用户的外观选项文案统一为 **`跟随系统 / 浅色 / 深色`**（不使用“OLED 深色”等技术术语）。全部背景、表面、文字、分隔线与状态色**优先采用 Apple iOS 系统动态语义色**（自动适配浅/深色、Sheet 升阶 Elevated 层次与高对比度无障碍模式），仅在 `Assets.xcassets` 保留全局主题点缀色 `AccentColor`：
 
-| Token | 浅色（Light） | 深色（Dark） | 用途 |
-| :--- | :--- | :--- | :--- |
-| `bgCanvas` | `#FFFFFF` | `#0B0B0D` | 主画布（Chat、Plan 审阅正文） |
-| `bgSurface` | `#F5F5F7` | `#16161A` | 列表分组面、用户消息气泡、代码块底色 |
-| `bgElevated` | `#FFFFFF` | `#1F1F25` | Sheet、弹出浮层、可折叠工具卡、减透明度实底 |
-| `borderSubtle` | `black @ 6%` | `white @ 8%` | `0.5pt` 极细分隔线与代码块轻描边 |
-| `textPrimary` | `#111114` | `#F2F2F7` | 主正文与标题 |
-| `textSecondary` | `#63636A` | `#9A9AA3` | 时间戳、主机诊断信息、思考摘要、次级标签 |
-| `accent`（主题色） | `#2563EB`（靛青蓝） | `#5B8CFF`（暗色提亮） | 主操作按钮、发送键、选中态、当前焦点 |
-| `semanticPending` | `#D97706`（琥珀） | `#F59E0B` | **Plan 待审批**、阻塞 UI 弹窗、段落批注高亮条 |
-| `semanticSuccess` | `#16A34A`（翡翠绿） | `#22C55E` | 主机在线呼吸点、批准执行、工具执行成功 |
-| `semanticDanger` | `#DC2626`（警示红） | `#EF4444` | 中止（`abort`）、退回警告、错误/离线告警 |
+| Token | 系统语义色映射 | 用途 |
+| :--- | :--- | :--- |
+| `bgCanvas` | `Color(uiColor: .systemBackground)` | 主画布（Chat、Plan 审阅正文） |
+| `bgGroupedCanvas` | `Color(uiColor: .systemGroupedBackground)` | 分组页底层背景 |
+| `bgSurface` | `Color(uiColor: .secondarySystemBackground)` | 卡片、用户消息气泡、代码块底色 |
+| `bgGroupedSurface` | `Color(uiColor: .secondarySystemGroupedBackground)` | 分组内容卡片面 |
+| `bgElevated` | `Color(uiColor: .tertiarySystemBackground)` | 弹出浮层、可折叠工具卡、减透明度实底 |
+| `borderSubtle` | `Color(uiColor: .separator)` | 自适应极细分隔线与代码块轻描边 |
+| `textPrimary` | `Color.primary` | 主正文与标题 |
+| `textSecondary` | `Color.secondary` | 时间戳、主机诊断信息、思考摘要、次级标签 |
+| `accent`（主题色） | `Color.accentColor`（`Assets.xcassets/AccentColor`：Light `#2563EB` / Dark `#5B8CFF`） | 主操作按钮、发送键、选中态、当前焦点 |
+| `semanticPending` | `Color.orange` | **Plan 待审批**、阻塞 UI 弹窗、段落批注高亮条 |
+| `semanticSuccess` | `Color.green` | 主机在线呼吸点、批准执行、工具执行成功 |
+| `semanticDanger` | `Color.red` | 中止（`abort`）、退回警告、错误/离线告警 |
 
-> **铁律**：全部色彩收敛在 `Resources/Assets.xcassets` 与 `DesignSystem/PipiColor.swift` 静态 Token，业务 View **严禁硬编码 `Color(red:...)` 或十六进制色值**。
+> **铁律**：
+> 1. 业务 View **严禁硬编码 `Color(red:...)` 或十六进制色值**，统一引用 `DesignSystem/PipiColor.swift` 静态 Token。
+> 2. **`List`、`NavigationStack` 与 `.sheet` 禁止通过 `.scrollContentBackground(.hidden)`、`.listRowBackground(...)` 或手动覆盖背景来破坏系统原生的分层与 Sheet 升阶背景**；原生 `Toggle` 等控件保持系统默认色彩。
 
 ### 2.3 排版、间距与圆角规范（`PipiTypography` / `PipiSpacing`）
 - **动态字号（Dynamic Type）**：全量基于语义字体阶梯，确保系统字号放大不截断、不重叠：
@@ -53,11 +57,11 @@
   - 间距 4pt 步进：`xs(4) / sm(8) / md(12) / lg(16) / xl(24)`。
   - 悬浮输入栏 / 审批操作栏使用 `.capsule` 或 `.rect(cornerRadius: 24, style: .continuous)`；卡片 `16pt`；代码块 `12pt`；微徽标 `8pt`。
 
-### 2.4 原生 Liquid Glass 使用规范（`DesignSystem/PipiGlass.swift`）
-基于 **iOS 26.0+** 原生 API，在 `DesignSystem` 中封装统一修饰符，收口交互态、形状与无障碍行为：
-- 单个悬浮控件（如悬浮按钮、状态横幅、输入胶囊）：使用 `.glassEffect(.regular.interactive(), in: shape)`（纯展示型横幅省略 `.interactive()`）。
-- 相邻多个悬浮控件（如首页右上角「主机管理 + 设置」融合双按钮、Plan 审阅页底部「退回修改 + 批准执行」双按钮、Chat 顶部状态与中止组合）：统一包裹在 **`GlassEffectContainer(spacing:)`** 中以获得原生液态融合动效。
-- 顶部导航栏与 Toolbar 优先沿用系统原生 iOS 26 玻璃质感，不额外叠加自定义毛玻璃背景造成双重模糊。
+### 2.4 原生 Liquid Glass 与系统控件优先规范（`DesignSystem/PipiGlass.swift`）
+基于 **iOS 26.0+** 原生 API，遵循 **「系统原生控件优先、绝不双重叠加玻璃」** 原则：
+- **导航栏与 Toolbar 红线**：顶部导航栏与工具栏按钮**一律直接使用系统原生 `ToolbarItem` / `ToolbarItemGroup` + 标准 `Button`**（例如首页右上角将「主机管理」与「设置」放入同一个 `ToolbarItemGroup(placement: .topBarTrailing)`，iOS 26 自动渲染单层融合 Liquid Glass 胶囊）。**严禁在 `.toolbar` 内手动嵌套 `.glassEffect` 或 `GlassEffectContainer`**，否则会产生双重玻璃背景。
+- **标准系统控件优先**：内容区按钮统一使用 `.buttonStyle(.bordered / .borderedProminent)` + `.controlSize(...)`；悬浮于内容之上的独立按钮优先使用原生 `.buttonStyle(.glass / .glassProminent)`；空态使用 `ContentUnavailableView`；键值对行使用 `LabeledContent`。
+- **自定义悬浮容器**：仅在脱离系统导航栏的自定义悬浮复合容器（如底部输入胶囊、悬浮「Plan 待审批」横幅、Plan 审阅页底部「退回修改 + 批准执行」双操作栏）使用 `.glassEffect(.regular.interactive(), in: shape)` 或 `GlassEffectContainer(spacing:)`。
 - **无障碍兼容**：统一检查 `@Environment(\.accessibilityReduceTransparency)`，开启减透明度时自动回退为高对比度 `bgElevated` + `borderSubtle` 描边。
 
 ### 2.5 动效与触觉反馈规范
@@ -69,14 +73,14 @@
 
 ### 2.6 五大核心页面布局与交互规格（2 层扁平导航）
 
-> **导航层级约定**：采用对标 Antigravity / ChatGPT 的 **2 层扁平架构**——冷启动直接进入 **`Home`（会话与待审工作台）**，1 步直达 `Chat` 或 `PlanReviewView`；低频的设备运维（`Hosts`）与全局偏好（`Settings`）彻底解耦为两个独立二级页，从首页右上角 **`GlassEffectContainer` 融合双按钮**（`[💻 ● | ⚙️]`）一键进入。
+> **导航层级约定**：采用对标 Antigravity / ChatGPT 的 **2 层扁平架构**——冷启动直接进入 **`Home`（会话与待审工作台）**，1 步直达 `Chat` 或 `PlanReviewView`；低频的设备运维（`Hosts`）与全局偏好（`Settings`）彻底解耦为两个独立二级页，从首页右上角系统原生 **`ToolbarItemGroup(placement: .topBarTrailing)`**（iOS 26 自动融合为单层液态玻璃双按钮）一键进入。
 
 | 页面 | 视觉布局规范 | 关键交互与性能要求 |
 | :--- | :--- | :--- |
-| **1. 工作台首页（`Home`）** | 大标题 `Pipi` + 副标题在线状态 + 右上角 **`GlassEffectContainer` 融合双按钮**（左：主机管理含绿/琥珀状态点；右：独立设置）；**置顶「待审批与交互快捷栏」**（琥珀强调条，**始终跨主机聚合**，显式标注「独立审批」`sessionId == nil`、关联会话 Plan 或阻塞型 UI 弹窗）；下方「活跃会话列表」（按最近活跃倒排，M2 叠加 `终端同步` 徽标）；右下角悬浮玻璃「新建任务」胶囊 | **单机极简、多机自适应聚合**：仅配对 1 台主机时自动隐藏筛选芯片与每行主机副标签；≥ 2 台主机时浮现主机筛选芯片（`全部 / 各主机`）与轻量主机标签；存在离线主机时按需浮现紧凑离线诊断轻条（在线零占位）；**0 台主机空态**直接在首页呈现两步扫码引导（`pipid pair` → 扫码）；「新建任务」Sheet 在多机时支持顶部切换在线主机并联动刷新 `allowed_roots`（M2 叠加 `Plan-Only` 开关） |
+| **1. 工作台首页（`Home`）** | 大标题 `Pipi` + 副标题在线状态 + 右上角系统原生 **`ToolbarItemGroup`** 双按钮（左：主机管理图标叠极简状态点；右：独立设置图标，由系统自动提供单层 Liquid Glass）；**置顶「待审批与交互快捷栏」**（琥珀强调条，**始终跨主机聚合**，显式标注「独立审批」`sessionId == nil`、关联会话 Plan 或阻塞型 UI 弹窗）；下方「活跃会话列表」（按最近活跃倒排，M2 叠加 `终端同步` 徽标）；右下角悬浮玻璃「新建任务」胶囊 | **单机极简、多机自适应聚合**：仅配对 1 台主机时自动隐藏筛选芯片与每行主机副标签；≥ 2 台主机时浮现主机筛选芯片（`全部 / 各主机`）与轻量主机标签；存在离线主机时按需浮现紧凑离线诊断轻条（在线零占位）；**0 台主机空态**直接在首页呈现两步扫码引导（`pipid pair` → 扫码）；「新建任务」Sheet 在多机时支持顶部切换在线主机并联动刷新 `allowed_roots`（M2 叠加 `Plan-Only` 开关） |
 | **2. 极简流式对话页（`Chat`）** | 从 `Home` 1 步直达、返回回 `Home`。**用户消息**右对齐 `bgSurface` 圆角气泡；**Agent 回复**无气泡左对齐通栏排版；思考过程与工具调用默认单行可折叠微胶囊；顶栏保留项目名 + 所属主机与只读上下文占比 + 运行中红色中止键（M2 叠加轻量 Git 改动数胶囊）；悬浮「Plan 待审批」横幅；底部悬浮玻璃输入胶囊（Composer Pill） | 后台 `actor` 33ms 节流合帧；用户一旦上滑浏览历史**绝不抢滚动条**并浮现「回到底部」玻璃小圆钮；代码块排版遵循设置页「横向滚动 / 自动换行」偏好；空闲发 `prompt` / 运行中切 `steer`（M2 叠加 `follow_up`）；离线自动落盘草稿；阻塞型 `session.ui_request` 弹出半屏原生 Sheet；语音复用系统键盘听写 |
 | **3. 纯原生计划审阅页（`PlanReviewView`）** | 从 `Home` 待审栏、Chat 横幅或锁屏 DeepLink 1 步直达。原生导航栏（返回、标题、独立/会话来源与批注计数、刷新）+ 纯原生分块 Markdown 正文（标题/段落/列表/代码块）+ **`:::question` 原生单/多选卡片**（标出 `Recommended`）+ 底部常驻 `GlassEffectContainer` 双操作栏（「退回修改 (N)」与「批准执行」） | **零 WebView，目标打开耗时 <50ms**；轻点任意段落弹出原生批注输入框，已批注段落左侧显示 `3pt` 琥珀竖条与内联批注气泡（支持编辑/删除）；点击「批准执行」遵循设置页防误触二次确认开关（可附备注 `note`）；独立审批与关联会话审批体验一致；`REVIEW_STALE` 保留本地未提交批注并自动刷新；完成或收到 `plannotator.closed` 触发 `.success` 触觉并自动返回；M2 扩展原生 Diff Review |
-| **4. 主机管理与配对（`Hosts`，独立二级页）** | 从首页右上角融合按钮左侧进入；顶部导航返回工作台 + 居中标题 `主机管理` + 右上角玻璃扫码按钮；顶部 E2EE 中继状态条（`443 WSS · 零明文`）+ 全部已配对主机卡片（OS 图标、名称、绿/灰呼吸点、延迟/防休眠态、离线 `HOST_OFFLINE` 详细诊断与上次在线时间、E2EE `epoch` 状态） | 专注设备运维，**不混放全局应用设置**；支持一键跳转该主机筛选后的会话列表、离线主机手动重试探测、左滑重命名/吊销解绑及相机扫码配对 |
+| **4. 主机管理与配对（`Hosts`，独立二级页）** | 从首页右上角系统原生双按钮左侧进入；顶部导航返回工作台 + 居中标题 `主机管理` + 右上角系统原生 `ToolbarItem` 扫码按钮；顶部 E2EE 中继状态条（`443 WSS · 零明文`）+ 全部已配对主机卡片（OS 图标、名称、绿/灰呼吸点、延迟/防休眠态、离线 `HOST_OFFLINE` 详细诊断与上次在线时间、E2EE `epoch` 状态） | 专注设备运维，**不混放全局应用设置**；支持一键跳转该主机筛选后的会话列表、离线主机手动重试探测、左滑重命名/吊销解绑及相机扫码配对 |
 | **5. 应用设置（`Settings`，独立二级页）** | 从首页右上角融合按钮右侧进入；标准原生分组列表，收敛为 **6 大极简分组**：<br>1. **外观与阅读**：外观模式（`跟随系统 / 浅色 / 深色`）、代码块自动换行、触觉反馈开关；<br>2. **审批与交互习惯**：「批准执行」防误触二次确认、工具卡片默认状态（M2 叠加默认 `Plan-Only` 与运行中默认发送行为）；<br>3. **通知与锁屏提醒（APNs）**：推送授权与 `Production`/`Sandbox` 环境、重新注册、脱敏隐私边界说明、3 类事件提醒偏好；<br>4. **安全、设备与本地数据**：本机设备名（可改）与 `deviceId` 短指纹、Keychain 硬件隔离态（不进 iCloud）、可选 Face ID 应用锁、`DraftStore` 离线草稿计数与清空；<br>5. **连接与诊断**：一键中继连通性自检（iOS Doctor 测 `/healthz` RTT）、导出脱敏 `OSLog` 诊断日志；<br>6. **关于**：极简三行等高列表——左侧 `Pipi` / 右侧 `<版本号> (<构建号>) ›`、`问题反馈与建议 ›`、`隐私政策 ›`（不加多余副标题与底部重复注脚） | 全部设置项与全局页面实时联动；点击「关于」三行分别打开原生 Sheet：关于详情（展示完整版本号、构建号、Bundle ID、`Protocol v1` 与加密套件，支持复制环境信息）、问题反馈（GitHub Issues 与脱敏模板复制）、隐私政策（零知识 E2EE、脱敏推送、Keychain 隔离与零第三方埋点承诺） |
 
 ---

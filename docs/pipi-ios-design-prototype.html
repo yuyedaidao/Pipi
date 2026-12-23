@@ -1,0 +1,2450 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pipi iOS 26+ 交互设计原型（v3：5 页完整解耦版）</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* =====================================================================
+       Pipi iOS 26+ 色彩 Token（严格对齐 docs/ios-design.md §2.2）
+       仅作用于 .pipi-screen 内部，不修改宿主 :root 变量
+       ===================================================================== */
+    .pipi-screen[data-theme="light"] {
+      --pipi-bg-canvas: #FFFFFF;
+      --pipi-bg-surface: #F5F5F7;
+      --pipi-bg-elevated: #FFFFFF;
+      --pipi-border-subtle: rgba(0, 0, 0, 0.08);
+      --pipi-text-primary: #111114;
+      --pipi-text-secondary: #63636A;
+      --pipi-accent: #2563EB;
+      --pipi-accent-soft: rgba(37, 99, 235, 0.11);
+      --pipi-pending: #D97706;
+      --pipi-pending-soft: rgba(217, 119, 6, 0.12);
+      --pipi-success: #16A34A;
+      --pipi-success-soft: rgba(22, 163, 74, 0.12);
+      --pipi-danger: #DC2626;
+      --pipi-danger-soft: rgba(220, 38, 38, 0.12);
+
+      --pipi-glass-bg: rgba(255, 255, 255, 0.68);
+      --pipi-glass-border: rgba(255, 255, 255, 0.85);
+      --pipi-glass-outer: rgba(17, 17, 20, 0.09);
+      --pipi-glass-highlight: rgba(255, 255, 255, 0.92);
+      --pipi-glass-shadow: 0 10px 28px rgba(17, 17, 20, 0.11), 0 2px 6px rgba(17, 17, 20, 0.05);
+      --pipi-sheet-scrim: rgba(17, 17, 20, 0.28);
+      --pipi-switch-off: rgba(17, 17, 20, 0.16);
+    }
+
+    .pipi-screen[data-theme="dark"] {
+      --pipi-bg-canvas: #0B0B0D;
+      --pipi-bg-surface: #16161A;
+      --pipi-bg-elevated: #1F1F25;
+      --pipi-border-subtle: rgba(255, 255, 255, 0.09);
+      --pipi-text-primary: #F2F2F7;
+      --pipi-text-secondary: #9A9AA3;
+      --pipi-accent: #5B8CFF;
+      --pipi-accent-soft: rgba(91, 140, 255, 0.16);
+      --pipi-pending: #F59E0B;
+      --pipi-pending-soft: rgba(245, 158, 11, 0.16);
+      --pipi-success: #22C55E;
+      --pipi-success-soft: rgba(34, 197, 94, 0.16);
+      --pipi-danger: #EF4444;
+      --pipi-danger-soft: rgba(239, 68, 68, 0.16);
+
+      --pipi-glass-bg: rgba(31, 31, 38, 0.66);
+      --pipi-glass-border: rgba(255, 255, 255, 0.18);
+      --pipi-glass-outer: rgba(0, 0, 0, 0.55);
+      --pipi-glass-highlight: rgba(255, 255, 255, 0.22);
+      --pipi-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.35);
+      --pipi-sheet-scrim: rgba(0, 0, 0, 0.55);
+      --pipi-switch-off: rgba(255, 255, 255, 0.18);
+    }
+
+    /* iOS 26 原生 Liquid Glass 材质（严格限定悬浮交互层） */
+    .liquid-glass {
+      background: var(--pipi-glass-bg);
+      -webkit-backdrop-filter: blur(22px) saturate(185%);
+      backdrop-filter: blur(22px) saturate(185%);
+      border: 1px solid var(--pipi-glass-border);
+      box-shadow:
+        inset 0 1px 0 var(--pipi-glass-highlight),
+        0 0 0 0.5px var(--pipi-glass-outer),
+        var(--pipi-glass-shadow);
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .liquid-glass-interactive:active {
+      transform: scale(0.97);
+    }
+
+    /* GlassEffectContainer 液态融合容器 */
+    .glass-container {
+      background: var(--pipi-glass-bg);
+      -webkit-backdrop-filter: blur(26px) saturate(195%);
+      backdrop-filter: blur(26px) saturate(195%);
+      border: 1px solid var(--pipi-glass-border);
+      box-shadow:
+        inset 0 1px 0 var(--pipi-glass-highlight),
+        0 0 0 0.5px var(--pipi-glass-outer),
+        var(--pipi-glass-shadow);
+    }
+
+    /* 无障碍减透明度回退 */
+    .pipi-screen[data-reduce-transparency="true"] .liquid-glass,
+    .pipi-screen[data-reduce-transparency="true"] .glass-container {
+      background: var(--pipi-bg-elevated) !important;
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+      border: 1px solid var(--pipi-border-subtle) !important;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14) !important;
+    }
+
+    /* 标注模式：虚线高亮 Liquid Glass 层 */
+    .pipi-screen[data-annotate="true"] .liquid-glass,
+    .pipi-screen[data-annotate="true"] .glass-container {
+      outline: 1.5px dashed var(--pipi-accent);
+      outline-offset: 2px;
+    }
+
+    /* 原生 iOS Switch 开关样式 */
+    .ios-switch {
+      width: 44px;
+      height: 26px;
+      border-radius: 9999px;
+      padding: 2px;
+      transition: background 0.2s ease;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .ios-switch-knob {
+      width: 22px;
+      height: 22px;
+      border-radius: 9999px;
+      background: #FFFFFF;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* iPhone 硬件真机框 */
+    .iphone-frame {
+      width: 390px;
+      height: 812px;
+      border-radius: 52px;
+      padding: 11px;
+      background: linear-gradient(145deg, #2c2c30 0%, #17171a 48%, #26262b 100%);
+      box-shadow:
+        0 28px 65px rgba(0, 0, 0, 0.32),
+        0 6px 18px rgba(0, 0, 0, 0.22),
+        inset 0 0 0 1.5px rgba(255, 255, 255, 0.14);
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .iphone-bezel {
+      width: 100%;
+      height: 100%;
+      border-radius: 42px;
+      overflow: hidden;
+      position: relative;
+      background: var(--pipi-bg-canvas);
+      color: var(--pipi-text-primary);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .pipi-scroll {
+      overflow-y: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .pipi-scroll::-webkit-scrollbar {
+      display: none;
+    }
+
+    @keyframes pipiPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .dot-pulse {
+      animation: pipiPulse 2s ease-in-out infinite;
+    }
+
+    .overview-card {
+      transform-origin: top center;
+    }
+
+    @media (max-width: 440px) {
+      .iphone-frame {
+        width: 100%;
+        max-width: 390px;
+        height: 760px;
+        border-radius: 40px;
+        padding: 8px;
+      }
+      .iphone-bezel {
+        border-radius: 33px;
+      }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 min-h-screen">
+  <div class="max-w-7xl mx-auto px-4 py-5 space-y-5">
+
+    <!-- 顶部控制台 -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-base font-semibold tracking-tight text-[var(--foreground)]">
+              Pipi iOS 26+ 交互原型（v3：5 页完整解耦版）
+            </h1>
+            <span class="px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">
+              Home 首页 + 融合双入口 + 独立 Hosts + 独立 Settings
+            </span>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)] mt-1">
+            设置页所有开关与 Home / Chat / PlanReview 真实联动（试着切换外观、代码换行、批准二次确认、一键中继自检）。
+          </p>
+        </div>
+
+        <!-- 视图 / 主题 / 无障碍控制 -->
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--background)]" role="group" aria-label="视图模式">
+            <button id="btnViewSingle" onclick="setViewMode('single')"
+              class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+              单屏交互
+            </button>
+            <button id="btnViewOverview" onclick="setViewMode('overview')"
+              class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+              5 屏全景
+            </button>
+          </div>
+
+          <div class="inline-flex rounded-lg border border-[var(--border)] p-0.5 bg-[var(--background)]" role="group" aria-label="外观模式">
+            <button id="btnThemeLight" onclick="setPipiTheme('light')"
+              class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+              浅色
+            </button>
+            <button id="btnThemeDark" onclick="setPipiTheme('dark')"
+              class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+              深色
+            </button>
+          </div>
+
+          <button id="btnReduceTrans" onclick="toggleReduceTransparency()"
+            class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] font-medium transition cursor-pointer">
+            减透明度: 关
+          </button>
+
+          <button id="btnAnnotate" onclick="toggleAnnotate()"
+            class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] font-medium transition cursor-pointer">
+            玻璃红线标注: 关
+          </button>
+        </div>
+      </div>
+
+      <!-- 页面导航 + 主机场景切换 -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+        <nav id="pageTabs" class="flex items-center gap-2 overflow-x-auto pb-0.5 text-xs">
+          <button data-page="home" onclick="setPage('home')"
+            class="page-tab px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition cursor-pointer">
+            1. Home 工作台
+          </button>
+          <button data-page="chat" onclick="setPage('chat')"
+            class="page-tab px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition cursor-pointer">
+            2. Chat 对话
+          </button>
+          <button data-page="review" onclick="setPage('review')"
+            class="page-tab px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition cursor-pointer">
+            3. PlanReview 审阅
+          </button>
+          <button data-page="hosts" onclick="setPage('hosts')"
+            class="page-tab px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition cursor-pointer">
+            4. Hosts 主机
+          </button>
+          <button data-page="settings" onclick="setPage('settings')"
+            class="page-tab px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition cursor-pointer">
+            5. Settings 设置
+          </button>
+        </nav>
+
+        <div class="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] p-0.5 bg-[var(--background)] text-xs" role="group" aria-label="模拟主机场景">
+          <span class="px-2 text-[var(--muted-foreground)]">场景:</span>
+          <button id="btnFleetMulti" onclick="setFleetMode('multi')"
+            class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+            多机 (3台)
+          </button>
+          <button id="btnFleetSingle" onclick="setFleetMode('single')"
+            class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+            单机 (1台)
+          </button>
+          <button id="btnFleetEmpty" onclick="setFleetMode('empty')"
+            class="px-2.5 py-1 rounded-md font-medium transition cursor-pointer">
+            空态 (0台)
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主舞台：单屏交互模式 -->
+    <main id="singleStage" class="grid grid-cols-1 lg:grid-cols-[auto_1fr] gap-6 items-start">
+      <div class="flex justify-center">
+        <div id="primaryPhone" class="iphone-frame">
+          <div id="primaryScreen" class="iphone-bezel pipi-screen" data-theme="light" data-reduce-transparency="false" data-annotate="false">
+            <!-- 动态渲染 -->
+          </div>
+        </div>
+      </div>
+
+      <!-- 右侧：当前页面架构说明与真实联动提示 -->
+      <aside class="space-y-4 min-w-0">
+        <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h2 id="specTitle" class="text-sm font-semibold text-[var(--foreground)]"></h2>
+            <span id="specBadge" class="px-2 py-0.5 rounded-full text-xs font-mono bg-[var(--secondary)] text-[var(--secondary-foreground)]"></span>
+          </div>
+          <p id="specSummary" class="text-xs leading-relaxed text-[var(--muted-foreground)]"></p>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div class="rounded-xl border border-[var(--border)] p-3 bg-[var(--background)]">
+              <div class="text-xs font-semibold text-[var(--foreground)] mb-1.5">Liquid Glass 分层位置</div>
+              <ul id="specGlassList" class="text-xs text-[var(--muted-foreground)] space-y-1 list-disc pl-4"></ul>
+            </div>
+            <div class="rounded-xl border border-[var(--border)] p-3 bg-[var(--background)]">
+              <div class="text-xs font-semibold text-[var(--foreground)] mb-1.5">纯净画布区域（禁玻璃）</div>
+              <ul id="specCanvasList" class="text-xs text-[var(--muted-foreground)] space-y-1 list-disc pl-4"></ul>
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-[var(--border)]">
+            <div class="text-xs font-semibold text-[var(--foreground)] mb-2">快捷演示与真实跨页联动</div>
+            <div id="specQuickActions" class="flex flex-wrap gap-2 text-xs"></div>
+          </div>
+        </section>
+
+        <!-- v3 改造亮点 -->
+        <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2.5">
+          <h3 class="text-sm font-semibold text-[var(--foreground)]">v3 解耦亮点（建议重点体验联动）</h3>
+          <div class="text-xs text-[var(--muted-foreground)] leading-relaxed space-y-1.5">
+            <p>1. <strong class="text-[var(--foreground)]">首页右上角 `GlassEffectContainer` 融合双入口</strong>：切回 <code class="font-mono">1. Home 工作台</code>，右上角一枚液态融合胶囊同时收纳 <code class="font-mono">[💻 ●]</code>（主机管理）与 <code class="font-mono">[⚙️]</code>（独立设置），两页彻底解耦。</p>
+            <p>2. <strong class="text-[var(--foreground)]">设置页真实联动全局体验</strong>：在 <code class="font-mono">Settings</code> 中开启/关闭「批准执行防误触确认」→ 去 <code class="font-mono">PlanReview</code> 点「批准执行」可看到是否拉起带备注 note 的确认 Sheet；切换「代码块自动换行」会立刻改变 Chat / PlanReview 代码块排版。</p>
+            <p>3. <strong class="text-[var(--foreground)]">iOS 版 `doctor` 诊断</strong>：在 <code class="font-mono">Settings</code> 底部点击「中继连通性自检」，模拟实测 <code class="font-mono">/healthz</code> 443 WSS 延迟与 APNs 网关就绪态，非常适合 5G + 代理工具排障。</p>
+            <p>4. <strong class="text-[var(--foreground)]">Hosts 页彻底纯粹</strong>：移除了原来的主题卡片，只保留 E2EE 中继态、多机在线/离线诊断、`epoch` 密钥态、扫码添加与设备管理。</p>
+          </div>
+        </section>
+
+        <!-- PipiColor Token 速查卡 -->
+        <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-[var(--foreground)]">PipiColor 语义色板（浅色 / 深色）</h3>
+            <span id="tokenModeLabel" class="text-xs font-mono text-[var(--muted-foreground)]">Light Mode</span>
+          </div>
+          <div id="tokenGrid" class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs"></div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- 5 屏全景模式 -->
+    <section id="overviewStage" class="hidden space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-4 py-2.5 text-xs text-[var(--muted-foreground)] flex flex-wrap items-center justify-between gap-2">
+        <span>v3 五大页面并排总览（Home → Chat → PlanReview → Hosts → Settings）· 点击任意标题切入深度交互。</span>
+        <span class="font-mono">390×812 pt · iOS 26.0+ · GlassEffectContainer</span>
+      </div>
+      <div id="overviewGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5 gap-4"></div>
+    </section>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 原型基础数据
+    // =========================================================================
+    const ALL_HOSTS = [
+      {
+        id: 'macbook',
+        name: 'MacBook-Pro',
+        os: 'macOS',
+        icon: 'laptop',
+        online: true,
+        latency: '24ms',
+        sleepGuard: true,
+        lastSeen: '刚刚',
+        epoch: 'send #14 / recv #12',
+        roots: [
+          { name: 'Pipi', path: '~/Work/Project/2026/Pipi' },
+          { name: 'auth-service', path: '~/Work/Project/2026/auth-service' }
+        ]
+      },
+      {
+        id: 'linux01',
+        name: 'Dev-Linux-01',
+        os: 'Ubuntu 24.04',
+        icon: 'server',
+        online: true,
+        latency: '31ms',
+        sleepGuard: false,
+        lastSeen: '刚刚',
+        epoch: 'send #8 / recv #7',
+        roots: [
+          { name: 'api-gateway', path: '/srv/work/api-gateway' },
+          { name: 'billing-worker', path: '/srv/work/billing-worker' }
+        ]
+      },
+      {
+        id: 'studio',
+        name: 'Studio-Mac',
+        os: 'macOS',
+        icon: 'laptop',
+        online: false,
+        latency: null,
+        sleepGuard: false,
+        lastSeen: '2 小时前',
+        offlineReason: 'HOST_OFFLINE（宿主机已合盖休眠，有 1 条未发送草稿已本地暂存）',
+        draftCount: 1,
+        epoch: 'send #5 / recv #5',
+        roots: [
+          { name: 'docs-site', path: '~/Projects/docs-site' }
+        ]
+      }
+    ];
+
+    const ALL_REVIEWS = [
+      {
+        id: 'rev-standalone',
+        kind: 'standalone',
+        hostId: 'macbook',
+        hostName: 'MacBook-Pro',
+        badge: '独立审批',
+        origin: '终端 Claude Code',
+        title: '重构认证刷新并发锁与宽限期机制',
+        project: 'auth-service',
+        time: '刚刚'
+      },
+      {
+        id: 'rev-session',
+        kind: 'session',
+        hostId: 'macbook',
+        hostName: 'MacBook-Pro',
+        badge: 'Plan 待审批',
+        origin: 'Pipi 会话',
+        title: '登录模块并发风险改造计划',
+        project: 'Pipi',
+        time: '2 分钟前'
+      },
+      {
+        id: 'rev-ui',
+        kind: 'ui_request',
+        hostId: 'linux01',
+        hostName: 'Dev-Linux-01',
+        badge: '阻塞确认弹窗',
+        origin: 'extension_ui_request',
+        title: '确认在测试库执行 0012_refresh_grace.sql？',
+        project: 'api-gateway',
+        time: '4 分钟前'
+      }
+    ];
+
+    const ALL_SESSIONS = [
+      {
+        id: 's1',
+        hostId: 'macbook',
+        hostName: 'MacBook-Pro',
+        project: 'Pipi',
+        path: '~/Work/Project/2026/Pipi',
+        status: 'running',
+        hasPlan: true,
+        terminalSync: false,
+        snippet: '已生成结构化改造方案并触发 Plannotator 审阅，等待批准执行…',
+        time: '11:37'
+      },
+      {
+        id: 's2',
+        hostId: 'linux01',
+        hostName: 'Dev-Linux-01',
+        project: 'api-gateway',
+        path: '/srv/work/api-gateway',
+        status: 'waiting_ui',
+        hasPlan: false,
+        terminalSync: true,
+        snippet: '令牌桶限流迁移脚本待确认，等待回复阻塞弹窗…',
+        time: '11:34'
+      },
+      {
+        id: 's3',
+        hostId: 'macbook',
+        hostName: 'MacBook-Pro',
+        project: 'auth-service',
+        path: '~/Work/Project/2026/auth-service',
+        status: 'idle',
+        hasPlan: false,
+        terminalSync: false,
+        snippet: '已完成并发单测（go test -race ./... 全部通过）。',
+        time: '11:18'
+      },
+      {
+        id: 's4',
+        hostId: 'studio',
+        hostName: 'Studio-Mac',
+        project: 'docs-site',
+        path: '~/Projects/docs-site',
+        status: 'offline_draft',
+        hasPlan: false,
+        terminalSync: false,
+        snippet: '[本地草稿] 补全首页性能指标对比表并更新部署脚本…',
+        time: '2 小时前'
+      }
+    ];
+
+    // =========================================================================
+    // 全局状态（含独立 Settings 页的全部真实可交互配置项）
+    // =========================================================================
+    const state = {
+      viewMode: 'single',
+      page: 'settings',            // 默认先展示刚新增的独立 Settings 页，随时 1 键切回 Home
+      fleetMode: 'multi',
+      selectedHostFilter: 'all',
+      createHostId: 'macbook',
+      createRootIndex: 0,
+      createPlanOnly: true,
+
+      // 外观与无障碍
+      themePreference: 'system',   // 'system' | 'light' | 'dark'
+      theme: 'light',              // 实际渲染主题
+      reduceTransparency: false,
+      annotate: false,
+
+      // Settings 页真实配置状态（跨页联动！）
+      settings: {
+        codeWrap: false,               // 代码块自动换行 vs 横向滚动
+        haptics: true,                 // 触觉反馈开关
+        confirmBeforeApprove: true,    // 「批准执行」防误触二次确认
+        toolDefaultMode: 'collapsed',  // 'collapsed' | 'expand_error'
+        defaultPlanOnly: true,         // M2: 新建任务默认勾选 Plan-Only
+        runningSendMode: 'steer',      // M2: 'steer' | 'follow_up'
+        notifyPlan: true,
+        notifyUI: true,
+        notifyDone: true,
+        apnsEnv: 'Production',
+        apnsLastSync: '今天 11:30',
+        deviceName: 'iPhone 16 Pro',
+        deviceIdShort: 'dev_9a1f…c402',
+        faceIdLock: false,
+        draftCount: 2,
+        draftSize: '4.2 KB',
+        doctorStatus: 'idle',          // 'idle' | 'running' | 'ok'
+        doctorLatency: '26ms'
+      },
+
+      modal: null,                 // null | 'qr' | 'createSession' | 'uiRequest' | 'approveConfirm' | 'renameDevice' | { type: 'comment', blockId }
+      toast: null,
+      toastTimer: null,
+
+      // Chat 状态
+      activeSessionHost: 'MacBook-Pro',
+      activeSessionProject: 'Pipi',
+      chatRunning: true,
+      chatDraft: '',
+      chatHasSavedDraft: false,
+      expandedTools: { t1: false, t2: true },
+      chatMessages: [
+        {
+          id: 'm1',
+          role: 'user',
+          text: '梳理 auth-service 登录刷新 Token 的并发风险，先输出改造计划，别直接改业务代码。',
+          time: '11:36'
+        },
+        {
+          id: 'm2',
+          role: 'assistant',
+          thinking: '已读取 auth/refresh.go 与 store/token_repo.go，发现单用户并发刷新会触发双删导致旧会话误踢…',
+          tools: [
+            { id: 't1', name: 'read', target: 'auth/refresh.go (L1-L186)', status: 'ok', output: '定位 RefreshToken() 缺少 singleflight / 乐观锁，且黑名单写入与新签发非原子操作。' },
+            { id: 't2', name: 'bash', target: 'go test -race ./internal/auth/...', status: 'ok', output: 'PASS ok  auth-service/internal/auth  0.412s (覆盖率 74.2%，缺并发重入用例)' }
+          ],
+          markdown: '已完成 `auth-service` 刷新链路的并发审计。核心风险集中在多设备弱网重试同时携带同一 `refresh_token` 时会触发竞态覆盖。\n\n我已生成结构化改造方案并触发 **Plannotator 审阅**，点击上方横幅即可原生查看计划、逐段批注或批准执行。',
+          codeLang: 'go',
+          code: 'key := fmt.Sprintf("refresh:%s", userID)\nres, err, _ := s.sfGroup.Do(key, func() (any, error) {\n    return s.rotateTokenWithGraceTx(ctx, oldToken, cfg.GraceWindow)\n})',
+          time: '11:37'
+        }
+      ],
+
+      // PlanReview 状态
+      reviewSource: 'standalone',
+      reviewHostName: 'MacBook-Pro',
+      reviewApproved: false,
+      reviewBlocks: [
+        { id: 'b1', kind: 'h1', text: 'Auth Refresh 并发安全改造计划' },
+        { id: 'b2', kind: 'p', text: '当前移动端在 5G 弱网切换时，可能并行发出 2~3 个相同的 RefreshToken 请求。首个请求轮换令牌并吊销旧值后，后续并发请求会立刻收到 401 并触发强制登出。' },
+        { id: 'b3', kind: 'h2', text: '1. 进程内合并 + 15 秒宽限期' },
+        { id: 'b4', kind: 'p', text: '在网关层按 tokenFamilyId 引入 singleflight 合并同节点并发刷新；同时在数据库层为已轮换旧 Token 保留 15 秒只读宽限期，宽限期内重复到达的同一旧 Token 直接幂等返回新签发结果。' },
+        { id: 'b5', kind: 'code', lang: 'sql', text: 'ALTER TABLE refresh_tokens ADD COLUMN replaced_by_id TEXT, ADD COLUMN grace_until INTEGER NOT NULL DEFAULT 0;' },
+        { id: 'b6', kind: 'h2', text: '2. 异常重放熔断与审计日志' },
+        { id: 'b7', kind: 'p', text: '超过 15 秒宽限期后再次收到已轮换旧 Token，判定为疑似窃取重放：立即吊销整个 tokenFamilyId 并写入脱敏审计日志（严禁打印明文 Token）。' }
+      ],
+      reviewComments: {
+        b4: '宽限期建议改成可配置参数（默认 10s，上线后按 P99 重试耗时微调），避免硬编码 15s。'
+      },
+      questionSelected: 'opt1'
+    };
+
+    function getActiveHosts() {
+      if (state.fleetMode === 'empty') return [];
+      if (state.fleetMode === 'single') return [ALL_HOSTS[0]];
+      return ALL_HOSTS;
+    }
+
+    function getActiveReviews() {
+      const ids = new Set(getActiveHosts().map((h) => h.id));
+      return ALL_REVIEWS.filter((r) => ids.has(r.hostId));
+    }
+
+    function getActiveSessions() {
+      const ids = new Set(getActiveHosts().map((h) => h.id));
+      return ALL_SESSIONS.filter((s) => ids.has(s.hostId));
+    }
+
+    const PAGE_SPECS = {
+      home: {
+        title: '1. Home 会话与待审工作台（首页）',
+        badge: 'Features/Home/',
+        summary: '扁平 2 层工作台首页：冷启动 0 跳转直达跨主机聚合「待审批快捷栏」与按活跃时间倒排的「会话列表」。右上角采用原生 GlassEffectContainer 液态融合双按钮，一键直达独立的 Hosts 主机管理与 Settings 全局设置。',
+        glass: ['右上角 GlassEffectContainer 融合双按钮（[💻 ●] 主机管理 + [⚙️] 全局设置）', '右下角悬浮「新建任务」胶囊按钮'],
+        canvas: ['置顶跨主机待审批快捷栏（始终跨主机聚合，防漏审）', '多机筛选芯片与活跃会话列表（单机自动隐藏筛选与主机标签）', '按需浮现的离线主机紧凑诊断条'],
+        actions: [
+          { label: '切单机极简 (1台)', fn: "setFleetMode('single')" },
+          { label: '切多机聚合 (3台)', fn: "setFleetMode('multi')" },
+          { label: '点右上角进入 Hosts →', fn: "setPage('hosts')" },
+          { label: '点右上角进入 Settings →', fn: "setPage('settings')" }
+        ]
+      },
+      chat: {
+        title: '2. Chat 极简流式对话页',
+        badge: 'Features/Chat/',
+        summary: '从首页 1 步直达，返回直接回 Home。用户消息右对齐气泡，Agent 回复无气泡左对齐通栏排版；支持 33ms 合帧、可折叠工具卡、运行中 steer 插话/中止，以及代码块换行与默认发送行为联动 Settings。',
+        glass: ['底部悬浮输入胶囊（Composer Pill）', '顶栏返回键、红色「中止」微胶囊与悬浮「Plan 待审批」横幅', '右下角「回到底部」圆钮'],
+        canvas: ['Edge-to-Edge 对话正文与用户气泡', '可折叠工具卡与等宽代码块（跟随 Settings 换行偏好）'],
+        actions: [
+          { label: '演示阻塞型 ui_request 弹窗', fn: "openModal('uiRequest')" },
+          { label: '切换运行态 / 空闲态', fn: 'toggleChatRunning()' },
+          { label: '去设置切换代码自动换行 →', fn: "setPage('settings')" }
+        ]
+      },
+      review: {
+        title: '3. PlanReviewView 纯原生计划审阅页',
+        badge: 'Features/PlanReview/',
+        summary: 'Pipi 核心护城河：零 WebView、目标打开 <50ms。轻点段落加 Comment 气泡，原生渲染 :::question 卡片。底部 GlassEffectContainer 双操作栏与 Settings「批准执行防误触确认」真实联动：开启时点击批准将弹出可附 note 的二次确认 Sheet。',
+        glass: ['底部常驻 GlassEffectContainer（「退回修改」+「批准执行」）', '顶部导航返回与刷新玻璃圆钮'],
+        canvas: ['全部 Plan 正文、标题层级与代码块（跟随 Settings 换行偏好）', '内联批注气泡与 :::question 单选卡片'],
+        actions: [
+          { label: '给第 1 段添加批注', fn: "openCommentModal('b2')" },
+          { label: '点击「批准执行」测试防误触', fn: 'handleApproveClick()' },
+          { label: '去 Settings 开关防误触确认 →', fn: "setPage('settings')" }
+        ]
+      },
+      hosts: {
+        title: '4. Hosts 主机管理与配对（独立页）',
+        badge: 'Features/Hosts/',
+        summary: '职责彻底纯粹化：移除全局外观设置后，专注承载多主机运维——E2EE 中继状态、各主机在线/离线诊断（HOST_OFFLINE）、持久化 epoch 密钥状态、扫码添加新主机，以及重命名与吊销解绑。',
+        glass: ['左上角返回工作台圆钮与右上角「扫码添加主机」圆钮'],
+        canvas: ['中继状态条、主机详细状态卡、离线诊断详情与 E2EE epoch 信息'],
+        actions: [
+          { label: '打开扫码配对 Sheet', fn: "openModal('qr')" },
+          { label: '返回 Home 工作台 →', fn: "setPage('home')" }
+        ]
+      },
+      settings: {
+        title: '5. Settings 应用设置（独立页）',
+        badge: 'Features/Settings/',
+        summary: '严格对齐 PRD 与架构的 6 大分组：1) 外观与阅读；2) 审批与交互习惯；3) APNs 通知与脱敏隐私边界；4) 本机设备/Keychain/Face ID 锁/离线草稿管理；5) 连接与诊断（iOS Doctor）；6) 关于（版本号与构建号、问题反馈、隐私政策）。',
+        glass: ['顶部返回工作台圆钮（其余 Grouped List 全走纯净语义底色）'],
+        canvas: ['6 大分组设置卡片（bgSurface + borderSubtle）、原生 Switch 开关、诊断状态与关于/反馈/隐私入口'],
+        actions: [
+          { label: '执行一次 iOS Doctor 自检', fn: 'runRelayDoctor()' },
+          { label: '查看「关于 Pipi」详情 Sheet', fn: "openModal('about')" },
+          { label: '查看「问题反馈」Sheet', fn: "openModal('feedback')" },
+          { label: '查看「隐私政策」Sheet', fn: "openModal('privacy')" }
+        ]
+      }
+    };
+
+    const TOKENS = {
+      light: [
+        { name: 'bgCanvas', hex: '#FFFFFF', desc: '主画布' },
+        { name: 'bgSurface', hex: '#F5F5F7', desc: '列表/气泡/代码' },
+        { name: 'bgElevated', hex: '#FFFFFF', desc: '浮层/工具卡' },
+        { name: 'textPrimary', hex: '#111114', desc: '主正文' },
+        { name: 'textSecondary', hex: '#63636A', desc: '次级信息' },
+        { name: 'accent', hex: '#2563EB', desc: '靛青主题色' },
+        { name: 'semanticPending', hex: '#D97706', desc: '待审批/批注' },
+        { name: 'semanticSuccess', hex: '#16A34A', desc: '在线/批准' },
+        { name: 'semanticDanger', hex: '#DC2626', desc: '中止/告警' },
+        { name: 'borderSubtle', hex: 'black @ 6%', desc: '0.5pt 描边', swatch: 'rgba(0,0,0,0.08)' }
+      ],
+      dark: [
+        { name: 'bgCanvas', hex: '#0B0B0D', desc: '深色主画布' },
+        { name: 'bgSurface', hex: '#16161A', desc: '列表/气泡/代码' },
+        { name: 'bgElevated', hex: '#1F1F25', desc: '浮层/工具卡' },
+        { name: 'textPrimary', hex: '#F2F2F7', desc: '主正文' },
+        { name: 'textSecondary', hex: '#9A9AA3', desc: '次级信息' },
+        { name: 'accent', hex: '#5B8CFF', desc: '暗色提亮蓝' },
+        { name: 'semanticPending', hex: '#F59E0B', desc: '待审批/批注' },
+        { name: 'semanticSuccess', hex: '#22C55E', desc: '在线/批准' },
+        { name: 'semanticDanger', hex: '#EF4444', desc: '中止/告警' },
+        { name: 'borderSubtle', hex: 'white @ 8%', desc: '0.5pt 描边', swatch: 'rgba(255,255,255,0.14)' }
+      ]
+    };
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    const ICONS = {
+      qr: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM19 14h2M14 19h2M18 19h3"/></svg>',
+      back: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+      laptop: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>',
+      server: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>',
+      gear: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+      plus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+      chevron: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
+      chevronDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+      send: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+      stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>',
+      comment: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+      check: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+      copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      refresh: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
+      spark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>',
+      arrowDown: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>',
+      lock: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+      shield: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+      bell: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+      activity: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+      mic: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>',
+      alert: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>',
+      info: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
+      feedback: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
+      doc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>'
+    };
+
+    function renderSwitch(on, clickExpr) {
+      return `
+        <button ${clickExpr} role="switch" aria-checked="${on}"
+          class="ios-switch"
+          style="background: ${on ? 'var(--pipi-success)' : 'var(--pipi-switch-off)'};">
+          <span class="ios-switch-knob" style="transform: translateX(${on ? '18px' : '0px'});"></span>
+        </button>
+      `;
+    }
+
+    function renderStatusBar() {
+      return `
+        <div class="relative flex items-center justify-between px-7 pt-3 pb-2 shrink-0 select-none" style="color: var(--pipi-text-primary);">
+          <span class="text-xs font-semibold tracking-tight">14:15</span>
+          <div class="w-[104px] h-[28px] rounded-full bg-black absolute left-1/2 -translate-x-1/2 top-2.5 flex items-center justify-end pr-3">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#1a2234] border border-[#2c3854]"></span>
+          </div>
+          <div class="flex items-center gap-1.5 text-xs font-semibold">
+            <span>5G</span>
+            <span class="inline-flex items-center w-6 h-3 rounded-[4px] p-[1.5px]" style="border: 1px solid var(--pipi-text-primary);">
+              <span class="block h-full w-4/5 rounded-[2px]" style="background: var(--pipi-text-primary);"></span>
+            </span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHomeIndicator() {
+      return `
+        <div class="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 w-32 h-1 rounded-full opacity-35 z-40"
+             style="background: var(--pipi-text-primary);"></div>
+      `;
+    }
+
+    // 首页右上角 GlassEffectContainer 液态融合双按钮（方案 A）
+    function renderHomeTopRightGlass(interactive, hosts, offlineHosts) {
+      const goHosts = interactive ? `onclick="setPage('hosts')"` : '';
+      const goSettings = interactive ? `onclick="setPage('settings')"` : '';
+      const statusColor = hosts.length === 0
+        ? 'var(--pipi-text-secondary)'
+        : (offlineHosts.length > 0 ? 'var(--pipi-pending)' : 'var(--pipi-success)');
+
+      return `
+        <div class="glass-container rounded-full p-1 inline-flex items-center gap-0.5 shrink-0">
+          <button ${goHosts} title="主机管理与扫码配对"
+            class="liquid-glass-interactive h-8 px-2.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+            style="color: var(--pipi-text-primary);">
+            ${ICONS.laptop}
+            <span class="w-2 h-2 rounded-full" style="background: ${statusColor};"></span>
+          </button>
+          <span class="w-[1px] h-4 opacity-20" style="background: var(--pipi-text-primary);"></span>
+          <button ${goSettings} title="应用设置"
+            class="liquid-glass-interactive h-8 w-8 rounded-full inline-flex items-center justify-center cursor-pointer"
+            style="color: var(--pipi-text-primary);">
+            ${ICONS.gear}
+          </button>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 页面 1：Home 会话与待审工作台（首页）
+    // =========================================================================
+    function renderHomeScreen(interactive) {
+      const hosts = getActiveHosts();
+      const isMulti = hosts.length >= 2;
+      const onlineCount = hosts.filter((h) => h.online).length;
+      const offlineHosts = hosts.filter((h) => !h.online);
+      const goHosts = interactive ? `onclick="setPage('hosts')"` : '';
+      const clickQR = interactive ? `onclick="openModal('qr')"` : '';
+      const clickCreate = interactive ? `onclick="openCreateModal()"` : '';
+
+      // 首次空态（0 台主机）
+      if (hosts.length === 0) {
+        return `
+          ${renderStatusBar()}
+          <div class="px-5 pt-1.5 pb-3 flex items-center justify-between gap-2 shrink-0">
+            <div>
+              <div class="text-2xl font-bold tracking-tight" style="color: var(--pipi-text-primary);">Pipi</div>
+              <div class="text-xs" style="color: var(--pipi-text-secondary);">尚未配对主机</div>
+            </div>
+            ${renderHomeTopRightGlass(interactive, hosts, offlineHosts)}
+          </div>
+          <div class="flex-1 flex flex-col items-center justify-center px-6 text-center pb-10">
+            <div class="w-14 h-14 rounded-2xl flex items-center justify-center mb-4"
+                 style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">
+              ${ICONS.qr}
+            </div>
+            <h2 class="text-base font-semibold mb-1.5" style="color: var(--pipi-text-primary);">两步开启移动审批与遥控</h2>
+            <p class="text-xs leading-relaxed mb-5" style="color: var(--pipi-text-secondary);">
+              零配置 443 WSS 端到端加密，与代理工具零冲突。配对完成后此页即自动变为会话与审批工作台。
+            </p>
+            <div class="w-full rounded-2xl p-4 text-left space-y-3" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <div class="flex items-start gap-2.5">
+                <span class="w-5 h-5 rounded-full text-xs font-semibold flex items-center justify-center shrink-0" style="background: var(--pipi-accent); color: #fff;">1</span>
+                <div class="text-xs leading-relaxed flex-1">
+                  <div class="font-medium" style="color: var(--pipi-text-primary);">在电脑终端启动配对</div>
+                  <code class="font-mono block mt-1 px-2.5 py-1.5 rounded-lg" style="background: var(--pipi-bg-canvas); color: var(--pipi-text-secondary); border: 1px solid var(--pipi-border-subtle);">$ pipid pair</code>
+                </div>
+              </div>
+              <div class="flex items-start gap-2.5">
+                <span class="w-5 h-5 rounded-full text-xs font-semibold flex items-center justify-center shrink-0" style="background: var(--pipi-accent); color: #fff;">2</span>
+                <div class="text-xs leading-relaxed">
+                  <div class="font-medium" style="color: var(--pipi-text-primary);">扫描一次性 E2EE 二维码</div>
+                  <div style="color: var(--pipi-text-secondary);">本地生成 X25519 密钥入 Keychain，自动注册锁屏通知</div>
+                </div>
+              </div>
+            </div>
+            <button ${clickQR} class="mt-5 px-6 h-11 rounded-full text-xs font-semibold text-white cursor-pointer"
+                    style="background: var(--pipi-accent);">
+              扫码添加第一台主机
+            </button>
+          </div>
+          ${renderHomeIndicator()}
+        `;
+      }
+
+      const reviews = getActiveReviews();
+      const allSessions = getActiveSessions();
+      const filterId = isMulti ? state.selectedHostFilter : 'all';
+      const visibleSessions = filterId === 'all'
+        ? allSessions
+        : allSessions.filter((s) => s.hostId === filterId);
+
+      const subtitleHtml = isMulti
+        ? `<span class="w-2 h-2 rounded-full dot-pulse shrink-0" style="background: var(--pipi-success);"></span>
+           <span>${onlineCount}/${hosts.length} 台主机在线 · E2EE</span>`
+        : `<span class="w-2 h-2 rounded-full dot-pulse shrink-0" style="background: var(--pipi-success);"></span>
+           <span>${escapeHtml(hosts[0].name)} · E2EE ${hosts[0].latency}</span>`;
+
+      const offlineBannerHtml = offlineHosts.length > 0 ? `
+        <div ${goHosts} class="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer transition active:scale-[0.99]"
+             style="background: var(--pipi-danger-soft); color: var(--pipi-danger); border: 1px solid rgba(220,38,38,0.22);">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="shrink-0">${ICONS.alert}</span>
+            <span class="truncate font-medium">${escapeHtml(offlineHosts[0].name)} 已离线（${escapeHtml(offlineHosts[0].lastSeen)}）· 1 条草稿</span>
+          </div>
+          <span class="shrink-0 font-semibold">诊断 ›</span>
+        </div>
+      ` : '';
+
+      const reviewsHtml = reviews.map((r) => {
+        if (r.kind === 'standalone') {
+          const click = interactive ? `onclick="openReview('standalone', '${escapeHtml(r.hostName)}')"` : '';
+          return `
+            <div ${click} class="rounded-2xl p-3.5 cursor-pointer transition active:scale-[0.99]"
+                 style="background: var(--pipi-pending-soft); border: 1px solid rgba(217,119,6,0.28);">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="px-2 py-0.5 rounded-md text-xs font-semibold shrink-0" style="background: var(--pipi-pending); color: #fff;">
+                    独立审批
+                  </span>
+                  ${isMulti ? `<span class="text-xs font-mono truncate" style="color: var(--pipi-text-secondary);">${escapeHtml(r.hostName)}</span>` : ''}
+                </div>
+                <span class="text-xs shrink-0" style="color: var(--pipi-text-secondary);">${escapeHtml(r.origin)}</span>
+              </div>
+              <div class="text-sm font-semibold leading-snug" style="color: var(--pipi-text-primary);">
+                ${escapeHtml(r.title)}
+              </div>
+              <div class="mt-1.5 flex items-center justify-between text-xs" style="color: var(--pipi-text-secondary);">
+                <span class="font-mono">${escapeHtml(r.project)} · ${Object.keys(state.reviewComments).length} 条批注</span>
+                <span class="font-semibold inline-flex items-center gap-0.5" style="color: var(--pipi-pending);">审阅 ${ICONS.chevron}</span>
+              </div>
+            </div>
+          `;
+        }
+        if (r.kind === 'session') {
+          const click = interactive ? `onclick="openReview('session', '${escapeHtml(r.hostName)}')"` : '';
+          return `
+            <div ${click} class="rounded-2xl px-3.5 py-3 cursor-pointer transition active:scale-[0.99] flex items-center justify-between gap-2"
+                 style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle); border-left: 3px solid var(--pipi-pending);">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 text-xs">
+                  <span class="font-semibold" style="color: var(--pipi-pending);">Plan 待审批 · ${escapeHtml(r.project)}</span>
+                  ${isMulti ? `<span class="font-mono" style="color: var(--pipi-text-secondary);">· ${escapeHtml(r.hostName)}</span>` : ''}
+                </div>
+                <div class="text-sm font-medium truncate mt-0.5" style="color: var(--pipi-text-primary);">${escapeHtml(r.title)}</div>
+              </div>
+              <span class="shrink-0" style="color: var(--pipi-pending);">${ICONS.chevron}</span>
+            </div>
+          `;
+        }
+        const click = interactive ? `onclick="openSessionChat('${escapeHtml(r.hostName)}', '${escapeHtml(r.project)}', true)"` : '';
+        return `
+          <div ${click} class="rounded-2xl px-3.5 py-3 cursor-pointer transition active:scale-[0.99] flex items-center justify-between gap-2"
+               style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 text-xs">
+                <span class="font-semibold" style="color: var(--pipi-accent);">阻塞确认弹窗</span>
+                ${isMulti ? `<span class="font-mono" style="color: var(--pipi-text-secondary);">· ${escapeHtml(r.hostName)}</span>` : ''}
+              </div>
+              <div class="text-xs truncate mt-0.5" style="color: var(--pipi-text-primary);">${escapeHtml(r.title)}</div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full text-xs font-semibold shrink-0" style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">处理</span>
+          </div>
+        `;
+      }).join('');
+
+      const hostChipsHtml = isMulti ? `
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
+          <button ${interactive ? `onclick="setHostFilter('all')"` : ''}
+            class="px-2.5 py-1 rounded-full font-medium whitespace-nowrap cursor-pointer transition"
+            style="${filterId === 'all' ? 'background: var(--pipi-text-primary); color: var(--pipi-bg-canvas);' : 'background: var(--pipi-bg-surface); color: var(--pipi-text-secondary);'}">
+            全部 (${allSessions.length})
+          </button>
+          ${hosts.map((h) => {
+            const cnt = allSessions.filter((s) => s.hostId === h.id).length;
+            const active = filterId === h.id;
+            return `
+              <button ${interactive ? `onclick="setHostFilter('${h.id}')"` : ''}
+                class="px-2.5 py-1 rounded-full font-medium whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5"
+                style="${active ? 'background: var(--pipi-text-primary); color: var(--pipi-bg-canvas);' : 'background: var(--pipi-bg-surface); color: var(--pipi-text-secondary);'}">
+                <span class="w-1.5 h-1.5 rounded-full" style="background: ${h.online ? 'var(--pipi-success)' : 'var(--pipi-text-secondary)'};"></span>
+                <span>${escapeHtml(h.name)} (${cnt})</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : '';
+
+      const sessionsHtml = visibleSessions.map((s) => {
+        const click = interactive ? `onclick="openSessionChat('${escapeHtml(s.hostName)}', '${escapeHtml(s.project)}', false)"` : '';
+        const dotColor = s.status === 'running' ? 'var(--pipi-accent)'
+          : s.status === 'waiting_ui' ? 'var(--pipi-pending)'
+          : s.status === 'offline_draft' ? 'var(--pipi-text-secondary)'
+          : 'var(--pipi-success)';
+        const pulseCls = (s.status === 'running' || s.status === 'waiting_ui') ? 'dot-pulse' : '';
+
+        return `
+          <div ${click} class="rounded-2xl p-3.5 cursor-pointer transition active:scale-[0.99]"
+               style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle); ${s.status === 'offline_draft' ? 'opacity: 0.84;' : ''}">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full ${pulseCls} shrink-0" style="background: ${dotColor};"></span>
+                <span class="text-sm font-semibold truncate" style="color: var(--pipi-text-primary);">${escapeHtml(s.project)}</span>
+                ${s.terminalSync ? `<span class="px-1.5 py-0.5 rounded-md text-xs font-medium shrink-0" style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">终端同步</span>` : ''}
+                ${s.hasPlan ? `<span class="px-1.5 py-0.5 rounded-md text-xs font-medium shrink-0" style="background: var(--pipi-pending-soft); color: var(--pipi-pending);">待审</span>` : ''}
+              </div>
+              <span class="text-xs shrink-0" style="color: var(--pipi-text-secondary);">${escapeHtml(s.time)}</span>
+            </div>
+            <p class="text-xs mt-1.5 line-clamp-2 leading-relaxed m-0" style="color: var(--pipi-text-secondary);">
+              ${escapeHtml(s.snippet)}
+            </p>
+            ${isMulti ? `
+              <div class="mt-2 flex items-center justify-between text-xs" style="color: var(--pipi-text-secondary);">
+                <span class="font-mono px-2 py-0.5 rounded-md" style="background: var(--pipi-bg-canvas); border: 1px solid var(--pipi-border-subtle);">${escapeHtml(s.hostName)}</span>
+                <span class="font-mono truncate ml-2 opacity-80">${escapeHtml(s.path)}</span>
+              </div>
+            ` : `
+              <div class="mt-1.5 text-xs font-mono truncate opacity-75" style="color: var(--pipi-text-secondary);">
+                ${escapeHtml(s.path)}
+              </div>
+            `}
+          </div>
+        `;
+      }).join('');
+
+      return `
+        ${renderStatusBar()}
+        <!-- 首页顶栏：大标题 Pipi + 右上角 GlassEffectContainer 融合双按钮 -->
+        <div class="px-5 pt-1.5 pb-3 flex items-center justify-between gap-2 shrink-0">
+          <div class="min-w-0">
+            <div class="text-2xl font-bold tracking-tight" style="color: var(--pipi-text-primary);">Pipi</div>
+            <button ${goHosts} class="mt-0.5 inline-flex items-center gap-1.5 text-xs cursor-pointer" style="color: var(--pipi-text-secondary);">
+              ${subtitleHtml}
+            </button>
+          </div>
+          ${renderHomeTopRightGlass(interactive, hosts, offlineHosts)}
+        </div>
+
+        <div class="flex-1 pipi-scroll px-4 pb-24 space-y-4">
+          ${offlineBannerHtml}
+
+          <section class="space-y-2">
+            <div class="flex items-center justify-between px-1">
+              <span class="text-xs font-semibold tracking-wide" style="color: var(--pipi-pending);">
+                待审批与交互 · ${reviews.length}
+              </span>
+              <span class="text-xs" style="color: var(--pipi-text-secondary);">
+                ${isMulti ? '跨主机聚合' : '毫秒直达'}
+              </span>
+            </div>
+            ${reviewsHtml}
+          </section>
+
+          <section class="space-y-2.5">
+            <div class="flex items-center justify-between px-1">
+              <span class="text-xs font-semibold tracking-wide" style="color: var(--pipi-text-secondary);">
+                会话列表 · ${visibleSessions.length}
+              </span>
+              <span class="text-xs" style="color: var(--pipi-text-secondary);">按最近活跃</span>
+            </div>
+            ${hostChipsHtml}
+            <div class="space-y-2.5">
+              ${sessionsHtml}
+            </div>
+          </section>
+        </div>
+
+        <button ${clickCreate}
+          class="liquid-glass liquid-glass-interactive absolute right-4 bottom-7 h-12 px-4 rounded-full inline-flex items-center gap-2 text-xs font-semibold z-20 cursor-pointer"
+          style="color: var(--pipi-accent);">
+          ${ICONS.plus}
+          <span>新建任务</span>
+        </button>
+
+        ${renderHomeIndicator()}
+      `;
+    }
+
+    // =========================================================================
+    // 页面 2：Chat 极简流式对话页（与 Settings 代码换行/发送模式联动）
+    // =========================================================================
+    function renderChatScreen(interactive) {
+      const backHome = interactive ? `onclick="setPage('home')"` : '';
+      const goReview = interactive ? `onclick="openReview('session', '${escapeHtml(state.activeSessionHost)}')"` : '';
+      const toggleAbort = interactive ? `onclick="toggleChatRunning()"` : '';
+      const sendHandler = interactive ? `onsubmit="sendChatMessage(event)"` : 'onsubmit="return false"';
+      const inputChange = interactive ? `oninput="onChatDraftInput(this.value)"` : '';
+      const codePreClass = state.settings.codeWrap
+        ? 'p-3 text-xs font-mono whitespace-pre-wrap break-all leading-relaxed m-0'
+        : 'p-3 text-xs font-mono overflow-x-auto leading-relaxed m-0';
+      const runModeText = state.settings.runningSendMode === 'follow_up' ? '排队追问 (follow_up)' : '立即插话 (steer)';
+      const runBtnText = state.settings.runningSendMode === 'follow_up' ? '排队' : '插话';
+
+      const msgsHtml = state.chatMessages.map((m) => {
+        if (m.role === 'user') {
+          return `
+            <div class="flex flex-col items-end">
+              <div class="max-w-[82%] px-3.5 py-2.5 rounded-[20px] rounded-br-[6px] text-[13.5px] leading-relaxed"
+                   style="background: var(--pipi-bg-surface); color: var(--pipi-text-primary);">
+                ${escapeHtml(m.text)}
+              </div>
+              <span class="text-xs mt-1 px-1" style="color: var(--pipi-text-secondary);">${escapeHtml(m.time)}</span>
+            </div>
+          `;
+        }
+
+        const toolsHtml = (m.tools || []).map((t) => {
+          const isOpen = !!state.expandedTools[t.id];
+          const clickTool = interactive ? `onclick="toggleTool('${t.id}')"` : '';
+          return `
+            <div class="rounded-xl overflow-hidden" style="background: var(--pipi-bg-elevated); border: 1px solid var(--pipi-border-subtle);">
+              <button ${clickTool} class="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer text-left">
+                <span class="flex items-center gap-2 min-w-0">
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--pipi-success);"></span>
+                  <span class="font-mono font-semibold" style="color: var(--pipi-text-primary);">${escapeHtml(t.name)}</span>
+                  <span class="font-mono truncate" style="color: var(--pipi-text-secondary);">${escapeHtml(t.target)}</span>
+                </span>
+                <span style="color: var(--pipi-text-secondary);">${isOpen ? ICONS.chevronDown : ICONS.chevron}</span>
+              </button>
+              ${isOpen ? `
+                <div class="px-3 py-2 text-xs leading-relaxed font-mono"
+                     style="border-top: 1px solid var(--pipi-border-subtle); background: var(--pipi-bg-surface); color: var(--pipi-text-secondary);">
+                  ${escapeHtml(t.output)}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+
+        const codeHtml = m.code ? `
+          <div class="rounded-xl overflow-hidden mt-2.5" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+            <div class="px-3 py-1.5 flex items-center justify-between text-xs" style="border-bottom: 1px solid var(--pipi-border-subtle); color: var(--pipi-text-secondary);">
+              <span class="font-mono">${escapeHtml(m.codeLang || 'text')}${state.settings.codeWrap ? ' · 自动换行' : ''}</span>
+              <button ${interactive ? `onclick="showToast('已复制代码块到剪贴板')"` : ''} class="inline-flex items-center gap-1 cursor-pointer hover:opacity-80">
+                ${ICONS.copy} <span>复制</span>
+              </button>
+            </div>
+            <pre class="${codePreClass}" style="color: var(--pipi-text-primary);"><code>${escapeHtml(m.code)}</code></pre>
+          </div>
+        ` : '';
+
+        return `
+          <div class="space-y-2.5">
+            ${m.thinking ? `
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs"
+                   style="background: var(--pipi-bg-surface); color: var(--pipi-text-secondary);">
+                <span style="color: var(--pipi-accent);">${ICONS.spark}</span>
+                <span class="truncate max-w-[300px]">${escapeHtml(m.thinking)}</span>
+              </div>
+            ` : ''}
+            ${toolsHtml ? `<div class="space-y-1.5">${toolsHtml}</div>` : ''}
+            <div class="text-[14px] leading-[1.62] whitespace-pre-line" style="color: var(--pipi-text-primary);">
+              ${escapeHtml(m.markdown).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code class="font-mono text-xs px-1 py-0.5 rounded" style="background:var(--pipi-bg-surface);">$1</code>')}
+            </div>
+            ${codeHtml}
+          </div>
+        `;
+      }).join('');
+
+      return `
+        ${renderStatusBar()}
+        <div class="px-3.5 pt-1 pb-2 flex items-center justify-between gap-2 shrink-0" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+          <button ${backHome} class="liquid-glass liquid-glass-interactive h-9 w-9 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
+                  style="color: var(--pipi-text-primary);">
+            ${ICONS.back}
+          </button>
+          <div class="min-w-0 flex-1 text-center">
+            <div class="text-sm font-semibold truncate flex items-center justify-center gap-1.5" style="color: var(--pipi-text-primary);">
+              <span class="w-2 h-2 rounded-full ${state.chatRunning ? 'dot-pulse' : ''}" style="background: ${state.chatRunning ? 'var(--pipi-accent)' : 'var(--pipi-success)'};"></span>
+              ${escapeHtml(state.activeSessionProject)}
+            </div>
+            <div class="text-xs font-mono truncate" style="color: var(--pipi-text-secondary);">
+              ${escapeHtml(state.activeSessionHost)} · 上下文 42%
+            </div>
+          </div>
+          ${state.chatRunning ? `
+            <button ${toggleAbort} class="liquid-glass liquid-glass-interactive h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer shrink-0"
+                    style="color: var(--pipi-danger);">
+              ${ICONS.stop}
+              <span>中止</span>
+            </button>
+          ` : `
+            <button ${interactive ? `onclick="openModal('uiRequest')"` : ''} class="liquid-glass liquid-glass-interactive h-9 px-2.5 rounded-full text-xs font-medium cursor-pointer shrink-0"
+                    style="color: var(--pipi-accent);">
+              弹窗演示
+            </button>
+          `}
+        </div>
+
+        <div class="px-3.5 pt-2.5 shrink-0 z-10">
+          <button ${goReview}
+            class="liquid-glass liquid-glass-interactive w-full px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full dot-pulse shrink-0" style="background: var(--pipi-pending);"></span>
+              <div class="min-w-0">
+                <div class="text-xs font-semibold" style="color: var(--pipi-pending);">Plan 待审批 · 点击毫秒直达审阅</div>
+                <div class="text-xs truncate" style="color: var(--pipi-text-secondary);">重构认证刷新并发锁与宽限期机制</div>
+              </div>
+            </div>
+            <span style="color: var(--pipi-pending);">${ICONS.chevron}</span>
+          </button>
+        </div>
+
+        <div id="${interactive ? 'chatScrollBox' : ''}" class="flex-1 pipi-scroll px-4 pt-4 pb-28 space-y-5">
+          ${msgsHtml}
+          ${state.chatRunning ? `
+            <div class="flex items-center gap-2 text-xs" style="color: var(--pipi-text-secondary);">
+              <span class="w-2 h-2 rounded-full dot-pulse" style="background: var(--pipi-accent);"></span>
+              <span>等待 Plannotator 审批放行，期间支持 ${runModeText}…</span>
+            </div>
+          ` : ''}
+        </div>
+
+        <button ${interactive ? `onclick="scrollChatBottom()"` : ''} title="回到底部"
+          class="liquid-glass liquid-glass-interactive absolute right-4 bottom-[86px] w-9 h-9 rounded-full flex items-center justify-center z-20 cursor-pointer"
+          style="color: var(--pipi-text-primary);">
+          ${ICONS.arrowDown}
+        </button>
+
+        <div class="absolute left-3 right-3 bottom-6 z-20">
+          ${state.chatHasSavedDraft ? `
+            <div class="mb-1.5 px-3 flex items-center justify-between text-xs">
+              <span style="color: var(--pipi-pending);">● 草稿已自动本地保存（DraftStore）</span>
+            </div>
+          ` : ''}
+          <form ${sendHandler} class="liquid-glass rounded-[24px] px-3 py-2 flex items-center gap-2">
+            <input type="text" value="${escapeHtml(state.chatDraft)}" ${inputChange}
+              placeholder="${state.chatRunning ? `运行中：输入${runModeText}…` : '向 Pi 发送指令（系统键盘听写）…'}"
+              class="flex-1 bg-transparent text-xs outline-none px-1.5 py-1 min-w-0"
+              style="color: var(--pipi-text-primary);" />
+            <span class="p-1.5 opacity-65" title="复用 iOS 系统键盘听写" style="color: var(--pipi-text-secondary);">${ICONS.mic}</span>
+            <button type="submit"
+              class="h-8 px-3 rounded-full inline-flex items-center gap-1 text-xs font-semibold text-white cursor-pointer shrink-0"
+              style="background: ${state.chatRunning ? 'var(--pipi-pending)' : 'var(--pipi-accent)'};">
+              ${ICONS.send}
+              <span>${state.chatRunning ? runBtnText : '发送'}</span>
+            </button>
+          </form>
+        </div>
+
+        ${renderHomeIndicator()}
+      `;
+    }
+
+    // =========================================================================
+    // 页面 3：PlanReviewView 纯原生计划审阅页
+    // =========================================================================
+    function renderReviewScreen(interactive) {
+      const backHome = interactive ? `onclick="setPage('home')"` : '';
+      const refreshFn = interactive ? `onclick="showToast('已校验 planRevision，当前为最新版本')"` : '';
+      const commentCount = Object.keys(state.reviewComments).length;
+      const codePreClass = state.settings.codeWrap
+        ? 'p-3 text-xs font-mono whitespace-pre-wrap break-all leading-relaxed m-0'
+        : 'p-3 text-xs font-mono overflow-x-auto leading-relaxed m-0';
+
+      const blocksHtml = state.reviewBlocks.map((b) => {
+        const comment = state.reviewComments[b.id];
+        const clickBlock = interactive ? `onclick="openCommentModal('${b.id}')"` : '';
+
+        if (b.kind === 'h1') {
+          return `<h1 class="text-[20px] font-bold tracking-tight leading-snug pt-1" style="color: var(--pipi-text-primary);">${escapeHtml(b.text)}</h1>`;
+        }
+        if (b.kind === 'h2') {
+          return `<h2 class="text-[16px] font-semibold leading-snug pt-2" style="color: var(--pipi-text-primary);">${escapeHtml(b.text)}</h2>`;
+        }
+        if (b.kind === 'code') {
+          return `
+            <div class="rounded-xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <div class="px-3 py-1.5 flex items-center justify-between text-xs" style="border-bottom: 1px solid var(--pipi-border-subtle); color: var(--pipi-text-secondary);">
+                <span class="font-mono">${escapeHtml(b.lang)}${state.settings.codeWrap ? ' · 自动换行' : ' · 横滑'}</span>
+                <button ${interactive ? `onclick="showToast('已复制 SQL 迁移片段')"` : ''} class="inline-flex items-center gap-1 cursor-pointer">
+                  ${ICONS.copy} <span>复制</span>
+                </button>
+              </div>
+              <pre class="${codePreClass}" style="color: var(--pipi-text-primary);"><code>${escapeHtml(b.text)}</code></pre>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="group relative">
+            <div ${clickBlock}
+              class="rounded-xl py-2 transition cursor-pointer ${comment ? 'pl-3 pr-2.5' : 'px-1.5 hover:opacity-90'}"
+              style="${comment ? 'border-left: 3px solid var(--pipi-pending); background: var(--pipi-pending-soft);' : ''}">
+              <p class="text-[14px] leading-[1.64] m-0" style="color: var(--pipi-text-primary);">
+                ${escapeHtml(b.text)}
+              </p>
+              ${!comment && interactive ? `
+                <div class="mt-1 inline-flex items-center gap-1 text-xs opacity-60 group-hover:opacity-100" style="color: var(--pipi-text-secondary);">
+                  ${ICONS.comment} <span>轻点此段添加批注</span>
+                </div>
+              ` : ''}
+            </div>
+
+            ${comment ? `
+              <div class="mt-1.5 ml-3 rounded-xl px-3 py-2 flex items-start justify-between gap-2 text-xs"
+                   style="background: var(--pipi-bg-surface); border: 1px solid rgba(217,119,6,0.32);">
+                <div class="min-w-0 leading-relaxed">
+                  <div class="font-semibold mb-0.5 flex items-center gap-1" style="color: var(--pipi-pending);">
+                    ${ICONS.comment} <span>我的批注</span>
+                  </div>
+                  <div style="color: var(--pipi-text-primary);">${escapeHtml(comment)}</div>
+                </div>
+                ${interactive ? `
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button onclick="openCommentModal('${b.id}')" class="font-medium cursor-pointer" style="color: var(--pipi-accent);">编辑</button>
+                    <button onclick="deleteComment('${b.id}')" class="font-medium cursor-pointer" style="color: var(--pipi-danger);">删</button>
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+
+      const qOptions = [
+        { id: 'opt1', title: '保留 10s~15s 宽限期并幂等返回新 Token', rec: true, sub: '弱网并发体验最佳，配合重放熔断保证安全' },
+        { id: 'opt2', title: '严格一次性轮换（不设宽限期）', rec: false, sub: '并发刷新直接 401，需客户端自建全局串行锁' }
+      ];
+
+      const questionCard = `
+        <div class="rounded-2xl p-3.5 space-y-2.5" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-2 py-0.5 rounded-md text-xs font-mono font-semibold" style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">:::question</span>
+            <span class="text-xs" style="color: var(--pipi-text-secondary);">单选确认</span>
+          </div>
+          <div class="text-sm font-semibold" style="color: var(--pipi-text-primary);">
+            弱网并发 RefreshToken 的处理策略？
+          </div>
+          <div class="space-y-2">
+            ${qOptions.map((opt) => {
+              const selected = state.questionSelected === opt.id;
+              const clickOpt = interactive ? `onclick="selectQuestion('${opt.id}')"` : '';
+              return `
+                <button ${clickOpt} class="w-full text-left p-3 rounded-xl transition cursor-pointer flex items-start gap-2.5"
+                  style="background: var(--pipi-bg-canvas); border: 1.5px solid ${selected ? 'var(--pipi-accent)' : 'var(--pipi-border-subtle)'};">
+                  <span class="w-4 h-4 mt-0.5 rounded-full flex items-center justify-center shrink-0"
+                        style="border: 1.5px solid ${selected ? 'var(--pipi-accent)' : 'var(--pipi-text-secondary)'}; background: ${selected ? 'var(--pipi-accent)' : 'transparent'};">
+                    ${selected ? '<span class="w-1.5 h-1.5 rounded-full bg-white"></span>' : ''}
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-xs font-semibold" style="color: var(--pipi-text-primary);">${escapeHtml(opt.title)}</span>
+                      ${opt.rec ? `<span class="px-1.5 py-0.5 rounded text-xs font-medium" style="background: var(--pipi-success-soft); color: var(--pipi-success);">Recommended</span>` : ''}
+                    </div>
+                    <div class="text-xs mt-0.5 leading-relaxed" style="color: var(--pipi-text-secondary);">${escapeHtml(opt.sub)}</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+
+      return `
+        ${renderStatusBar()}
+        <div class="px-3.5 pt-1 pb-2.5 flex items-center justify-between gap-2 shrink-0" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+          <button ${backHome} class="liquid-glass liquid-glass-interactive h-9 w-9 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
+                  style="color: var(--pipi-text-primary);">
+            ${ICONS.back}
+          </button>
+          <div class="min-w-0 flex-1 text-center">
+            <div class="text-sm font-semibold truncate" style="color: var(--pipi-text-primary);">计划审阅</div>
+            <div class="flex items-center justify-center gap-1.5 mt-0.5">
+              <span class="px-1.5 py-0.5 rounded text-xs font-semibold"
+                    style="background: ${state.reviewSource === 'standalone' ? 'var(--pipi-pending-soft)' : 'var(--pipi-accent-soft)'}; color: ${state.reviewSource === 'standalone' ? 'var(--pipi-pending)' : 'var(--pipi-accent)'};">
+                ${state.reviewSource === 'standalone' ? '独立审批' : 'Pipi 会话'}
+              </span>
+              <span class="text-xs font-mono" style="color: var(--pipi-text-secondary);">
+                ${escapeHtml(state.reviewHostName)} · ${commentCount} 批注
+              </span>
+            </div>
+          </div>
+          <button ${refreshFn} title="刷新计划" class="liquid-glass liquid-glass-interactive h-9 w-9 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
+                  style="color: var(--pipi-text-primary);">
+            ${ICONS.refresh}
+          </button>
+        </div>
+
+        <div class="flex-1 pipi-scroll px-5 pt-4 pb-28 space-y-3.5" style="background: var(--pipi-bg-canvas);">
+          <div class="flex items-center justify-between text-xs pb-2" style="border-bottom: 1px solid var(--pipi-border-subtle); color: var(--pipi-text-secondary);">
+            <span class="font-mono">auth-service · rev #3</span>
+            <span>原生渲染 · 18ms</span>
+          </div>
+          ${blocksHtml}
+          ${questionCard}
+        </div>
+
+        <div class="absolute left-3.5 right-3.5 bottom-6 z-20">
+          <div class="glass-container rounded-[26px] p-2 flex items-center gap-2">
+            <button ${interactive ? `onclick="denyPlan()"` : ''}
+              class="liquid-glass-interactive flex-1 h-11 rounded-[19px] px-3 text-xs font-semibold cursor-pointer flex items-center justify-center gap-1.5"
+              style="background: var(--pipi-pending-soft); color: var(--pipi-pending); border: 1px solid rgba(217,119,6,0.28);">
+              ${ICONS.comment}
+              <span>退回修改${commentCount > 0 ? ` (${commentCount})` : ''}</span>
+            </button>
+            <button ${interactive ? `onclick="handleApproveClick()"` : ''}
+              class="liquid-glass-interactive flex-1 h-11 rounded-[19px] px-3 text-xs font-semibold text-white cursor-pointer flex items-center justify-center gap-1.5"
+              style="background: ${state.reviewApproved ? 'var(--pipi-accent)' : 'var(--pipi-success)'};">
+              ${ICONS.check}
+              <span>${state.reviewApproved ? '已批准放行' : '批准执行'}</span>
+            </button>
+          </div>
+        </div>
+
+        ${renderHomeIndicator()}
+      `;
+    }
+
+    // =========================================================================
+    // 页面 4：Hosts 主机管理与配对（纯粹设备运维页，彻底移出全局主题设置）
+    // =========================================================================
+    function renderHostsManageScreen(interactive) {
+      const hosts = getActiveHosts();
+      const backHome = interactive ? `onclick="setPage('home')"` : '';
+      const clickQR = interactive ? `onclick="openModal('qr')"` : '';
+
+      const hostCards = hosts.length === 0 ? `
+        <div class="rounded-2xl p-6 text-center space-y-2.5" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+          <div class="text-sm font-semibold" style="color: var(--pipi-text-primary);">暂无已配对主机</div>
+          <div class="text-xs leading-relaxed" style="color: var(--pipi-text-secondary);">点击右上角扫码按钮配对 Mac 或 Linux 开发机</div>
+          <button ${clickQR} class="mt-1 px-4 h-9 rounded-full text-xs font-semibold text-white cursor-pointer" style="background: var(--pipi-accent);">扫码添加主机</button>
+        </div>
+      ` : hosts.map((h) => {
+        const filterJump = interactive ? `onclick="jumpToHostSessions('${h.id}')"` : '';
+        return `
+          <div class="rounded-2xl p-4 space-y-2.5" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                     style="background: var(--pipi-bg-elevated); border: 1px solid var(--pipi-border-subtle); color: ${h.online ? 'var(--pipi-text-primary)' : 'var(--pipi-text-secondary)'};">
+                  ${h.icon === 'server' ? ICONS.server : ICONS.laptop}
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="text-sm font-semibold truncate" style="color: var(--pipi-text-primary);">${escapeHtml(h.name)}</span>
+                    <span class="w-2 h-2 rounded-full ${h.online ? 'dot-pulse' : ''} shrink-0"
+                          style="background: ${h.online ? 'var(--pipi-success)' : 'var(--pipi-text-secondary)'};"></span>
+                  </div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">
+                    ${escapeHtml(h.os)} · ${h.online ? `延迟 ${h.latency}${h.sleepGuard ? ' · 防休眠中' : ''}` : `上次在线 ${h.lastSeen}`}
+                  </div>
+                </div>
+              </div>
+              <span class="px-2 py-0.5 rounded-md text-xs font-mono shrink-0"
+                    style="background: ${h.online ? 'var(--pipi-success-soft)' : 'var(--pipi-danger-soft)'}; color: ${h.online ? 'var(--pipi-success)' : 'var(--pipi-danger)'};">
+                ${h.online ? 'ONLINE' : 'OFFLINE'}
+              </span>
+            </div>
+
+            ${h.offlineReason ? `
+              <div class="text-xs leading-relaxed px-2.5 py-2 rounded-xl"
+                   style="background: var(--pipi-bg-canvas); color: var(--pipi-text-secondary); border: 1px solid var(--pipi-border-subtle);">
+                诊断：${escapeHtml(h.offlineReason)}
+              </div>
+            ` : ''}
+
+            <div class="pt-2 flex items-center justify-between text-xs" style="border-top: 1px solid var(--pipi-border-subtle);">
+              <span class="font-mono" style="color: var(--pipi-text-secondary);">E2EE ${escapeHtml(h.epoch)}</span>
+              <div class="flex items-center gap-3">
+                ${h.online ? `
+                  <button ${filterJump} class="font-semibold cursor-pointer" style="color: var(--pipi-accent);">看会话</button>
+                ` : `
+                  <button ${interactive ? `onclick="showToast('正在向中继探测 ${escapeHtml(h.name)} 连通性…')"` : ''} class="font-semibold cursor-pointer" style="color: var(--pipi-accent);">重试</button>
+                `}
+                <button ${interactive ? `onclick="showToast('左滑可重命名主机或吊销解绑密钥')"` : ''} class="font-medium cursor-pointer" style="color: var(--pipi-text-secondary);">重命名/解绑</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        ${renderStatusBar()}
+        <div class="px-4 pt-1 pb-3 flex items-center justify-between shrink-0" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+          <button ${backHome} class="liquid-glass liquid-glass-interactive h-9 px-3 rounded-full inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
+                  style="color: var(--pipi-text-primary);">
+            ${ICONS.back}
+            <span>工作台</span>
+          </button>
+          <div class="text-sm font-semibold" style="color: var(--pipi-text-primary);">主机管理</div>
+          <button ${clickQR} title="扫码添加新主机"
+            class="liquid-glass liquid-glass-interactive h-9 w-9 rounded-full inline-flex items-center justify-center cursor-pointer"
+            style="color: var(--pipi-accent);">
+            ${ICONS.qr}
+          </button>
+        </div>
+
+        <div class="flex-1 pipi-scroll px-4 pt-3.5 pb-10 space-y-3">
+          <div class="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs"
+               style="background: var(--pipi-bg-surface); color: var(--pipi-text-secondary);">
+            <span class="inline-flex items-center gap-1.5">
+              <span style="color: var(--pipi-success);">${ICONS.lock}</span>
+              pipi-relay (443 WSS) · 零明文中继
+            </span>
+            <span class="font-mono" style="color: var(--pipi-success);">正常</span>
+          </div>
+
+          ${hostCards}
+
+          <div class="px-2 pt-1 text-xs leading-relaxed" style="color: var(--pipi-text-secondary);">
+            提示：在电脑端运行 <code class="font-mono">pipid devices revoke</code> 可即时吊销丢失手机的接入令牌与 E2EE 授权。
+          </div>
+        </div>
+
+        ${renderHomeIndicator()}
+      `;
+    }
+
+    // =========================================================================
+    // 页面 5：Settings 独立应用设置页（5 大高价值分组，全部可交互）
+    // =========================================================================
+    function renderSettingsScreen(interactive) {
+      const s = state.settings;
+      const backHome = interactive ? `onclick="setPage('home')"` : '';
+
+      const themeSeg = ['system', 'light', 'dark'].map((mode) => {
+        const label = mode === 'system' ? '跟随系统' : (mode === 'light' ? '浅色' : '深色');
+        const active = state.themePreference === mode;
+        return `
+          <button ${interactive ? `onclick="setThemePreference('${mode}')"` : ''}
+            class="flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition"
+            style="${active ? 'background: var(--pipi-bg-canvas); color: var(--pipi-text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.08);' : 'color: var(--pipi-text-secondary);'}">
+            ${label}
+          </button>
+        `;
+      }).join('');
+
+      const doctorBadge = s.doctorStatus === 'running'
+        ? `<span class="font-mono" style="color: var(--pipi-pending);">探测中…</span>`
+        : s.doctorStatus === 'ok'
+        ? `<span class="font-mono" style="color: var(--pipi-success);">200 OK · ${s.doctorLatency}</span>`
+        : `<span style="color: var(--pipi-accent);">立即自检</span>`;
+
+      return `
+        ${renderStatusBar()}
+        <!-- 独立设置页顶栏 -->
+        <div class="px-4 pt-1 pb-3 flex items-center justify-between shrink-0" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+          <button ${backHome} class="liquid-glass liquid-glass-interactive h-9 px-3 rounded-full inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
+                  style="color: var(--pipi-text-primary);">
+            ${ICONS.back}
+            <span>工作台</span>
+          </button>
+          <div class="text-sm font-semibold" style="color: var(--pipi-text-primary);">设置</div>
+          <div class="w-16"></div>
+        </div>
+
+        <div class="flex-1 pipi-scroll px-4 pt-3.5 pb-12 space-y-5">
+
+          <!-- 分组 1：外观与阅读 -->
+          <section class="space-y-1.5">
+            <div class="px-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--pipi-text-secondary);">
+              外观与阅读
+            </div>
+            <div class="rounded-2xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <div class="p-3.5 space-y-2.5" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">外观模式</div>
+                <div class="flex gap-1 p-1 rounded-xl" style="background: var(--pipi-bg-elevated); border: 1px solid var(--pipi-border-subtle);">
+                  ${themeSeg}
+                </div>
+              </div>
+              <div class="px-3.5 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">代码块自动换行</div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">关闭时保持等宽横向平滑滚动</div>
+                </div>
+                ${renderSwitch(s.codeWrap, interactive ? `onclick="toggleSetting('codeWrap')"` : '')}
+              </div>
+              <div class="px-3.5 py-3 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">触觉反馈（Haptics）</div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">批注选中、批准成功与中止震动</div>
+                </div>
+                ${renderSwitch(s.haptics, interactive ? `onclick="toggleSetting('haptics')"` : '')}
+              </div>
+            </div>
+          </section>
+
+          <!-- 分组 2：审批与交互习惯 -->
+          <section class="space-y-1.5">
+            <div class="px-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--pipi-text-secondary);">
+              审批与交互习惯
+            </div>
+            <div class="rounded-2xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <div class="px-3.5 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">「批准执行」防误触确认</div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">放行前弹出轻量确认并支持附带备注</div>
+                </div>
+                ${renderSwitch(s.confirmBeforeApprove, interactive ? `onclick="toggleSetting('confirmBeforeApprove')"` : '')}
+              </div>
+              <button ${interactive ? `onclick="cycleToolDefaultMode()"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <span class="text-xs font-semibold" style="color: var(--pipi-text-primary);">工具卡片默认状态</span>
+                <span class="inline-flex items-center gap-1 text-xs" style="color: var(--pipi-text-secondary);">
+                  <span>${s.toolDefaultMode === 'collapsed' ? '全部折叠' : '展开失败项'}</span>
+                  ${ICONS.chevron}
+                </span>
+              </button>
+              <div class="px-3.5 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs font-semibold" style="color: var(--pipi-text-primary);">新建任务默认 Plan-Only</span>
+                    <span class="px-1.5 py-0.5 rounded text-xs font-mono" style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">M2</span>
+                  </div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">外出派活防误改代码，仅输出计划</div>
+                </div>
+                ${renderSwitch(s.defaultPlanOnly, interactive ? `onclick="toggleSetting('defaultPlanOnly')"` : '')}
+              </div>
+              <button ${interactive ? `onclick="cycleRunningSendMode()"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs font-semibold" style="color: var(--pipi-text-primary);">运行中默认发送行为</span>
+                  <span class="px-1.5 py-0.5 rounded text-xs font-mono" style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">M2</span>
+                </div>
+                <span class="inline-flex items-center gap-1 text-xs font-mono" style="color: var(--pipi-accent);">
+                  <span>${s.runningSendMode}</span>
+                  ${ICONS.chevron}
+                </span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 分组 3：通知与锁屏提醒 -->
+          <section class="space-y-1.5">
+            <div class="px-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--pipi-text-secondary);">
+              通知与锁屏提醒（APNs）
+            </div>
+            <div class="rounded-2xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <div class="p-3.5 space-y-2" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 text-xs font-semibold" style="color: var(--pipi-text-primary);">
+                    <span style="color: var(--pipi-success);">${ICONS.bell}</span>
+                    APNs 推送已就绪
+                  </span>
+                  <span class="px-2 py-0.5 rounded-md text-xs font-mono" style="background: var(--pipi-success-soft); color: var(--pipi-success);">
+                    ${escapeHtml(s.apnsEnv)}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between text-xs" style="color: var(--pipi-text-secondary);">
+                  <span>最近上报：${escapeHtml(s.apnsLastSync)}</span>
+                  <button ${interactive ? `onclick="reRegisterAPNs()"` : ''} class="font-semibold cursor-pointer" style="color: var(--pipi-accent);">重新注册</button>
+                </div>
+                <div class="px-2.5 py-1.5 rounded-lg text-xs leading-relaxed"
+                     style="background: var(--pipi-bg-canvas); color: var(--pipi-text-secondary); border: 1px solid var(--pipi-border-subtle);">
+                  隐私边界：锁屏推送仅含脱敏主机/项目名与事件类型，代码与 Plan 正文永不离开 E2EE。
+                </div>
+              </div>
+              <div class="px-3.5 py-2.5 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <span class="text-xs font-medium" style="color: var(--pipi-text-primary);">Plan 待审批（含独立审批）</span>
+                ${renderSwitch(s.notifyPlan, interactive ? `onclick="toggleSetting('notifyPlan')"` : '')}
+              </div>
+              <div class="px-3.5 py-2.5 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <span class="text-xs font-medium" style="color: var(--pipi-text-primary);">阻塞型 UI 确认弹窗</span>
+                ${renderSwitch(s.notifyUI, interactive ? `onclick="toggleSetting('notifyUI')"` : '')}
+              </div>
+              <div class="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <span class="text-xs font-medium" style="color: var(--pipi-text-primary);">长任务完成与异常报错</span>
+                ${renderSwitch(s.notifyDone, interactive ? `onclick="toggleSetting('notifyDone')"` : '')}
+              </div>
+            </div>
+          </section>
+
+          <!-- 分组 4：安全、设备与本地数据 -->
+          <section class="space-y-1.5">
+            <div class="px-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--pipi-text-secondary);">
+              安全、设备与本地数据
+            </div>
+            <div class="rounded-2xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <button ${interactive ? `onclick="openModal('renameDevice')"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">本机设备名称</div>
+                  <div class="text-xs font-mono mt-0.5" style="color: var(--pipi-text-secondary);">${escapeHtml(s.deviceIdShort)}</div>
+                </div>
+                <span class="inline-flex items-center gap-1 text-xs font-medium shrink-0" style="color: var(--pipi-text-secondary);">
+                  <span>${escapeHtml(s.deviceName)}</span>
+                  ${ICONS.chevron}
+                </span>
+              </button>
+              <div class="px-3.5 py-3 flex items-center justify-between gap-2" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold inline-flex items-center gap-1.5" style="color: var(--pipi-text-primary);">
+                    <span style="color: var(--pipi-success);">${ICONS.shield}</span>
+                    Keychain 硬件隔离
+                  </div>
+                  <div class="text-xs font-mono mt-0.5 truncate" style="color: var(--pipi-text-secondary);">AfterFirstUnlockThisDeviceOnly</div>
+                </div>
+                <span class="px-2 py-0.5 rounded-md text-xs font-medium shrink-0" style="background: var(--pipi-success-soft); color: var(--pipi-success);">不进 iCloud</span>
+              </div>
+              <div class="px-3.5 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">Face ID 应用锁</div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">从后台返回 Pipi 时要求 Face ID 验证</div>
+                </div>
+                ${renderSwitch(s.faceIdLock, interactive ? `onclick="toggleSetting('faceIdLock')"` : '')}
+              </div>
+              <div class="px-3.5 py-3 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold" style="color: var(--pipi-text-primary);">本地离线草稿（DraftStore）</div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">${s.draftCount} 条草稿 · ${escapeHtml(s.draftSize)}</div>
+                </div>
+                <button ${interactive ? `onclick="clearLocalDrafts()"` : ''}
+                  class="px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
+                  style="background: ${s.draftCount > 0 ? 'var(--pipi-danger-soft)' : 'var(--pipi-bg-canvas)'}; color: ${s.draftCount > 0 ? 'var(--pipi-danger)' : 'var(--pipi-text-secondary)'};">
+                  ${s.draftCount > 0 ? '清空' : '已空'}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 分组 5：连接与诊断 -->
+          <section class="space-y-1.5">
+            <div class="px-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--pipi-text-secondary);">
+              连接与诊断
+            </div>
+            <div class="rounded-2xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <button ${interactive ? `onclick="runRelayDoctor()"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold inline-flex items-center gap-1.5" style="color: var(--pipi-text-primary);">
+                    <span style="color: var(--pipi-accent);">${ICONS.activity}</span>
+                    中继连通性自检（iOS Doctor）
+                  </div>
+                  <div class="text-xs mt-0.5" style="color: var(--pipi-text-secondary);">测试 443 WSS /healthz 与代理兼容性</div>
+                </div>
+                <span class="text-xs font-semibold shrink-0">${doctorBadge}</span>
+              </button>
+              <button ${interactive ? `onclick="showToast('已生成脱敏 OSLog 诊断包（零私钥/零正文）')"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer">
+                <span class="text-xs font-semibold" style="color: var(--pipi-text-primary);">导出脱敏诊断日志（OSLog）</span>
+                <span style="color: var(--pipi-text-secondary);">${ICONS.chevron}</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 分组 6：关于（极简三行：应用名与版本(构建号)、问题反馈、隐私政策） -->
+          <section class="space-y-1.5">
+            <div class="px-2 text-xs font-semibold uppercase tracking-wide" style="color: var(--pipi-text-secondary);">
+              关于
+            </div>
+            <div class="rounded-2xl overflow-hidden" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <button ${interactive ? `onclick="openModal('about')"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <span class="text-xs font-semibold inline-flex items-center gap-2" style="color: var(--pipi-text-primary);">
+                  <span style="color: var(--pipi-accent);">${ICONS.info}</span>
+                  <span>Pipi</span>
+                </span>
+                <span class="inline-flex items-center gap-1 text-xs font-mono shrink-0" style="color: var(--pipi-text-secondary);">
+                  <span>0.1.0 (12)</span>
+                  ${ICONS.chevron}
+                </span>
+              </button>
+              <button ${interactive ? `onclick="openModal('feedback')"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                style="border-bottom: 1px solid var(--pipi-border-subtle);">
+                <span class="text-xs font-semibold inline-flex items-center gap-2" style="color: var(--pipi-text-primary);">
+                  <span style="color: var(--pipi-accent);">${ICONS.feedback}</span>
+                  <span>问题反馈与建议</span>
+                </span>
+                <span style="color: var(--pipi-text-secondary);">${ICONS.chevron}</span>
+              </button>
+              <button ${interactive ? `onclick="openModal('privacy')"` : ''}
+                class="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer">
+                <span class="text-xs font-semibold inline-flex items-center gap-2" style="color: var(--pipi-text-primary);">
+                  <span style="color: var(--pipi-success);">${ICONS.doc}</span>
+                  <span>隐私政策</span>
+                </span>
+                <span style="color: var(--pipi-text-secondary);">${ICONS.chevron}</span>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        ${renderHomeIndicator()}
+      `;
+    }
+
+    // =========================================================================
+    // 原生半屏 Sheet 浮层
+    // =========================================================================
+    function renderModalOverlay() {
+      if (!state.modal) return '';
+      let sheetBody = '';
+
+      if (state.modal === 'qr') {
+        sheetBody = `
+          <div class="space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">扫码配对新主机</h3>
+              <button onclick="closeModal()" class="text-xs font-medium cursor-pointer" style="color: var(--pipi-accent);">关闭</button>
+            </div>
+            <div class="rounded-2xl p-6 flex flex-col items-center justify-center text-center space-y-3"
+                 style="background: #0B0B0D; color: #F2F2F7; border: 1px solid rgba(255,255,255,0.12);">
+              <div class="w-40 h-40 rounded-2xl border-2 border-dashed flex items-center justify-center relative" style="border-color: var(--pipi-accent);">
+                <div class="w-32 h-0.5 rounded-full" style="background: var(--pipi-accent); box-shadow: 0 0 12px var(--pipi-accent);"></div>
+              </div>
+              <div class="text-xs opacity-80">对准终端 <code class="font-mono">pipid pair</code> 打印的二维码</div>
+              <div class="text-xs font-mono opacity-60">X25519 · HKDF-SHA256 · 5 分钟单次有效</div>
+            </div>
+            <button onclick="completeMockPairing()"
+              class="w-full h-11 rounded-2xl text-xs font-semibold text-white cursor-pointer"
+              style="background: var(--pipi-accent);">
+              模拟扫码完成握手
+            </button>
+          </div>
+        `;
+      } else if (state.modal === 'createSession') {
+        const onlineHosts = getActiveHosts().filter((h) => h.online);
+        const targetHost = onlineHosts.find((h) => h.id === state.createHostId) || onlineHosts[0];
+        const showHostSwitcher = onlineHosts.length >= 2;
+        const roots = targetHost ? targetHost.roots : [];
+        const selIdx = Math.min(state.createRootIndex, Math.max(0, roots.length - 1));
+
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">新建托管任务</h3>
+              <button onclick="closeModal()" class="text-xs font-medium cursor-pointer" style="color: var(--pipi-accent);">取消</button>
+            </div>
+
+            ${showHostSwitcher ? `
+              <div class="space-y-1.5">
+                <div class="text-xs" style="color: var(--pipi-text-secondary);">目标在线主机</div>
+                <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl" style="background: var(--pipi-bg-surface);">
+                  ${onlineHosts.map((h) => {
+                    const act = h.id === targetHost.id;
+                    return `
+                      <button onclick="selectCreateHost('${h.id}')"
+                        class="py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer transition flex items-center justify-center gap-1.5"
+                        style="${act ? 'background: var(--pipi-bg-canvas); color: var(--pipi-text-primary); box-shadow: 0 1px 3px rgba(0,0,0,0.08);' : 'color: var(--pipi-text-secondary);'}">
+                        <span class="w-1.5 h-1.5 rounded-full" style="background: var(--pipi-success);"></span>
+                        <span>${escapeHtml(h.name)}</span>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            <div class="space-y-1.5">
+              <div class="text-xs" style="color: var(--pipi-text-secondary);">白名单项目目录（<code class="font-mono">allowed_roots</code>）</div>
+              <div class="space-y-2">
+                ${roots.map((r, idx) => {
+                  const act = idx === selIdx;
+                  return `
+                    <button onclick="selectCreateRoot(${idx})"
+                      class="w-full text-left p-3 rounded-xl flex items-center justify-between text-xs cursor-pointer"
+                      style="background: var(--pipi-bg-surface); border: 1.5px solid ${act ? 'var(--pipi-accent)' : 'var(--pipi-border-subtle)'};">
+                      <div>
+                        <div class="font-semibold" style="color: var(--pipi-text-primary);">${escapeHtml(r.name)}</div>
+                        <div class="font-mono mt-0.5" style="color: var(--pipi-text-secondary);">${escapeHtml(r.path)}</div>
+                      </div>
+                      ${act ? `<span style="color: var(--pipi-accent);">${ICONS.check}</span>` : ''}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <button onclick="toggleCreatePlanOnly()" class="w-full text-left p-3 rounded-xl flex items-center justify-between text-xs cursor-pointer"
+                    style="background: var(--pipi-bg-surface);">
+              <div>
+                <div class="font-semibold" style="color: var(--pipi-text-primary);">Plan-Only 安全模式 (M2)</div>
+                <div style="color: var(--pipi-text-secondary);">默认值跟随 Settings 设置</div>
+              </div>
+              <span class="px-2 py-0.5 rounded-full font-semibold"
+                    style="background: ${state.createPlanOnly ? 'var(--pipi-success-soft)' : 'var(--pipi-bg-canvas)'}; color: ${state.createPlanOnly ? 'var(--pipi-success)' : 'var(--pipi-text-secondary)'};">
+                ${state.createPlanOnly ? '已开启' : '已关闭'}
+              </span>
+            </button>
+
+            <button onclick="confirmCreateSession()"
+              class="w-full h-11 rounded-2xl text-xs font-semibold text-white cursor-pointer"
+              style="background: var(--pipi-accent);">
+              在 ${escapeHtml(targetHost ? targetHost.name : '')} 创建并进入对话
+            </button>
+          </div>
+        `;
+      } else if (state.modal === 'approveConfirm') {
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <span class="px-2 py-0.5 rounded-md text-xs font-semibold" style="background: var(--pipi-success-soft); color: var(--pipi-success);">
+                防误触确认（可在设置中关闭）
+              </span>
+              <button onclick="closeModal()" class="text-xs cursor-pointer" style="color: var(--pipi-text-secondary);">取消</button>
+            </div>
+            <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">批准此计划并放行执行？</h3>
+            <p class="text-xs leading-relaxed" style="color: var(--pipi-text-secondary);">
+              放行后远程主机 <strong style="color: var(--pipi-text-primary);">${escapeHtml(state.reviewHostName)}</strong> 上的 Agent 将解除阻塞开始改动代码。
+            </p>
+            <input id="approveNoteInput" type="text" placeholder="可选：附带一句执行指导备注（note）…"
+              class="w-full rounded-xl px-3 py-2.5 text-xs outline-none"
+              style="background: var(--pipi-bg-surface); color: var(--pipi-text-primary); border: 1px solid var(--pipi-border-subtle);" />
+            <div class="flex gap-2.5">
+              <button onclick="closeModal()"
+                class="flex-1 h-11 rounded-2xl text-xs font-semibold cursor-pointer"
+                style="background: var(--pipi-bg-surface); color: var(--pipi-text-primary); border: 1px solid var(--pipi-border-subtle);">
+                再看看
+              </button>
+              <button onclick="confirmApprovePlan()"
+                class="flex-1 h-11 rounded-2xl text-xs font-semibold text-white cursor-pointer"
+                style="background: var(--pipi-success);">
+                确认批准执行
+              </button>
+            </div>
+          </div>
+        `;
+      } else if (state.modal === 'renameDevice') {
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">修改本机设备名称</h3>
+              <button onclick="closeModal()" class="text-xs cursor-pointer" style="color: var(--pipi-text-secondary);">取消</button>
+            </div>
+            <div class="text-xs" style="color: var(--pipi-text-secondary);">该名称将在电脑端 <code class="font-mono">pipid devices list</code> 中展示。</div>
+            <input id="deviceNameInput" type="text" value="${escapeHtml(state.settings.deviceName)}"
+              class="w-full rounded-xl px-3 py-2.5 text-xs outline-none"
+              style="background: var(--pipi-bg-surface); color: var(--pipi-text-primary); border: 1px solid var(--pipi-border-subtle);" />
+            <button onclick="saveDeviceName()"
+              class="w-full h-10 rounded-xl text-xs font-semibold text-white cursor-pointer"
+              style="background: var(--pipi-accent);">
+              保存名称
+            </button>
+          </div>
+        `;
+      } else if (state.modal === 'uiRequest') {
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <span class="px-2 py-0.5 rounded-md text-xs font-semibold" style="background: var(--pipi-pending-soft); color: var(--pipi-pending);">
+                阻塞交互 · extension_ui_request
+              </span>
+              <button onclick="closeModal()" class="text-xs cursor-pointer" style="color: var(--pipi-text-secondary);">稍后</button>
+            </div>
+            <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">确认在本地测试库执行迁移？</h3>
+            <p class="text-xs leading-relaxed" style="color: var(--pipi-text-secondary);">
+              Pi 扩展请求执行 <code class="font-mono">0012_refresh_grace.sql</code>，在手机回复前远程会话将保持等待，防止远程死锁。
+            </p>
+            <div class="flex gap-2.5 pt-1">
+              <button onclick="closeModal(); showToast('已回传：取消执行 (confirmed=false)')"
+                class="flex-1 h-11 rounded-2xl text-xs font-semibold cursor-pointer"
+                style="background: var(--pipi-bg-surface); color: var(--pipi-text-primary); border: 1px solid var(--pipi-border-subtle);">
+                拒绝
+              </button>
+              <button onclick="closeModal(); showToast('已回传：允许执行 (confirmed=true)')"
+                class="flex-1 h-11 rounded-2xl text-xs font-semibold text-white cursor-pointer"
+                style="background: var(--pipi-accent);">
+                确认执行
+              </button>
+            </div>
+          </div>
+        `;
+      } else if (state.modal === 'about') {
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">关于 Pipi</h3>
+              <button onclick="closeModal()" class="text-xs font-medium cursor-pointer" style="color: var(--pipi-accent);">完成</button>
+            </div>
+            <div class="rounded-2xl p-4 space-y-2.5 text-xs" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+              <div class="flex items-center justify-between">
+                <span style="color: var(--pipi-text-secondary);">版本号（Marketing Version）</span>
+                <span class="font-mono font-semibold" style="color: var(--pipi-text-primary);">0.1.0</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span style="color: var(--pipi-text-secondary);">构建号（Build Number）</span>
+                <span class="font-mono font-semibold" style="color: var(--pipi-text-primary);">12</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span style="color: var(--pipi-text-secondary);">Bundle ID</span>
+                <span class="font-mono" style="color: var(--pipi-text-primary);">com.wyq.pipi</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span style="color: var(--pipi-text-secondary);">通信协议</span>
+                <span class="font-mono" style="color: var(--pipi-text-primary);">Pipi Protocol v1</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span style="color: var(--pipi-text-secondary);">E2EE 加密套件</span>
+                <span class="font-mono" style="color: var(--pipi-text-secondary);">X25519 · HKDF · AES-256-GCM</span>
+              </div>
+            </div>
+            <button onclick="closeModal(); showToast('已复制版本与构建信息：Pipi 0.1.0 (12) / iOS 26 / Protocol v1')"
+              class="w-full h-10 rounded-xl text-xs font-semibold text-white cursor-pointer"
+              style="background: var(--pipi-accent);">
+              复制版本与环境信息
+            </button>
+          </div>
+        `;
+      } else if (state.modal === 'feedback') {
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">问题反馈与建议</h3>
+              <button onclick="closeModal()" class="text-xs font-medium cursor-pointer" style="color: var(--pipi-accent);">关闭</button>
+            </div>
+            <p class="text-xs leading-relaxed" style="color: var(--pipi-text-secondary);">
+              遇到连接、推送或 Plan 审阅体验问题？可通过 GitHub Issues 或邮件反馈，提交前可一键附带脱敏环境摘要（不含代码、Prompt 或密钥）。
+            </p>
+            <div class="space-y-2 text-xs">
+              <button onclick="closeModal(); showToast('正在打开 GitHub Issues（已预填版本 0.1.0 Build 12）')"
+                class="w-full p-3 rounded-xl flex items-center justify-between text-left cursor-pointer"
+                style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+                <div>
+                  <div class="font-semibold" style="color: var(--pipi-text-primary);">前往 GitHub Issues 提交</div>
+                  <div class="font-mono mt-0.5" style="color: var(--pipi-text-secondary);">github.com/yuyedaidao/Pipi/issues</div>
+                </div>
+                <span style="color: var(--pipi-text-secondary);">${ICONS.chevron}</span>
+              </button>
+              <button onclick="closeModal(); showToast('已复制脱敏反馈模板（含版本号、构建号与 OSLog 摘要）')"
+                class="w-full p-3 rounded-xl flex items-center justify-between text-left cursor-pointer"
+                style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle);">
+                <div>
+                  <div class="font-semibold" style="color: var(--pipi-text-primary);">复制脱敏诊断反馈模板</div>
+                  <div class="mt-0.5" style="color: var(--pipi-text-secondary);">自动包含 v0.1.0 (12)、APNs 状态与中继 RTT</div>
+                </div>
+                <span style="color: var(--pipi-accent);">${ICONS.copy}</span>
+              </button>
+            </div>
+          </div>
+        `;
+      } else if (state.modal === 'privacy') {
+        sheetBody = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">隐私政策与数据说明</h3>
+              <button onclick="closeModal()" class="text-xs font-medium cursor-pointer" style="color: var(--pipi-accent);">完成</button>
+            </div>
+            <div class="rounded-2xl p-3.5 space-y-2.5 text-xs leading-relaxed" style="background: var(--pipi-bg-surface); border: 1px solid var(--pipi-border-subtle); color: var(--pipi-text-secondary);">
+              <div>
+                <div class="font-semibold mb-0.5" style="color: var(--pipi-text-primary);">1. 零知识端到端加密（E2EE）</div>
+                所有 Prompt、代码片段、工具输出与 Plannotator 计划均在你的 iPhone 与个人电脑之间以 X25519 + AES-256-GCM 加密，中继服务器无法解密、不记录、不持久化任何业务明文。
+              </div>
+              <div>
+                <div class="font-semibold mb-0.5" style="color: var(--pipi-text-primary);">2. 锁屏通知严格脱敏</div>
+                经由 Apple APNs 发送的锁屏提醒仅包含脱敏事件类型、主机名与项目名，严禁传输代码或计划正文。
+              </div>
+              <div>
+                <div class="font-semibold mb-0.5" style="color: var(--pipi-text-primary);">3. 本机密钥隔离与零追踪</div>
+                私钥与会话密钥仅保存在本机 Keychain（不进 iCloud 备份）；App 不集成任何第三方广告、埋点或行为分析 SDK。
+              </div>
+            </div>
+            <button onclick="closeModal(); showToast('正在打开完整在线隐私政策文档')"
+              class="w-full h-10 rounded-xl text-xs font-semibold cursor-pointer"
+              style="background: var(--pipi-accent-soft); color: var(--pipi-accent);">
+              查看完整在线隐私政策
+            </button>
+          </div>
+        `;
+      } else if (state.modal && state.modal.type === 'comment') {
+        const block = state.reviewBlocks.find((x) => x.id === state.modal.blockId);
+        const existing = state.reviewComments[state.modal.blockId] || '';
+        sheetBody = `
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-base font-semibold" style="color: var(--pipi-text-primary);">段落批注（Comment）</h3>
+              <button onclick="closeModal()" class="text-xs cursor-pointer" style="color: var(--pipi-text-secondary);">取消</button>
+            </div>
+            <div class="p-2.5 rounded-xl text-xs leading-relaxed line-clamp-2"
+                 style="background: var(--pipi-bg-surface); color: var(--pipi-text-secondary); border-left: 3px solid var(--pipi-pending);">
+              ${escapeHtml(block ? block.text : '')}
+            </div>
+            <textarea id="commentInput" rows="3" placeholder="输入对该段落的修改意见，提交退回时将自动结构化附带…"
+              class="w-full rounded-xl p-3 text-xs outline-none resize-none"
+              style="background: var(--pipi-bg-surface); color: var(--pipi-text-primary); border: 1px solid var(--pipi-border-subtle);">${escapeHtml(existing)}</textarea>
+            <div class="flex gap-2">
+              ${existing ? `
+                <button onclick="deleteComment('${state.modal.blockId}'); closeModal();"
+                  class="px-4 h-10 rounded-xl text-xs font-semibold cursor-pointer"
+                  style="background: var(--pipi-danger-soft); color: var(--pipi-danger);">
+                  删除
+                </button>
+              ` : ''}
+              <button onclick="saveComment('${state.modal.blockId}')"
+                class="flex-1 h-10 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                style="background: var(--pipi-accent);">
+                保存批注
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="absolute inset-0 z-30 flex items-end" style="background: var(--pipi-sheet-scrim);" onclick="if(event.target===this) closeModal()">
+          <div class="w-full rounded-t-[28px] p-5 pb-8"
+               style="background: var(--pipi-bg-elevated); border-top: 1px solid var(--pipi-border-subtle); box-shadow: 0 -10px 30px rgba(0,0,0,0.22);">
+            <div class="w-10 h-1 rounded-full mx-auto mb-4 opacity-25" style="background: var(--pipi-text-primary);"></div>
+            ${sheetBody}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderToastOverlay() {
+      if (!state.toast) return '';
+      return `
+        <div class="absolute top-14 left-4 right-4 z-40 flex justify-center pointer-events-none">
+          <div class="liquid-glass px-3.5 py-2 rounded-full text-xs font-medium text-center"
+               style="color: var(--pipi-text-primary);">
+            ${escapeHtml(state.toast)}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderScreenByPage(page, interactive) {
+      let inner = '';
+      if (page === 'home') inner = renderHomeScreen(interactive);
+      else if (page === 'chat') inner = renderChatScreen(interactive);
+      else if (page === 'review') inner = renderReviewScreen(interactive);
+      else if (page === 'hosts') inner = renderHostsManageScreen(interactive);
+      else inner = renderSettingsScreen(interactive);
+
+      if (interactive) {
+        inner += renderModalOverlay() + renderToastOverlay();
+      }
+      return inner;
+    }
+
+    // =========================================================================
+    // 控制器与渲染循环
+    // =========================================================================
+    function renderAll() {
+      const activeCls = 'bg-[var(--primary)] text-[var(--primary-foreground)]';
+      const idleCls = 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+
+      document.getElementById('btnViewSingle').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.viewMode === 'single' ? activeCls : idleCls}`;
+      document.getElementById('btnViewOverview').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.viewMode === 'overview' ? activeCls : idleCls}`;
+      document.getElementById('btnThemeLight').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.theme === 'light' ? activeCls : idleCls}`;
+      document.getElementById('btnThemeDark').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.theme === 'dark' ? activeCls : idleCls}`;
+
+      document.getElementById('btnFleetMulti').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.fleetMode === 'multi' ? activeCls : idleCls}`;
+      document.getElementById('btnFleetSingle').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.fleetMode === 'single' ? activeCls : idleCls}`;
+      document.getElementById('btnFleetEmpty').className = `px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${state.fleetMode === 'empty' ? activeCls : idleCls}`;
+
+      const btnRT = document.getElementById('btnReduceTrans');
+      btnRT.textContent = `减透明度: ${state.reduceTransparency ? '开' : '关'}`;
+      btnRT.className = `px-2.5 py-1.5 rounded-lg border font-medium transition cursor-pointer ${state.reduceTransparency ? 'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]' : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]'}`;
+
+      const btnAnn = document.getElementById('btnAnnotate');
+      btnAnn.textContent = `玻璃红线标注: ${state.annotate ? '开' : '关'}`;
+      btnAnn.className = `px-2.5 py-1.5 rounded-lg border font-medium transition cursor-pointer ${state.annotate ? 'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]' : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]'}`;
+
+      document.querySelectorAll('.page-tab').forEach((btn) => {
+        const isAct = btn.dataset.page === state.page;
+        btn.className = `page-tab px-3 py-1.5 rounded-lg font-medium whitespace-nowrap transition cursor-pointer border ${isAct ? 'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]' : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:opacity-85'}`;
+      });
+
+      document.getElementById('pageTabs').style.display = state.viewMode === 'single' ? 'flex' : 'none';
+      document.getElementById('singleStage').style.display = state.viewMode === 'single' ? 'grid' : 'none';
+      document.getElementById('overviewStage').style.display = state.viewMode === 'overview' ? 'block' : 'none';
+
+      if (state.viewMode === 'single') {
+        const screen = document.getElementById('primaryScreen');
+        screen.dataset.theme = state.theme;
+        screen.dataset.reduceTransparency = String(state.reduceTransparency);
+        screen.dataset.annotate = String(state.annotate);
+        screen.innerHTML = renderScreenByPage(state.page, true);
+
+        const spec = PAGE_SPECS[state.page];
+        document.getElementById('specTitle').textContent = spec.title;
+        document.getElementById('specBadge').textContent = spec.badge;
+        document.getElementById('specSummary').textContent = spec.summary;
+        document.getElementById('specGlassList').innerHTML = spec.glass.map((x) => `<li>${escapeHtml(x)}</li>`).join('');
+        document.getElementById('specCanvasList').innerHTML = spec.canvas.map((x) => `<li>${escapeHtml(x)}</li>`).join('');
+        document.getElementById('specQuickActions').innerHTML = spec.actions.map((a) => `
+          <button onclick="${a.fn}" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:opacity-85 font-medium cursor-pointer">
+            ${escapeHtml(a.label)}
+          </button>
+        `).join('');
+
+        document.getElementById('tokenModeLabel').textContent = state.theme === 'light' ? '浅色' : '深色';
+        document.getElementById('tokenGrid').innerHTML = TOKENS[state.theme].map((t) => `
+          <div class="rounded-xl border border-[var(--border)] p-2 bg-[var(--background)]">
+            <div class="h-6 rounded-lg mb-1.5 border border-[var(--border)]" style="background: ${t.swatch || t.hex};"></div>
+            <div class="font-mono font-semibold truncate text-[var(--foreground)]">${t.name}</div>
+            <div class="font-mono text-[var(--muted-foreground)] truncate">${t.hex}</div>
+            <div class="text-[var(--muted-foreground)] truncate">${t.desc}</div>
+          </div>
+        `).join('');
+      } else {
+        const pages = [
+          { key: 'home', label: '1. Home 工作台' },
+          { key: 'chat', label: '2. Chat 对话' },
+          { key: 'review', label: '3. PlanReview' },
+          { key: 'hosts', label: '4. Hosts 主机' },
+          { key: 'settings', label: '5. Settings 设置' }
+        ];
+        document.getElementById('overviewGrid').innerHTML = pages.map((p) => `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 flex flex-col items-center space-y-2 overflow-hidden">
+            <button onclick="setPage('${p.key}'); setViewMode('single');"
+              class="w-full flex items-center justify-between text-xs font-semibold text-[var(--foreground)] hover:opacity-80 cursor-pointer px-1">
+              <span>${p.label}</span>
+              <span class="text-[var(--link)]">交互 →</span>
+            </button>
+            <div class="w-full flex justify-center overflow-hidden" style="height: 520px;">
+              <div class="iphone-frame overview-card" style="transform: scale(0.63);">
+                <div class="iphone-bezel pipi-screen" data-theme="${state.theme}" data-reduce-transparency="${state.reduceTransparency}" data-annotate="${state.annotate}">
+                  ${renderScreenByPage(p.key, false)}
+                </div>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      }
+    }
+
+    // =========================================================================
+    // 交互处理器
+    // =========================================================================
+    function setViewMode(mode) { state.viewMode = mode; state.modal = null; renderAll(); }
+    function setPage(page) { state.page = page; state.modal = null; renderAll(); }
+
+    function setPipiTheme(theme) {
+      state.theme = theme;
+      state.themePreference = theme;
+      renderAll();
+    }
+
+    function setThemePreference(pref) {
+      state.themePreference = pref;
+      if (pref === 'light' || pref === 'dark') {
+        state.theme = pref;
+      } else {
+        const hostIsLight = document.documentElement.classList.contains('light');
+        state.theme = hostIsLight ? 'light' : 'dark';
+      }
+      renderAll();
+      showToast(pref === 'system' ? '外观已切换为跟随系统' : (pref === 'light' ? '已切换为浅色模式' : '已切换为深色模式'));
+    }
+
+    function toggleReduceTransparency() { state.reduceTransparency = !state.reduceTransparency; renderAll(); }
+    function toggleAnnotate() { state.annotate = !state.annotate; renderAll(); }
+    function openModal(modal) { state.modal = modal; renderAll(); }
+    function closeModal() { state.modal = null; renderAll(); }
+
+    function setFleetMode(mode) {
+      state.fleetMode = mode;
+      state.selectedHostFilter = 'all';
+      state.modal = null;
+      renderAll();
+    }
+
+    function setHostFilter(hostId) { state.selectedHostFilter = hostId; renderAll(); }
+    function jumpToHostSessions(hostId) { state.selectedHostFilter = hostId; state.page = 'home'; renderAll(); }
+
+    function toggleSetting(key) {
+      state.settings[key] = !state.settings[key];
+      if (key === 'defaultPlanOnly') {
+        state.createPlanOnly = state.settings.defaultPlanOnly;
+      }
+      renderAll();
+      const labels = {
+        codeWrap: state.settings.codeWrap ? '代码块已切为自动换行（Chat/PlanReview 已联动）' : '代码块已切为横向滚动',
+        haptics: state.settings.haptics ? '已开启触觉反馈' : '已关闭触觉反馈',
+        confirmBeforeApprove: state.settings.confirmBeforeApprove ? '已开启批准执行防误触二次确认' : '已关闭防误触确认（批准将单击直接放行）',
+        defaultPlanOnly: state.settings.defaultPlanOnly ? '新建任务将默认开启 Plan-Only' : '新建任务默认标准模式',
+        faceIdLock: state.settings.faceIdLock ? '已开启 Face ID 应用锁' : '已关闭 Face ID 应用锁',
+        notifyPlan: '已更新 Plan 待审批推送偏好',
+        notifyUI: '已更新阻塞弹窗推送偏好',
+        notifyDone: '已更新任务完成推送偏好'
+      };
+      showToast(labels[key] || '设置已保存');
+    }
+
+    function cycleToolDefaultMode() {
+      state.settings.toolDefaultMode = state.settings.toolDefaultMode === 'collapsed' ? 'expand_error' : 'collapsed';
+      renderAll();
+      showToast(state.settings.toolDefaultMode === 'collapsed' ? '工具卡片默认全部折叠' : '工具卡片将在失败时自动展开');
+    }
+
+    function cycleRunningSendMode() {
+      state.settings.runningSendMode = state.settings.runningSendMode === 'steer' ? 'follow_up' : 'steer';
+      renderAll();
+      showToast(`运行中默认发送已切为 ${state.settings.runningSendMode}`);
+    }
+
+    function reRegisterAPNs() {
+      state.settings.apnsLastSync = '刚刚';
+      renderAll();
+      showToast('已向 pipi-relay 重新注册 APNs Token (Production)');
+    }
+
+    function saveDeviceName() {
+      const el = document.getElementById('deviceNameInput');
+      const val = el ? el.value.trim() : '';
+      if (val) {
+        state.settings.deviceName = val;
+        showToast(`设备名已更新为 ${val}`);
+      }
+      state.modal = null;
+      renderAll();
+    }
+
+    function clearLocalDrafts() {
+      if (state.settings.draftCount === 0) {
+        showToast('本地没有待清理的离线草稿');
+        return;
+      }
+      state.settings.draftCount = 0;
+      state.settings.draftSize = '0 KB';
+      state.chatDraft = '';
+      state.chatHasSavedDraft = false;
+      renderAll();
+      showToast('已清空全部本地离线草稿（不影响 Keychain 密钥）');
+    }
+
+    function runRelayDoctor() {
+      state.settings.doctorStatus = 'running';
+      renderAll();
+      setTimeout(() => {
+        state.settings.doctorStatus = 'ok';
+        state.settings.doctorLatency = `${22 + Math.floor(Math.random() * 11)}ms`;
+        renderAll();
+        showToast(`自检通过：/healthz 200 OK · apnsEnabled=true · ${state.settings.doctorLatency}`);
+      }, 650);
+    }
+
+    function openCreateModal() {
+      const online = getActiveHosts().filter((h) => h.online);
+      if (online.length === 0) {
+        openModal('qr');
+        showToast('请先扫码配对至少 1 台在线主机');
+        return;
+      }
+      state.createHostId = online[0].id;
+      state.createRootIndex = 0;
+      state.createPlanOnly = state.settings.defaultPlanOnly;
+      state.modal = 'createSession';
+      renderAll();
+    }
+
+    function selectCreateHost(hostId) { state.createHostId = hostId; state.createRootIndex = 0; renderAll(); }
+    function selectCreateRoot(idx) { state.createRootIndex = idx; renderAll(); }
+    function toggleCreatePlanOnly() { state.createPlanOnly = !state.createPlanOnly; renderAll(); }
+
+    function confirmCreateSession() {
+      const online = getActiveHosts().filter((h) => h.online);
+      const host = online.find((h) => h.id === state.createHostId) || online[0];
+      const root = host && host.roots[state.createRootIndex] ? host.roots[state.createRootIndex] : { name: 'Pipi' };
+      state.activeSessionHost = host ? host.name : 'MacBook-Pro';
+      state.activeSessionProject = root.name;
+      state.modal = null;
+      state.page = 'chat';
+      renderAll();
+      showToast(`已在 ${state.activeSessionHost} 创建 ${root.name} 会话`);
+    }
+
+    function completeMockPairing() {
+      if (state.fleetMode === 'empty') state.fleetMode = 'single';
+      state.modal = null;
+      state.page = 'home';
+      renderAll();
+      showToast('扫码配对成功：E2EE 密钥已入 Keychain，已进入工作台');
+    }
+
+    function openSessionChat(hostName, project, openUIReq) {
+      state.activeSessionHost = hostName;
+      state.activeSessionProject = project;
+      state.page = 'chat';
+      state.modal = openUIReq ? 'uiRequest' : null;
+      renderAll();
+    }
+
+    function openReview(source, hostName) {
+      state.reviewSource = source;
+      if (hostName) state.reviewHostName = hostName;
+      state.page = 'review';
+      state.modal = null;
+      renderAll();
+    }
+
+    function openCommentModal(blockId) {
+      state.modal = { type: 'comment', blockId };
+      renderAll();
+      setTimeout(() => {
+        const el = document.getElementById('commentInput');
+        if (el) el.focus();
+      }, 20);
+    }
+
+    function saveComment(blockId) {
+      const el = document.getElementById('commentInput');
+      const val = el ? el.value.trim() : '';
+      if (!val) delete state.reviewComments[blockId];
+      else state.reviewComments[blockId] = val;
+      state.modal = null;
+      renderAll();
+      showToast(val ? '批注已保存（触觉 .selection）' : '已清除空批注');
+    }
+
+    function deleteComment(blockId) {
+      delete state.reviewComments[blockId];
+      renderAll();
+      showToast('已删除段落批注');
+    }
+
+    function selectQuestion(optId) {
+      state.questionSelected = optId;
+      renderAll();
+      showToast('已选择策略（触觉 .selection）');
+    }
+
+    function denyPlan() {
+      const n = Object.keys(state.reviewComments).length;
+      state.reviewApproved = false;
+      renderAll();
+      showToast(`已提交 review.deny（附带 ${n} 条批注 + 问题回答）`);
+    }
+
+    function handleApproveClick() {
+      if (state.settings.confirmBeforeApprove) {
+        state.modal = 'approveConfirm';
+        renderAll();
+      } else {
+        confirmApprovePlan();
+      }
+    }
+
+    function confirmApprovePlan() {
+      const noteEl = document.getElementById('approveNoteInput');
+      const note = noteEl ? noteEl.value.trim() : '';
+      state.reviewApproved = true;
+      state.modal = null;
+      renderAll();
+      showToast(note ? `已批准执行（附备注：${note}）` : '已提交 review.approve ✓（触觉 .success）');
+    }
+
+    function toggleTool(id) { state.expandedTools[id] = !state.expandedTools[id]; renderAll(); }
+
+    function toggleChatRunning() {
+      state.chatRunning = !state.chatRunning;
+      renderAll();
+      showToast(state.chatRunning ? '恢复流式运行态' : '已发送 abort 中止指令');
+    }
+
+    function onChatDraftInput(val) {
+      state.chatDraft = val;
+      state.chatHasSavedDraft = val.trim().length > 0;
+    }
+
+    function sendChatMessage(e) {
+      e.preventDefault();
+      const txt = state.chatDraft.trim();
+      if (!txt) return;
+      const modeTag = state.chatRunning ? `（${state.settings.runningSendMode}）` : '';
+      state.chatMessages.push({
+        id: 'u_' + Date.now(),
+        role: 'user',
+        text: txt + modeTag,
+        time: '14:15'
+      });
+      state.chatDraft = '';
+      state.chatHasSavedDraft = false;
+      renderAll();
+      scrollChatBottom();
+      showToast(state.chatRunning ? `已发送 ${state.settings.runningSendMode} 帧` : '已发送 prompt 指令帧');
+    }
+
+    function scrollChatBottom() {
+      const box = document.getElementById('chatScrollBox');
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+
+    function showToast(msg) {
+      state.toast = msg;
+      renderAll();
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => {
+        state.toast = null;
+        renderAll();
+      }, 2400);
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>
