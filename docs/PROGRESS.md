@@ -48,6 +48,7 @@
     2. **首页右上角 `GlassEffectContainer` 融合双入口**：左侧进入纯粹的独立 `Hosts` 主机管理页（在线/离线诊断、`epoch` 状态、扫码配对、重命名/解绑），右侧进入独立的 `Settings` 应用设置页。
     3. **独立 `Settings` 6 大极简分组**：外观与阅读（`跟随系统 / 浅色 / 深色`、代码换行、触觉反馈）、审批与交互习惯（批准防误触确认、工具卡默认态、M2 默认模式）、APNs 通知与隐私边界、安全与本地数据（设备名、Keychain 硬件隔离态、可选 Face ID 锁、`DraftStore` 离线草稿管理）、连接与诊断（iOS Doctor `/healthz` 自检与脱敏日志）、关于（极简三行：`Pipi | <版本号> (<构建号>)`、`问题反馈与建议`、`隐私政策`，点击展示原生 Sheet）。
     4. 同步将 `Features/Sessions/` 演进为 `Features/Home/` 并更新 `M1-08`、`M1-09`、`M2-02`、`M2-03` 目录边界。
+    5. 同步校准 iOS 第三方库策略（`ADR-09`、[docs/ios-design.md](ios-design.md) §3.4、`AGENTS.md`）：从「零依赖」升级为「**Apple 原生优先、成熟严选 SPM、Swift 6 零警告、模块内 Adapter 隔离**」（加密与网络坚持原生，`PipiMarkdown` 等复杂解析推荐封装 `swiftlang/swift-markdown`）。
 - **Next Session Notes**:
   - 下一步正式认领 **`M1-08`**（按最新定稿的 [docs/ios-design.md](ios-design.md) 落地 `ios-app/`），并在建好 `ios-app/Package.swift` + `ios-app/Pipi.xcodeproj/project.xcproj` 后**同步落地 CI 阶段二（P1 + P2）**（`runs-on: xcode-27`、Xcode `>= 27.2` 校验、CI 强制 SwiftLint、以及重构 `scripts/verify.sh` 解除互斥分支并补齐 `xcodebuild build` 门禁）。
 

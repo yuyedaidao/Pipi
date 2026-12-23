@@ -12,7 +12,7 @@
 | **最低系统版本** | **iOS 26.0+** | 原生拥抱 **Liquid Glass** 与最新 SwiftUI 能力，无旧版系统兼容包袱 |
 | **工具链与语言** | **Xcode 27.2+（本机 27.3） / Swift 6** | 强制开启 `SWIFT_STRICT_CONCURRENCY = complete` |
 | **工程文件格式** | **Xcode 27 JSON (`project.xcproj`)** | 取代传统 `project.pbxproj`，配合 Synchronized Folders，对 Git Diff 与 AI Agent 极度友好 |
-| **构建体系** | **Local SPM (`Package.swift`) + 薄 App 壳** | **不引入 Tuist**；零重型第三方依赖（`ADR-09`） |
+| **构建体系** | **Local SPM (`Package.swift`) + 薄 App 壳** | **不引入 Tuist / CocoaPods**；原生优先、成熟严选 SPM 依赖（见 §3.4 & `ADR-09`） |
 | **产品形态** | **薄聊天壳 + 厚审阅页** | 聚焦收锁屏提醒、毫秒级原生看 Plan + 段落 Comment + 审批、轻量派活与看进度 |
 
 ---
@@ -103,7 +103,7 @@ ios-app/
 │   ├── PipiCrypto/                   # 依赖 PipiProtocol + CryptoKit：X25519 + HKDF-SHA256 + AES-GCM + (epoch, counter) 引擎
 │   ├── PipiStorage/                  # 依赖 PipiProtocol：Keychain 协议与实现、EpochStore、HostStore、DraftStore
 │   ├── PipiNetwork/                  # 依赖 PipiProtocol + PipiCrypto + PipiStorage：RemoteTransport、RelayWSTransport、PairClient、PushClient
-│   ├── PipiMarkdown/                 # 零依赖：Plan Markdown 分块解析器（稳定 blockId）、:::question 解析、代码块切分
+│   ├── PipiMarkdown/                 # Plan Markdown 分块解析器（推荐内部封装 swiftlang/swift-markdown，对外仅暴露 Sendable 模型、稳定 blockId 与 :::question）
 │   └── PipiRuntime/                  # 依赖上述模块：DeltaCoalescer (33ms actor)、SessionStreamReducer、HostCoordinator
 ├── Tests/
 │   ├── PipiProtocolTests/            # 加载 protocol/test-vectors/protocol_frames.json 全量编解码断言
@@ -146,6 +146,15 @@ ios-app/
 6. **`DeepLinkRouter`（`@MainActor`，`Pipi/App`）**：
    - 统一消费冷启动与热后台 APNs / 相机扫码拉起的 `pipi://review/{hostId}/{reviewId}`、`pipi://session/{hostId}/{sessionId}`、`pipi://pair?data=...`。
    - 冷启动时先缓存 `pendingRoute`，待 Keychain 主机加载完成并建立/复用对应主机连接后自动跳转；若目标主机离线，展示含最后在线时间与「重试」按钮的明确提示页。
+
+### 3.4 第三方库准入与隔离规范（Dependency Policy）
+采取 **「Apple 原生优先、成熟严选、模块内隔离」** 策略，避免教条式重复造轮子，同时守住 Swift 6 并发与代码管理质量：
+1. **原生优先，短板选成熟库**：
+   - **坚持 Apple 原生**：E2EE 密码学（`CryptoKit`）、WSS/HTTP 网络（`URLSessionWebSocketTask`，确保与 Loon/Surge 等系统代理零冲突）、状态管理（`@Observable`）、扫码（`VisionKit` `DataScannerViewController`）、日志（`OSLog`）、测试（`Swift Testing`）。
+   - **优先选用成熟第三方库**：原生存在明显短板的领域（如 `M1-10` 复杂 GFM Markdown 解析首选 **`swiftlang/swift-markdown`**；按需引入纯 Swift 代码/Diff 语法高亮或轻量 Keychain 封装）。
+2. **仅通过 SPM 引入并锁版本**：严禁引入 CocoaPods、Carthage 或 Tuist；优先选择维护活跃、无臃肿传递依赖、具备规范 Privacy Manifest 的库。
+3. **Swift 6 严格并发硬门槛**：必须在 `SWIFT_STRICT_CONCURRENCY = complete` 下零警告编译，禁止引入会将 `@preconcurrency` 或并发告警扩散到业务层的老旧库。
+4. **模块内隔离（Adapter 边界）**：第三方库仅允许在对应 Local SPM 模块内部 `import`（例如 `swift-markdown` 仅限 `PipiMarkdown` 内部），对外一律暴露 Pipi 自己的不可变 `Sendable` 模型，绝不向上层 SwiftUI View 泄漏第三方类型，确保随时可替换。
 
 ---
 

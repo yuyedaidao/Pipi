@@ -12,7 +12,7 @@
 | **ADR-06** | Agent 引擎解耦与双模式融合 | 抽象 **`agent.Provider` 接口**；M1 实现 `PiRPCProvider`（`pi --mode rpc`，含阻塞型 `extension_ui_request` 拦截），M2 实现 `PiBridgeProvider`（终端 `pi-extension`） | 硬编码绑定 Pi 具体结构体会导致未来接入 ACP（Claude Code / Codex / OpenCode）时协议与客户端大改；纯 PTY 镜像在手机小屏体验差且无法结构化联动 |
 | **ADR-07** | 本地持久化与会话事件分页 | 宿主机引入纯 Go **SQLite（`modernc.org/sqlite`）** 存设备公钥/持久化 `epoch`/事件游标/近期热事件/审计日志；M2 仅提供当前会话 `session.get_events` 向上分页，**不解析上游 Pi JSONL 历史会话树** | 纯内存状态在 `pipid` 重启/升级后会丢失设备配对、Nonce 代际与会话游标；维护上游不断演进的 JSONL 树形解析器用于手机端旧会话分叉续跑投入产出比过低 |
 | **ADR-08** | 宿主机防休眠与轻量安全模式 | `pipid` M1 即内置**按需防休眠**（有活跃会话或待审 Plannotator 时持有 macOS `caffeinate` 断言，空闲自动释放）；M2 补充 **`Plan-Only` 安全模式**，**不做手机端 Git Worktree 并发管理** | 手工运行全局 `caffeinate` 违背零配置且费电；手机小屏管理多 Worktree 分支创建与脏目录清理心智负担过重 |
-| **ADR-09** | 客户端形态 | 原生 iOS（**iOS 26.0+ / Xcode 27.2+ `project.xcproj` JSON 工程 + Local SPM `Package.swift`（不引入 Tuist） / Swift 6 + SwiftUI** + 原生 Liquid Glass + Apple 原生 `CryptoKit` / `Keychain` / `URLSessionWebSocketTask`），Bundle ID `com.wyq.pipi`，零重型第三方依赖；语音输入直接使用 iOS 系统键盘自带听写，不自研 `SFSpeechRecognizer`（详见 [ios-design.md](ios-design.md)） | 优先保障流式渲染帧率、原生 Liquid Glass 交互质感、Plan 毫秒级原生渲染、Keychain 与 APNs DeepLink 深度集成，同时保持“薄聊天壳 + 厚审阅页”的极简可维护性与 AI 友好的工程结构 |
+| **ADR-09** | 客户端形态与依赖策略 | 原生 iOS（**iOS 26.0+ / Xcode 27.2+ `project.xcproj` JSON 工程 + Local SPM `Package.swift`（不引入 Tuist） / Swift 6 + SwiftUI** + 原生 Liquid Glass + Apple 原生 `CryptoKit` / `Keychain` / `URLSessionWebSocketTask`），Bundle ID `com.wyq.pipi`；依赖遵循「**原生优先、成熟严选 SPM、模块内隔离**」（安全与网络坚持原生，复杂解析如 Markdown 推荐模块内封装 `swiftlang/swift-markdown`）；语音输入复用系统键盘听写（详见 [ios-design.md](ios-design.md) §3.4） | 优先保障流式渲染帧率、原生 Liquid Glass 质感、代理兼容与安全可控；同时避免在 GFM Markdown 等复杂解析领域重复造轮子，通过 Swift 6 零警告准入与模块隔离守住长期可维护性 |
 
 ---
 
@@ -183,9 +183,9 @@ type SessionHandle interface {
 
 ## 5. 原生 iOS App（`Pipi`）核心架构设计
 
-### 5.1 并发模型、工程结构与零重型依赖
+### 5.1 并发模型、工程结构与依赖边界
 - **iOS 26.0+ / Xcode 27.2+ (`project.xcproj` + Local SPM `Package.swift`) / Swift 6** 严格并发（`Sendable` + `actor` + `@Observable`），完整视觉规范、模块分层与代码标准见 [ios-design.md](ios-design.md)。
-- 全原生框架：`CryptoKit`（`Curve25519` / `HKDF<SHA256>` / `AES.GCM`）、`Security` Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）、`URLSessionWebSocketTask`、`Swift Testing`。语音输入直接复用 iOS 系统键盘原生听写。
+- **原生优先、成熟严选 SPM 依赖**：加密（`CryptoKit`）、存储（`Security` Keychain）、网络（`URLSessionWebSocketTask`）、测试（`Swift Testing`）坚持 Apple 原生；复杂解析（如 `PipiMarkdown` 封装 `swiftlang/swift-markdown`）在满足 Swift 6 严格并发与模块内 Adapter 隔离前提下优先复用成熟库。语音输入直接复用 iOS 系统键盘原生听写。
 
 ### 5.2 极简高性能流式渲染与离线容错
 - **Delta Coalescer（33~50ms 合并节流器）**：后台 actor 合并高频 `text_delta` / `thinking_delta`，按固定节拍刷给 `@MainActor`，已完成消息块缓存排版结果，向上滚动浏览历史不抢滚动条。
