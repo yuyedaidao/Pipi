@@ -41,6 +41,17 @@
 
 ## 3. Session Handoff Log
 
+### 2026-12-23 — GitHub Actions CI Stage-1 Hardening (P0: Pre-flight iOS Gate, Concurrency & Timeouts)
+- **Completed**:
+  - 优化 `.github/workflows/ci.yml`：
+    1. 将 `ios-app/` 存在性检测前移至 `verify-base`（`ubuntu-latest`），`ios-app/` 初始化前直接跳过 `verify-ios`，避免无谓排队占用 macOS Runner 导致容量不足被取消（如 CI #10）。
+    2. 在 `verify-base` 叠加 PR 路径过滤（仅触及 `ios-app/`、`protocol/`、`.swiftlint.yml`、`scripts/verify.sh`、`.github/workflows/ci.yml` 时在 PR 中触发 `verify-ios`，diff 异常自动 fail-open；`push` 到 `main` 全量触发）。
+    3. 补充顶层 `concurrency`（仅 PR 自动取消旧排队任务，`main` 不取消）与各 Job `timeout-minutes` 保护。
+- **Next Session Notes**:
+  - 下一步正式认领 **`M1-08`**（严格按 [docs/ios-design.md](ios-design.md) 落地 `ios-app/`），并在建好 `ios-app/Package.swift` + `ios-app/Pipi.xcodeproj/project.xcproj` 后**同步落地 CI 阶段二（P1 + P2）**：
+    1. 将 `verify-ios` 的 `runs-on` 切换为 `xcode-27`，增加显式 `xcodebuild -version`（`>= 27.2`）校验与 `swiftlint` 安装确认；
+    2. 重构 `scripts/verify.sh` 的 `verify_ios()`：增加非 macOS 宿主保护、CI 下未装 `swiftlint` 强制失败（沿用 `.swiftlint.yml` 仅 `error` 阻断）、解除 `Package.swift` 与 `Pipi.xcodeproj` 互斥分支并补齐 `xcodebuild -project ios-app/Pipi.xcodeproj -scheme Pipi -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build` 门禁。
+
 ### 2026-12-22 — iOS 26+ Design System, Architecture & Coding Standards Freeze (`docs/ios-design.md`)
 - **Completed**:
   - 经与用户对齐，正式沉淀并冻结 [docs/ios-design.md](ios-design.md)，作为 `M1-08` ~ `M2-04` 的 iOS 统一设计与研发规范：

@@ -8,12 +8,82 @@ on:
 permissions:
   contents: read
 
+# 同一 PR 连续推送时自动取消排队/运行中的旧 CI，防止 macOS Runner 队列堆积；main 主干不自动取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify-base:
     name: Secrets, Protocol & Docs
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      has_ios: ${{ steps.ios-gate.outputs.has_ios }}
+      run_ios: ${{ steps.ios-gate.outputs.run_ios }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Evaluate iOS CI gate
+        id: ios-gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          # 1. 在 Ubuntu Runner 前置检测 ios-app/ 是否已初始化，避免空跑时申请 macOS Runner
+          if [[ -f ios-app/Package.swift ]] || compgen -G "ios-app/*.xcodeproj" >/dev/null; then
+            has_ios="true"
+          else
+            has_ios="false"
+          fi
+          echo "has_ios=${has_ios}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${has_ios}" != "true" ]]; then
+            echo "INFO: ios-app/ not initialized yet; skipping verify-ios to avoid macOS runner queueing."
+            echo "run_ios=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 2. 非 pull_request（如 push 到 main）始终全量执行 iOS 门禁
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            echo "INFO: event '${EVENT_NAME}' with initialized ios-app/; enabling verify-ios."
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 3. pull_request 仅在触及 iOS/协议/CI/SwiftLint 路径时触发 macOS；diff 异常则 fail-open 避免漏检
+          changed_files=""
+          diff_ok="false"
+          if [[ -n "${BASE_SHA}" ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if changed_files="$(git diff --name-only "${BASE_SHA}...HEAD")"; then
+              diff_ok="true"
+            fi
+          elif [[ -n "${BASE_REF}" ]]; then
+            if git fetch --no-tags origin "${BASE_REF}" >/dev/null 2>&1 \
+              && changed_files="$(git diff --name-only "FETCH_HEAD...HEAD")"; then
+              diff_ok="true"
+            fi
+          fi
+
+          if [[ "${diff_ok}" != "true" ]]; then
+            echo "WARN: unable to compute PR changed files; failing open and enabling verify-ios."
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ios_path_regex='^(ios-app/|protocol/|\.swiftlint\.yml$|scripts/verify\.sh$|\.github/workflows/ci\.yml$)'
+          if grep -Eq "${ios_path_regex}" <<< "${changed_files}"; then
+            echo "INFO: PR touches iOS/protocol/CI paths; enabling verify-ios."
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "INFO: PR does not touch iOS/protocol/CI paths; skipping verify-ios."
+            echo "run_ios=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -23,6 +93,7 @@ jobs:
   verify-go:
     name: Go (relay & daemon)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Check Go modules exist
@@ -58,6 +129,7 @@ jobs:
   verify-ts:
     name: TypeScript (pi-extension)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Check TS package exists
@@ -82,17 +154,12 @@ jobs:
 
   verify-ios:
     name: Swift / iOS (ios-app)
+    needs: verify-base
+    if: needs.verify-base.outputs.run_ios == 'true'
+    # 阶段二（M1-08 初始化 ios-app/ 时）统一切换为 xcode-27 并补充工具链校验、xcodebuild build 与 CI 强制 SwiftLint
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Check iOS project exists
-        id: check
-        run: |
-          if [ -f ios-app/Package.swift ] || ls ios-app/*.xcodeproj >/dev/null 2>&1; then
-            echo "has_ios=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_ios=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Run SwiftLint & tests
-        if: steps.check.outputs.has_ios == 'true'
         run: ./scripts/verify.sh ios
