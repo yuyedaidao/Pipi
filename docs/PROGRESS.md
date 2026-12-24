@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 完成 Local SPM `ios-app/Package.swift` + Xcode 27 JSON `Pipi.xcodeproj/project.xcproj`（`com.wyq.pipi`, iOS 26.0+, Swift 6 严格并发）、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 4 个核心模块与 15 项 `Swift Testing` 测试（100% 跑通 `protocol_frames.json`、`envelope.schema.json` 与 `e2ee_v1.json` 跨语言黄金向量）、`DesignSystem`（系统动态语义色 + 原生 Liquid Glass 约束）、`Home` 空态与原生 `ToolbarItemGroup` 双入口骨架、独立 `Hosts`（含 VisionKit 扫码 + 手动粘贴兜底与配对确认）及独立 `Settings` 基础 6 分组；同步落地 CI 阶段二 `xcode-27` 与 `scripts/verify.sh` 全门禁，全量 36 个 Swift 文件 `swiftlint` 0 违规、`swift test` 与 `xcodebuild build` 100% 全绿）
-- **Next Recommended Task**: **`M1-09`**（落地 `PipiRuntime` 33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`、`Home` 完整工作台跨主机聚合待审快捷栏/活跃会话列表/白名单目录新建任务，以及极简流式 `Chat` 对话页与阻塞型 `session.ui_request` 原生弹窗）
+- **Last Completed Task**: **`M1-08`**（iOS 工程、核心网络与配对）。
+- **Current Task**: **`M1-09`**（功能实现及自动化门禁通过，待对照 `docs/pipi-ios-design-prototype.html` 完成视觉走查与必要修正）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -30,7 +30,7 @@
 | `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | `810db01` | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
 | `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | `fb348b8` | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | `1431996` | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
-| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
+| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[~]` | 未提交 | 功能及门禁通过，原型视觉对照未验收 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 工位终端 `pi` 离席完整接管 |
@@ -40,6 +40,16 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-24 — `M1-09` 功能已实现，视觉验收待补（Codex，基线 `579bed2`）
+
+- **单机派活**：`PipiRuntime/HostWorkspace` 每台主机独立消费事件。校验 `host.status` 后拉取 `session.list`，仅允许选择当前在线主机的白名单目录，按同主机 `ack.replyTo` 和 `data.sessionId` 进入 Chat。支持 prompt、steer、abort、折叠思考/工具和代码换行偏好。
+- **多机与恢复**：Home 仅筛选会话列表，跨主机聚合关联与独立审批、阻塞请求。33ms actor 合并连续增量，重叠回放按序去重；仅登记连续应用的 lastSeq，缺口、200 条回放上限和 SNAPSHOT_REQUIRED 分别处理。退出时取消订阅。上滑时固定阅读位置，回底浮钮使用覆盖层，已解决长回复滚动卡顿。
+- **交互与草稿**：confirm/select/input 以主机、会话和请求 ID 绑定，支持取消与超时。DraftStore 按主机/会话隔离，300ms 防抖、后台及返回立即写入，文件排除备份。仅在 ACK 后清除未继续修改的输入，失效会话草稿仍可复制，Settings 可确认清空。
+- **验收**：`make verify-go`、`make verify-secrets`、`make verify`、`git diff --check` 通过，Swift Testing 25 项（新增 7 项），SwiftLint 49 个文件、2 条既有警告（QRScannerView、RelayWSTransport+Lifecycle）、0 错误。iPhone 17 Pro Max（iOS 26.5）正式 Debug 包启动和首次配对页正常。
+- **模拟器联调**：独立临时 QA 包仅为回环 127.0.0.1 使用 HTTP/WS，配合本地真实 relay、两台当前源码 pipid、可控 Pi RPC 测试进程。验证选 Alpha 建会话、流式收发、confirm 暂缓与首页回复、切换 Studio 2 创建 Beta、按时间排序、草稿重启恢复与设置清空。发送时停主机后原稿保留；长回复上滑不抢位置、回底跟随，第 21 行停止并重启中继后自动补齐至第 50 行。临时服务和 QA 应用已清理，生产 HTTPS/WSS 限制未改。
+- **验收缺口**：实现过程中没有对照原型检查首页和 Chat 的布局与视觉细节。模拟器走查覆盖交互功能，不能替代原型视觉验收。完成该对照后再将状态改为 `[x]`。
+- **边界**：未测公网真机、真实模型与 APNs。v1 快照仅提供 pendingUIRequestId，无法还原客户端完全离线期间未收到的交互正文。原生审阅、批注、审批和推送导航留给 M1-10。未改 Go、v1 协议和既有 .gitignore 工作区改动。
 
 ### 2026-12-24 — `M1-09` 开工交接
 

@@ -37,6 +37,7 @@
         { "kind": "package", "package": ".", "product-name": "PipiCrypto" },
         { "kind": "package", "package": ".", "product-name": "PipiStorage" },
         { "kind": "package", "package": ".", "product-name": "PipiNetwork" },
+        { "kind": "package", "package": ".", "product-name": "PipiRuntime" },
       ],
       "build-phases": [
         "compile-sources",
@@ -55,6 +56,10 @@
         }, {
           "package": ".",
           "product-name": "PipiProtocol",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": ".",
+          "product-name": "PipiRuntime",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": ".",

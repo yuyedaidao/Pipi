@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var activeInfoSheet: SettingsInfoSheetKind?
     @State private var isEditingDeviceName = false
     @State private var deviceNameDraft = ""
+    @State private var confirmClear = false
     @State private var copiedFeedback = false
 
     var body: some View {
@@ -116,6 +117,15 @@ struct SettingsView: View {
             }
 
             Toggle("Face ID 应用锁", isOn: appLockBinding)
+            Button(role: .destructive) {
+                confirmClear = true
+            } label: {
+                LabeledContent("清空离线草稿", value: "\(appStore.drafts.count) 条")
+            }
+            .disabled(appStore.drafts.isEmpty)
+            .confirmationDialog("清空所有主机的本机草稿？", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("清空草稿", role: .destructive) { Task { await appStore.clearDrafts() } }
+            }
         }
     }
 

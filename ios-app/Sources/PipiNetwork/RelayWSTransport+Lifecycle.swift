@@ -130,7 +130,7 @@ extension RelayWSTransport {
         try await enqueueSend(hello, generation: generation)
 
         for sessionId in activeSessions.keys.sorted() {
-            let lastSeq = activeSessions[sessionId] ?? 0
+            guard let lastSeq = activeSessions[sessionId] else { continue }
             let attach = try InnerEnvelope.make(
                 type: .sessionAttach,
                 sessionId: sessionId,
@@ -266,9 +266,7 @@ extension RelayWSTransport {
             transitionState(.connected)
         }
 
-        if inner.type == .sessionEvent, let sessionId = inner.sessionId, let payload = try? inner.decodePayload(SessionEventPayload.self) {
-            trackActiveSession(sessionId: sessionId, lastSeq: payload.seq)
-        }
+        // lastSeq 由运行时连续应用事件后登记。迟到帧不能恢复已取消的订阅。
 
         if inner.type == .error, let errPayload = try? inner.decodePayload(ErrorPayload.self), errPayload.code == .replayDetected {
             eventContinuation.yield(.innerMessage(inner))

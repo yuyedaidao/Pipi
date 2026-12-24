@@ -1,16 +1,13 @@
 import PipiProtocol
+import PipiRuntime
 import PipiStorage
 import SwiftUI
 
 /// 工作台首页（2 层扁平架构顶层页，`docs/ios-design.md §2.6`）。
-///
-/// M1-08 交付：
-/// - 0 台主机首次空态两步扫码引导（`EmptyOnboardingView`）；
-/// - 顶栏右上角原生 `ToolbarItemGroup` 双入口（独立 `Hosts` 主机管理 + 独立 `Settings` 应用设置，由 iOS 26 自动呈现单层 Liquid Glass）；
-/// - 已配对主机连接状态摘要、离线按需轻条与 M1-09 会话/待审工作台占位骨架。
 struct HomeView: View {
     @Environment(AppStore.self) private var appStore
 
+    @State private var creating = false
     @State private var navigationPath = NavigationPath()
     @State private var isShowingScanner = false
     @State private var scannerIsPresented = false
@@ -24,7 +21,7 @@ struct HomeView: View {
                         showScanner()
                     }
                 } else {
-                    pairedWorkspaceSkeleton
+                    pairedWorkspace
                 }
             }
             .navigationTitle("Pipi")
@@ -51,9 +48,21 @@ struct HomeView: View {
                 switch route {
                 case .hosts:
                     HostsManageView(onScan: showScanner)
+                case .chat(let key):
+                    if let workspace = appStore.workspaces[key.hostId], let session = workspace.sessions[key.sessionId] {
+                        ChatView(workspace: workspace, session: session)
+                    } else {
+                        ContentUnavailableView("会话不可用", systemImage: "bubble.left")
+                    }
                 case .settings:
                     SettingsView()
                 }
+            }
+        }
+        .sheet(isPresented: $creating) {
+            NewTaskSheet { key in
+                creating = false
+                navigationPath.append(AppRoute.chat(key))
             }
         }
         .sheet(
@@ -62,13 +71,14 @@ struct HomeView: View {
                 if let scannedPairing { appStore.pendingPairing = scannedPairing }
                 scannedPairing = nil
                 scannerIsPresented = false
+            },
+            content: {
+                QRScannerView { request in
+                    scannedPairing = request
+                    isShowingScanner = false
+                }
             }
-        ) {
-            QRScannerView { request in
-                scannedPairing = request
-                isShowingScanner = false
-            }
-        }
+        )
         .sheet(item: pendingPairBinding) { request in
             PairConfirmSheet(request: request) {
                 appStore.pendingPairing = nil
@@ -93,7 +103,7 @@ struct HomeView: View {
         return PipiColor.semanticPending
     }
 
-    private var pairedWorkspaceSkeleton: some View {
+    private var pairedWorkspace: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PipiSpacing.large) {
                 workspaceSubtitleBar
@@ -102,12 +112,19 @@ struct HomeView: View {
                     offlineDiagnosticStrip
                 }
 
-                workspaceReadyCard
+                PendingBar()
+                SessionsList()
             }
             .padding(.horizontal, PipiSpacing.large)
             .padding(.top, PipiSpacing.small)
             .frame(maxWidth: PipiSpacing.maxReadableWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            Button("新建任务", systemImage: "plus") { creating = true }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .padding()
         }
     }
 
@@ -128,7 +145,8 @@ struct HomeView: View {
 
     private var subtitleSummaryText: String {
         if appStore.hosts.count == 1, let single = appStore.hosts.first {
-            let status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
+            var status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
+            if status == "在线", appStore.workspaces[single.hostId]?.ready != true { status = "正在同步" }
             return "\(single.hostName) · \(status)"
         }
         return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线"
@@ -143,7 +161,16 @@ struct HomeView: View {
                 Text("\(appStore.offlineHosts.count) 台主机当前离线")
                     .font(PipiTypography.secondary.weight(.medium))
                     .foregroundStyle(PipiColor.textPrimary)
-                Text("请确认电脑已开机且 pipid 正在运行")
+                ForEach(appStore.offlineHosts) { host in
+                    let status = appStore.runtimeByHostId[host.hostId]
+                    HStack {
+                        Text(host.hostName)
+                        if let last = status?.lastSeenAt ?? host.lastSeenAt {
+                            Text("上次在线 \(Date(timeIntervalSince1970: Double(last) / 1000), style: .relative)前")
+                        }
+                    }.font(.caption)
+                }
+                Text("请检查网络、电脑和 pipid 运行状态")
                     .font(PipiTypography.caption)
                     .foregroundStyle(PipiColor.textSecondary)
             }
@@ -155,50 +182,6 @@ struct HomeView: View {
             .foregroundStyle(PipiColor.semanticPending)
         }
         .padding(PipiSpacing.medium)
-        .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
-        )
-    }
-
-    private var workspaceReadyCard: some View {
-        VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-            HStack(spacing: PipiSpacing.small) {
-                Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(PipiColor.semanticSuccess)
-                Text("端到端加密通道已就绪")
-                    .font(PipiTypography.heading3)
-                    .foregroundStyle(PipiColor.textPrimary)
-            }
-
-            Text("已安全接入 \(appStore.hosts.count) 台开发主机。下一步（M1-09）将在此展示跨主机聚合待审快捷栏与实时流式会话列表。")
-                .font(PipiTypography.secondary)
-                .foregroundStyle(PipiColor.textSecondary)
-                .lineSpacing(4)
-
-            HStack(spacing: PipiSpacing.medium) {
-                Button {
-                    navigationPath.append(AppRoute.hosts)
-                } label: {
-                    Label("管理主机", systemImage: "desktopcomputer")
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-
-                Button {
-                    showScanner()
-                } label: {
-                    Label("扫码添加", systemImage: "qrcode.viewfinder")
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(PipiColor.accent)
-            }
-            .padding(.top, PipiSpacing.xSmall)
-        }
-        .padding(PipiSpacing.large)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)

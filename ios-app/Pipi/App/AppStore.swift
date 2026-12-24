@@ -3,6 +3,7 @@ import OSLog
 import PipiCrypto
 import PipiNetwork
 import PipiProtocol
+import PipiRuntime
 import PipiStorage
 
 /// 单台宿主机的运行时连接与 E2EE 代际诊断快照。
@@ -41,6 +42,7 @@ struct HostRuntimeStatus: Sendable, Equatable {
 enum AppRoute: Hashable {
     case hosts
     case settings
+    case chat(SessionKey)
 }
 
 /// Pipi iOS 应用级全局状态中枢（`@Observable` + `@MainActor`，严格遵守 Swift 6 隔离）。
@@ -49,6 +51,10 @@ enum AppRoute: Hashable {
 final class AppStore {
     static let logger = Logger(subsystem: PipiProtocolConstants.bundleID, category: "AppStore")
 
+    let draftStore = DraftStore()
+    var drafts: [SessionKey: String] = [:]
+    @ObservationIgnored var saves: [SessionKey: Task<Void, Never>] = [:]
+    var filterHost: String?
     var hosts: [PairedHostRecord] = []
     var runtimeByHostId: [String: HostRuntimeStatus] = [:]
     var preferences: AppPreferences = .init()
@@ -74,6 +80,7 @@ final class AppStore {
     let diagnosticsClient: RelayDiagnosticsClient
     let dialer: any WebSocketDialer
 
+    var workspaces: [String: HostWorkspace] = [:]
     var transports: [String: RelayWSTransport] = [:]
     var eventTasks: [String: Task<Void, Never>] = [:]
 
@@ -139,16 +146,16 @@ final class AppStore {
     }
 
     var onlineHostCount: Int {
-        hosts.filter { runtimeByHostId[$0.hostId]?.isOnline == true }.count
+        availableHosts.count
     }
 
     var offlineHosts: [PairedHostRecord] {
         hosts.filter { host in
             guard let state = runtimeByHostId[host.hostId]?.connectionState else { return false }
-            if case .hostOffline = state {
-                return true
+            switch state {
+            case .hostOffline, .disconnected, .reconnecting, .unauthorized: return true
+            default: return false
             }
-            return false
         }
     }
 
@@ -160,6 +167,9 @@ final class AppStore {
     func bootstrap() async {
         guard !isBootstrapped else { return }
         preferences = await preferencesStore.load()
+        do { drafts = try await draftStore.load() } catch {
+            lastAlertMessage = "读取草稿失败，已保留本机原文件。"
+        }
         do {
             deviceId = try await hostStore.loadOrCreateDeviceId()
             hosts = try await hostStore.listHosts()
@@ -231,6 +241,8 @@ final class AppStore {
             try await hostStore.deleteHost(hostId: hostId)
             hosts = try await hostStore.listHosts()
             runtimeByHostId.removeValue(forKey: hostId)
+            if filterHost == hostId { filterHost = nil }
+            for key in drafts.keys where key.hostId == hostId { saveDraft("", for: key, immediately: true) }
             appendDiagnosticLog("已解绑并清理主机本地密钥")
         } catch {
             lastAlertMessage = error.localizedDescription

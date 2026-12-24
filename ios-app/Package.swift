@@ -20,6 +20,7 @@ let package = Package(
         .library(name: "PipiCrypto", targets: ["PipiCrypto"]),
         .library(name: "PipiStorage", targets: ["PipiStorage"]),
         .library(name: "PipiNetwork", targets: ["PipiNetwork"]),
+        .library(name: "PipiRuntime", targets: ["PipiRuntime"]),
     ],
     targets: [
         // 1. 协议层（零外部依赖）
@@ -47,6 +48,17 @@ let package = Package(
                 "PipiCrypto",
                 "PipiStorage",
             ],
+            swiftSettings: swiftSettings
+        ),
+
+        .target(
+            name: "PipiRuntime",
+            dependencies: ["PipiProtocol", "PipiNetwork", "PipiStorage"],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "PipiRuntimeTests",
+            dependencies: ["PipiRuntime", "PipiProtocol", "PipiNetwork", "PipiStorage"],
             swiftSettings: swiftSettings
         ),
 

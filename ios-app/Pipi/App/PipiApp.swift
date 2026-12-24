@@ -17,7 +17,10 @@ struct PipiApp: App {
                     await appStore.bootstrap()
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .background { wasInBackground = true }
+                    if phase == .background {
+                        wasInBackground = true
+                        appStore.flushDrafts()
+                    }
                     if phase == .active, wasInBackground {
                         wasInBackground = false
                         Task { await appStore.reconnectOnForeground() }

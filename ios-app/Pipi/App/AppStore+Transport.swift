@@ -2,6 +2,7 @@ import Foundation
 import PipiCrypto
 import PipiNetwork
 import PipiProtocol
+import PipiRuntime
 import PipiStorage
 
 extension AppStore {
@@ -44,10 +45,29 @@ extension AppStore {
             transports[host.hostId] = transport
 
             let stream = transport.events
+            let workspace = HostWorkspace(hostId: host.hostId, transport: transport)
+            workspaces[host.hostId] = workspace
+            for key in drafts.keys where key.hostId == host.hostId {
+                _ = workspace.stream(key.sessionId)
+            }
             eventTasks[host.hostId] = Task { [weak self] in
-                for await event in stream {
-                    await self?.handleTransportEvent(event, for: host.hostId)
+                let coalescer = DeltaCoalescer()
+                async let consumer: Void = coalescer.consume(stream)
+                for await batch in coalescer.batches {
+                    guard !Task.isCancelled else { break }
+                    for item in batch {
+                        switch item {
+                        case .transport(let event):
+                            await self?.handleTransportEvent(event, for: host.hostId)
+                        case .text(let id, let events, let joined):
+                            workspace.applyText(id, events: events, joined: joined)
+                        case .delta(let id, let payload):
+                            workspace.apply(id, event: payload)
+                        }
+                    }
+                    await workspace.checkpoint()
                 }
+                _ = await consumer
             }
             await transport.start()
         } catch {
@@ -68,6 +88,7 @@ extension AppStore {
 
     /// 停止并清理指定宿主机的 WSS 连接任务。
     func stopTransport(for hostId: String) async {
+        workspaces.removeValue(forKey: hostId)?.disconnected()
         eventTasks[hostId]?.cancel()
         eventTasks.removeValue(forKey: hostId)
         if let transport = transports.removeValue(forKey: hostId) {
@@ -80,23 +101,9 @@ extension AppStore {
 
         switch event {
         case .stateChanged(let newState):
-            status.connectionState = newState
-            if case .hostOffline(let lastSeenAt) = newState {
-                if let lastSeenAt {
-                    status.lastSeenAt = lastSeenAt
-                    try? await hostStore.updateLastSeen(hostId: hostId, timestamp: lastSeenAt)
-                    hosts = (try? await hostStore.listHosts()) ?? hosts
-                }
-            } else if case .connected = newState {
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                status.lastSeenAt = nowMs
-                status.lastErrorMessage = nil
-            } else if case .unauthorized(let message) = newState {
-                status.lastErrorMessage = message
-            }
-            runtimeByHostId[hostId] = status
-
+            await updateConnection(newState, for: hostId)
         case .epochUpdated(let sendEpoch, let recvEpoch):
+            guard status.sendEpoch != sendEpoch || status.recvEpoch != recvEpoch else { return }
             status.sendEpoch = sendEpoch
             status.recvEpoch = recvEpoch
             runtimeByHostId[hostId] = status
@@ -116,11 +123,35 @@ extension AppStore {
             appendDiagnosticLog("中继控制消息：\(frame.code)")
 
         case .innerMessage(let inner):
+            do { try await workspaces[hostId]?.receive(inner) } catch {
+                workspaces[hostId]?.issue = "同步失败，请重新连接主机"
+                appendDiagnosticLog("会话同步失败：\(inner.type.rawValue)")
+            }
             if inner.type == .error, let err = try? inner.decodePayload(ErrorPayload.self) {
                 status.lastErrorMessage = err.code.localizedRecoveryHint
                 runtimeByHostId[hostId] = status
                 appendDiagnosticLog("收到宿主机错误：\(err.code.rawValue)")
             }
         }
+    }
+
+    private func updateConnection(_ newState: TransportConnectionState, for hostId: String) async {
+        var status = runtimeByHostId[hostId] ?? HostRuntimeStatus()
+        if newState != .connected { workspaces[hostId]?.disconnected() }
+        status.connectionState = newState
+        if case .hostOffline(let lastSeenAt) = newState {
+            if let lastSeenAt {
+                status.lastSeenAt = lastSeenAt
+                try? await hostStore.updateLastSeen(hostId: hostId, timestamp: lastSeenAt)
+                hosts = (try? await hostStore.listHosts()) ?? hosts
+            }
+        } else if case .connected = newState {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            status.lastSeenAt = nowMs
+            status.lastErrorMessage = nil
+        } else if case .unauthorized(let message) = newState {
+            status.lastErrorMessage = message
+        }
+        runtimeByHostId[hostId] = status
     }
 }
