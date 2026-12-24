@@ -11,7 +11,7 @@
 - **Next Recommended Task**: **`M1-09`**（落地 `PipiRuntime` 33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`、`Home` 完整工作台跨主机聚合待审快捷栏/活跃会话列表/白名单目录新建任务，以及极简流式 `Chat` 对话页与阻塞型 `session.ui_request` 原生弹窗）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
-  2. 公网 VPS 与域名已具备，将在 `M1-07` 直接部署 `pipi-relay` 进行真 5G 外网联调。
+  2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
 
 ---
 
@@ -40,6 +40,15 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-24 — `M1-09` 开工交接
+
+- 任务待实现。已在 [M1-09 任务定义](TASKS.md#m1-09-home-会话待审工作台与极简高性能流式对话页含双向-ui-弹窗与草稿暂存) 补齐运行时模块、App 导航、设置和测试接线。沿用现有 Go 服务端与 v1 Payload。
+- **先跑通单机派活**：从 `AppStore+Transport.swift` 接入 `host.status`，收到后拉取 `session.list`，按主机应用 `session.snapshot` 和增量更新。新建任务从当前在线主机的 `allowedRoots` 选择目录，按 `ack.replyTo` 确认创建结果并进入 Chat。覆盖主机离线、目录不可选和创建失败。
+- **接入流式对话与重连**：复用 `RemoteTransport`，按 `(hostId, sessionId)` 隔离会话和已应用的序号。用 33ms 合帧更新尾部消息，验证重复事件、缺口与重连补帧；退出或切换会话时验证订阅状态。覆盖 `prompt` / `steer` / `abort`、工具折叠和向上阅读时保持滚动位置。
+- **完善工作台与草稿**：主机筛选仅作用于会话列表；顶部跨主机汇总 `plannotator.opened` / `closed` 与阻塞交互。支持 `confirm` / `select` / `input` 的回复、取消、超时，并确保回到原主机和请求。草稿按主机和会话隔离，300ms 防抖保存，覆盖发送失败保留、返回与后台保存、重启恢复、Settings 清空。
+- **本地基线**：`a67aee1` 上运行 `make verify` 通过。18 项 Swift Testing 通过，iOS 模拟器构建成功，SwiftLint 有 4 条基线警告、0 条严重错误。工具链为 Go 1.27.5、Xcode 27.3、Swift 6.4.4、SwiftLint 0.52.3。已确认 iPhone 17 Pro Max（iOS 26.5）模拟器可用且已启动。
+- **联调准备**：PATH 上的 `pipid` 构建元数据为 `810db01` 且含本地修改，本机未发现运行中的 `pipid`。已从 `a67aee1` 构建临时联调副本并验证 CLI 可运行。联调使用该源码版本或更新版本，确认冷启动收到 `host.status` 后再拉取会话快照。本次未启动服务或连接真机。
 
 ### 2026-12-24 — 修复 iOS 冷启动跨端握手（`M1-07` / `M1-08` 回归）
 - 宿主机收到通过 E2EE 认证及防重放校验的 `host.hello` 后，先为该设备持久化推进发送 `epoch`，再回复 `host.status`；落盘失败不回状态。宿主机按加密顺序将帧入队。协议仅补充握手行为，不改变帧结构、密钥或重放窗口。

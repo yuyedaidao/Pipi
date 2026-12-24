@@ -106,12 +106,14 @@
 
 ### M1-09: `Home` 会话/待审工作台与极简高性能流式对话页（含双向 UI 弹窗与草稿暂存）
 - **前置依赖**: `M1-08`
-- **改动范围**: `ios-app/Sources/PipiRuntime/`, `ios-app/Sources/PipiStorage/`, `ios-app/Pipi/Features/Home/`, `ios-app/Pipi/Features/Chat/`
-- **核心契约**: `docs/ios-design.md`、`docs/prd.md` §2.1, §4、`docs/architecture.md` §5.2
+- **改动范围**: `ios-app/Sources/PipiRuntime/`、`ios-app/Sources/PipiStorage/`（草稿）、`ios-app/Pipi/Features/Home/`、`ios-app/Pipi/Features/Chat/`，以及接入所需的 `ios-app/Package.swift`、`ios-app/Pipi.xcodeproj/project.xcproj`、`ios-app/Pipi/App/`、`ios-app/Pipi/Features/Settings/`（草稿管理）与相关 `ios-app/Tests/`。如补帧需要调整订阅或 `lastSeq` 的登记，仅在 `ios-app/Sources/PipiNetwork/` 调整相关接线。
+- **核心契约**: `docs/ios-design.md`、`docs/prd.md` §2.1, §4、`docs/architecture.md` §5.2、`protocol/PROTOCOL.md` §3
 - **验收标准 (DoD)**:
   - `Home` 工作台首页展示跨主机聚合的顶部待审快捷栏（含独立跨 Agent Plannotator 待审项）、按最近活跃倒排的会话列表（单机自动隐藏筛选与主机标签，多机浮现筛选芯片与离线诊断轻条）及白名单目录新建任务浮窗（多机联动切换主机）
   - 对话页保持极简高效：后台 `actor` 实现 33~50ms `DeltaCoalescer`、折叠工具卡片、向上浏览不抢滚动条、`prompt`/`steer`/`abort`
   - 实现阻塞型 `session.ui_request` 原生弹窗（`confirm`/`select`/`input`）与离线输入草稿本地持久化防丢失（同步接入 `Settings` 草稿管理）
+  - 验证单机派活与多机切换、断线续接与事件去重、回复归属、草稿恢复与清空；通过 `make verify` 并在模拟器走查首页和对话页
+- **交付边界**: 复用 v1 业务消息。`M1-09` 展示关联与独立待审项并支持处理阻塞交互；原生审阅详情、批注、审批和 APNs 路由归 `M1-10`。
 
 ### M1-10: 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达（M1 闭环达成）
 - **前置依赖**: `M1-09`, `M1-06`
