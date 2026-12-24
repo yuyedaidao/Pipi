@@ -277,10 +277,13 @@ struct EmptyOnboardingView: View {
             .buttonBorderShape(.capsule)
             .tint(PipiColor.accent)
             .padding(.horizontal, PipiSpacing.xLarge)
+            .padding(.top, PipiSpacing.medium)
 
             Spacer()
         }
         .frame(maxWidth: PipiSpacing.maxReadableWidth)
+        // 抬高配对内容，同时让布局保留正常的安全区约束。
+        .padding(.bottom, PipiSpacing.xLarge * 2)
     }
 
     private func onboardingStepRow(step: String, title: String, detail: String) -> some View {
