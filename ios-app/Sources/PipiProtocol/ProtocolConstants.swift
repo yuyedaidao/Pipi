@@ -8,6 +8,8 @@ public enum PipiProtocolConstants {
     public static let outerKindE2EE = "e2ee"
     /// 中继明文控制帧固定 `kind` 值。
     public static let outerKindControl = "control"
+    /// Default wire message cap in bytes, matching pipid and the relay (PROTOCOL.md §1).
+    public static let defaultWebSocketFrameBytes = 4 * 1024 * 1024
     /// iOS App 统一 Bundle ID（对齐 APNs 与 DeepLink）。
     public static let bundleID = "com.wyq.pipi"
     /// 32 字节 X25519 公钥经无 padding Base64URL 编码后的固定字符数。

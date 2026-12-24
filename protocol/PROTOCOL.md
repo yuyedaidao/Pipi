@@ -13,6 +13,7 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 基础规范：
 - **协议版本**：`v = 1`（中继 HTTP 路径前缀 `/v1`，内层业务信封均携带 `"v": 1`）。
 - **编码格式**：UTF-8 JSON；二进制/密文字段统一采用 **Base64URL（无 padding）** 编码。
+- **WebSocket 单条消息默认上限**：4 MiB（4,194,304 字节），按编码后的外层 JSON 计算。`pipid`、iOS 和中继默认值一致；仅提高中继配置不会提高端侧上限。
 - **时间戳**：毫秒级 Unix 时间戳（Int64，字段名统一使用 `ts` 或 `*At`）。
 - **ID 规范**：
   - `hostId`：宿主机唯一 UUID（首次运行 `pipid` 生成并持久化）。
@@ -89,6 +90,8 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
     ```text
     (epoch > last_recv_epoch) || (epoch == last_recv_epoch && counter > last_recv_counter)
     ```
+  - 接收进程从存储恢复非零 `last_recv_epoch` 时，将该代际视为已结束，只接受更高的 `epoch`；不放宽旧代际的重放保护。
+  - 宿主机收到通过 E2EE 认证和防重放校验的 `host.hello` 后，即使自身 WebSocket 未重连，也必须先为该设备递增并持久化发送 `epoch`，再回复 `host.status`。落盘失败时不回复 `host.status`。这样仅移动端冷启动时也能接收握手回包。
   - 当 `epoch` 接近 `uint32` 上限时提示重新配对轮换密钥。
 - **AAD（附加认证数据）**：UTF-8 编码的 `"pipi:v1:" + kind + ":" + from + ":" + to`，防止中继篡改路由目标或信封类型。
 - **宿主机离线诊断帧（中继明文控制帧）**：当客户端发往某 `hostId` 的帧无法投递时，`pipi-relay` 返回外层控制错误，携带 `code: "HOST_OFFLINE"` 与 `lastSeenAt`（宿主机最后心跳时间戳），供客户端展示离线时长与诊断引导。

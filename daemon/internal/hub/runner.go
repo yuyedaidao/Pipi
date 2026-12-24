@@ -60,6 +60,7 @@ type peerSessionEntry struct {
 
 type activeWSConn struct {
 	conn   *transport.RelayWSConn
+	sendMu sync.Mutex // Keep sealing order identical to outbound queue order.
 	sendCh chan []byte
 	cancel context.CancelFunc
 	closed atomic.Bool
@@ -448,6 +449,14 @@ func (r *Runner) handleE2EEFrame(ctx context.Context, active *activeWSConn, raw 
 		return
 	}
 
+	// The client may have restored its receive window from disk while this socket stayed open.
+	if inner.Type == protocol.TypeHostHello {
+		if _, advanceErr := sess.AdvanceSendEpoch(ctx); advanceErr != nil {
+			r.logger.Warn("advance send epoch before host.status failed", "deviceId", deviceID, "err", advanceErr)
+			return
+		}
+	}
+
 	// 任意通过 AEAD 认证与防重放校验的帧都证明该已配对设备当前在线。
 	r.hub.SetDeviceOnline(deviceID, true)
 
@@ -464,6 +473,9 @@ func (r *Runner) sendInnerWithSession(active *activeWSConn, sess *crypto.Session
 	if active == nil || sess == nil {
 		return
 	}
+	active.sendMu.Lock()
+	defer active.sendMu.Unlock()
+
 	outer, err := sess.SealInner(inner)
 	if err != nil {
 		r.logger.Warn("e2ee seal inner envelope failed", "type", inner.Type, "err", err)

@@ -12,6 +12,8 @@ struct HostRuntimeStatus: Sendable, Equatable {
     var recvEpoch: UInt32 = 0
     var lastSeenAt: Int64?
     var lastErrorMessage: String?
+    var rejectedFrameCount = 0
+    var lastRejectedFrameCode: PipiErrorCode?
 
     var isOnline: Bool {
         connectionState == .connected
@@ -23,7 +25,7 @@ struct HostRuntimeStatus: Sendable, Equatable {
             return "在线"
         case .connecting:
             return "连接中"
-        case let .reconnecting(attempt, _):
+        case .reconnecting(let attempt, _):
             return "重连中 (#\(attempt))"
         case .hostOffline:
             return "主机离线"
@@ -54,7 +56,7 @@ final class AppStore {
     var isBootstrapped = false
 
     /// DeepLink / 扫码待确认配对载荷。
-    var pendingPairPayload: QRPairingPayload?
+    var pendingPairing: PairingRequest?
     /// 冷/热启动收到的会话或审阅 DeepLink（待 M1-09/M1-10 消费直达页面）。
     var pendingDeepLink: PipiDeepLink?
     /// 全局脱敏错误提示文案。
@@ -161,15 +163,6 @@ final class AppStore {
         do {
             deviceId = try await hostStore.loadOrCreateDeviceId()
             hosts = try await hostStore.listHosts()
-            for host in hosts {
-                let epochs = try await hostStore.loadEpochs(hostId: host.hostId)
-                runtimeByHostId[host.hostId] = HostRuntimeStatus(
-                    connectionState: .disconnected,
-                    sendEpoch: epochs.sendEpoch,
-                    recvEpoch: epochs.recvEpoch,
-                    lastSeenAt: host.lastSeenAt
-                )
-            }
             appendDiagnosticLog("App 启动完成，已加载 \(hosts.count) 台配对主机")
             for host in hosts {
                 await startTransport(for: host)
@@ -195,9 +188,9 @@ final class AppStore {
         do {
             let link = try PipiDeepLink.parse(url: url)
             switch link {
-            case let .pair(payload):
-                pendingPairPayload = payload
-                appendDiagnosticLog("收到配对 DeepLink：\(payload.hostName)")
+            case .pair(let payload):
+                pendingPairing = PairingRequest(payload: payload, source: .externalLink)
+                appendDiagnosticLog("收到外部配对链接")
             case .review, .session:
                 pendingDeepLink = link
                 appendDiagnosticLog("已缓存 DeepLink 路由，待进入对应视图")
@@ -215,13 +208,6 @@ final class AppStore {
             hostStore: hostStore
         )
         hosts = try await hostStore.listHosts()
-        let epochs = try await hostStore.loadEpochs(hostId: record.hostId)
-        runtimeByHostId[record.hostId] = HostRuntimeStatus(
-            connectionState: .connecting,
-            sendEpoch: epochs.sendEpoch,
-            recvEpoch: epochs.recvEpoch,
-            lastSeenAt: record.lastSeenAt
-        )
         appendDiagnosticLog("完成配对主机：\(record.hostName)")
         await startTransport(for: record)
         return record
@@ -293,7 +279,13 @@ final class AppStore {
             "Hosts: \(hosts.count) total, \(onlineHostCount) online",
         ]
         if let health = latestHealthCheck {
-            lines.append("Relay /healthz: ok=\(health.health.isOK), rtt=\(health.rttMs)ms, apns=\(health.health.apnsEnabled)")
+            lines.append(
+                "Relay /healthz: ok=\(health.health.isOK), rtt=\(health.rttMs)ms, apns=\(health.health.apnsEnabled)")
+        }
+        for (index, host) in hosts.enumerated() {
+            if let status = runtimeByHostId[host.hostId], let code = status.lastRejectedFrameCode {
+                lines.append("Host #\(index + 1): rejected frames=\(status.rejectedFrameCount), last=\(code.rawValue)")
+            }
         }
         if !diagnosticLogs.isEmpty {
             lines.append("Recent Events:")

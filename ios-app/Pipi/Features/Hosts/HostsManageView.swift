@@ -10,7 +10,7 @@ import SwiftUI
 struct HostsManageView: View {
     @Environment(AppStore.self) private var appStore
 
-    @State private var isShowingScanner = false
+    let onScan: () -> Void
     @State private var hostPendingRename: PairedHostRecord?
     @State private var renameDraft = ""
     @State private var hostPendingDelete: PairedHostRecord?
@@ -26,7 +26,7 @@ struct HostsManageView: View {
                     emptyHostsRow
                         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                     Button {
-                        isShowingScanner = true
+                        onScan()
                     } label: {
                         HStack(spacing: PipiSpacing.small) {
                             Image(systemName: "qrcode.viewfinder")
@@ -73,14 +73,8 @@ struct HostsManageView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("扫码配对新主机", systemImage: "qrcode.viewfinder") {
-                    isShowingScanner = true
+                    onScan()
                 }
-            }
-        }
-        .sheet(isPresented: $isShowingScanner) {
-            QRScannerView { payload in
-                isShowingScanner = false
-                appStore.pendingPairPayload = payload
             }
         }
         .alert("重命名主机", isPresented: renameAlertBinding) {
@@ -111,7 +105,7 @@ struct HostsManageView: View {
                 hostPendingDelete = nil
             }
         } message: {
-            Text("解绑后如需继续连接，请在电脑端重新执行 pipid pair 扫码配对。")
+            Text("解绑只清除这台手机上的数据，不会吊销授权。请在电脑执行 pipid devices revoke <deviceId> 吊销旧设备；如需重连，请重新配对。")
         }
     }
 
@@ -212,6 +206,12 @@ struct HostRowView: View {
                 }
             }
 
+            if let code = runtime.lastRejectedFrameCode {
+                Label("已拒绝 \(runtime.rejectedFrameCount) 帧 · \(code.rawValue)", systemImage: "lock.trianglebadge.exclamationmark")
+                    .font(PipiTypography.caption)
+                    .foregroundStyle(PipiColor.semanticPending)
+            }
+
             if let errorMessage = runtime.lastErrorMessage, !errorMessage.isEmpty {
                 Text(errorMessage)
                     .font(PipiTypography.caption)
@@ -244,7 +244,7 @@ struct HostRowView: View {
 
 #Preview("主机管理 - 多机（浅色）") {
     NavigationStack {
-        HostsManageView()
+        HostsManageView(onScan: {})
     }
     .environment(AppStore.preview(withSampleHosts: true))
 }

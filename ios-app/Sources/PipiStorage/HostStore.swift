@@ -31,7 +31,7 @@ public actor HostStore {
     }
 
     /// 读取或首次生成并持久化本机唯一 `deviceId`（UUID 小写字符串）。
-    public func loadOrCreateDeviceId() async throws -> String {
+    private func loadOrCreateDeviceIdUnlocked() async throws -> String {
         if let existing = try await secureStore.read(account: AccountKey.deviceId) {
             let decoded = String(data: existing, encoding: .utf8) ?? ""
             if !decoded.isEmpty {
@@ -63,7 +63,7 @@ public actor HostStore {
     }
 
     /// 原子化写入新配对或重新配对的宿主机（先写敏感密钥与重置 `epoch = (0, 0)`，最后更新主机索引）。
-    public func savePairedHost(record: PairedHostRecord, secrets: PairedHostSecrets) async throws {
+    private func savePairedHostUnlocked(record: PairedHostRecord, secrets: PairedHostSecrets) async throws {
         let secretsData: Data
         let epochData: Data
         do {
@@ -85,7 +85,7 @@ public actor HostStore {
     }
 
     /// 重命名已配对宿主机。
-    public func renameHost(hostId: String, newName: String) async throws -> PairedHostRecord {
+    private func renameHostUnlocked(hostId: String, newName: String) async throws -> PairedHostRecord {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw PipiStorageError.encodingFailed("主机名称不能为空")
@@ -101,7 +101,7 @@ public actor HostStore {
     }
 
     /// 更新宿主机最近在线时间戳（收到 `HOST_OFFLINE.lastSeenAt` 或成功握手时调用）。
-    public func updateLastSeen(hostId: String, timestamp: Int64) async throws {
+    private func updateLastSeenUnlocked(hostId: String, timestamp: Int64) async throws {
         var hosts = try await listHosts()
         guard let idx = hosts.firstIndex(where: { $0.hostId == hostId }) else {
             return
@@ -135,7 +135,7 @@ public actor HostStore {
     }
 
     /// 持久化推进指定宿主机的 `send_epoch`（必须在加密连接首帧前落盘成功）。
-    public func saveSendEpoch(peerId: String, epoch: UInt32) async throws {
+    private func saveSendEpochUnlocked(peerId: String, epoch: UInt32) async throws {
         var current = try await loadEpochs(hostId: peerId)
         current.sendEpoch = epoch
         let encoded: Data
@@ -148,7 +148,7 @@ public actor HostStore {
     }
 
     /// 持久化推进指定宿主机的 `recv_epoch`。
-    public func saveRecvEpoch(peerId: String, epoch: UInt32) async throws {
+    private func saveRecvEpochUnlocked(peerId: String, epoch: UInt32) async throws {
         var current = try await loadEpochs(hostId: peerId)
         current.recvEpoch = epoch
         let encoded: Data
@@ -161,13 +161,60 @@ public actor HostStore {
     }
 
     /// 解绑并彻底删除指定宿主机的全部本地记录、密钥材料与 `epoch`。
-    public func deleteHost(hostId: String) async throws {
+    private func deleteHostUnlocked(hostId: String) async throws {
         try await secureStore.delete(account: AccountKey.secrets(hostId: hostId))
         try await secureStore.delete(account: AccountKey.epochs(hostId: hostId))
         var hosts = try await listHosts()
         hosts.removeAll { $0.hostId == hostId }
         try await persistHosts(hosts)
         Self.logger.info("deleted paired host \(hostId, privacy: .private)")
+    }
+
+    // MARK: - 串行化读改写
+
+    /// 串行任务链尾：所有「读 → 改 → 写」操作依次执行。
+    /// `SecureStore` 是独立 actor，HostStore 在 await 写盘期间会被重入；若不串行，
+    /// 并发的配对 / lastSeen / epoch 写入会互相覆盖（可能导致 recv_epoch 回退，削弱 ADR-03）。
+    private var serialTail: Task<Void, Never>?
+
+    private func serialized<T: Sendable>(
+        _ operation: @escaping @Sendable (HostStore) async throws -> T
+    ) async throws -> T {
+        let previous = serialTail
+        let work = Task<T, any Error> {
+            await previous?.value
+            return try await operation(self)
+        }
+        serialTail = Task { _ = try? await work.value }
+        return try await work.value
+    }
+
+    public func loadOrCreateDeviceId() async throws -> String {
+        return try await serialized { store in try await store.loadOrCreateDeviceIdUnlocked() }
+    }
+
+    public func savePairedHost(record: PairedHostRecord, secrets: PairedHostSecrets) async throws {
+        try await serialized { store in try await store.savePairedHostUnlocked(record: record, secrets: secrets) }
+    }
+
+    public func renameHost(hostId: String, newName: String) async throws -> PairedHostRecord {
+        return try await serialized { store in try await store.renameHostUnlocked(hostId: hostId, newName: newName) }
+    }
+
+    public func updateLastSeen(hostId: String, timestamp: Int64) async throws {
+        try await serialized { store in try await store.updateLastSeenUnlocked(hostId: hostId, timestamp: timestamp) }
+    }
+
+    public func saveSendEpoch(peerId: String, epoch: UInt32) async throws {
+        try await serialized { store in try await store.saveSendEpochUnlocked(peerId: peerId, epoch: epoch) }
+    }
+
+    public func saveRecvEpoch(peerId: String, epoch: UInt32) async throws {
+        try await serialized { store in try await store.saveRecvEpochUnlocked(peerId: peerId, epoch: epoch) }
+    }
+
+    public func deleteHost(hostId: String) async throws {
+        try await serialized { store in try await store.deleteHostUnlocked(hostId: hostId) }
     }
 
     private func persistHosts(_ hosts: [PairedHostRecord]) async throws {

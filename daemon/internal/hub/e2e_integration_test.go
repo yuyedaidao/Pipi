@@ -50,17 +50,16 @@ func (b *syncBuffer) String() string {
 }
 
 type simMobileClient struct {
-	t           *testing.T
-	deviceID    string
-	hostID      string
-	ws          *websocket.Conn
-	sess        *crypto.Session
-	wireMu      *sync.Mutex
-	wireFrames  *[]string
-	lastHostEp  uint32
-	inbox       chan protocol.InnerEnvelope
-	readErrCh   chan error
-	cancelRead  context.CancelFunc
+	t          *testing.T
+	deviceID   string
+	hostID     string
+	ws         *websocket.Conn
+	sess       *crypto.Session
+	wireMu     *sync.Mutex
+	wireFrames *[]string
+	inbox      chan protocol.InnerEnvelope
+	readErrCh  chan error
+	cancelRead context.CancelFunc
 }
 
 func newSimMobileClient(
@@ -125,7 +124,6 @@ func newSimMobileClient(
 				c.readErrCh <- fmt.Errorf("mobile OpenInner failed: %w", openErr)
 				return
 			}
-			c.lastHostEp = outer.Epoch
 			c.inbox <- inner
 		}
 	}()
@@ -849,7 +847,45 @@ func TestM1ServerEndToEndWithRealPipiRelay(t *testing.T) {
 		}
 	}
 
-	hostEpochBeforeRestart := mobile.lastHostEp
+	// Cold-start only the mobile client. Keep pipid and its relay connection alive.
+	mobile.Close()
+	persistedSend, persistedRecv := mobileEpochStore.Epochs(hostID)
+	if persistedSend == 0 || persistedRecv == 0 {
+		t.Fatalf("expected persisted mobile epochs, got send=%d recv=%d", persistedSend, persistedRecv)
+	}
+	mobileSess, err = crypto.NewSession(crypto.SessionConfig{
+		Role:               crypto.RoleClient,
+		LocalID:            deviceID,
+		PeerID:             hostID,
+		Keys:               iphoneKeys,
+		PersistedSendEpoch: persistedSend,
+		PersistedRecvEpoch: persistedRecv,
+		Store:              mobileEpochStore,
+	})
+	if err != nil {
+		t.Fatalf("recreate mobile session: %v", err)
+	}
+	if _, err = mobileSess.AdvanceSendEpoch(ctx); err != nil {
+		t.Fatalf("advance mobile epoch after cold start: %v", err)
+	}
+	mobile = newSimMobileClient(t, ctx, relayURL, deviceToken, deviceID, hostID, mobileSess, &wireMu, &wireFrames)
+	defer mobile.Close()
+	mobile.Send(ctx, "msg_hello_mobile_restart", protocol.TypeHostHello, nil, protocol.HostHelloPayload{
+		DeviceID:   deviceID,
+		AppVersion: "0.1.0",
+		Platform:   "ios",
+	})
+	_ = mobile.WaitFor(5*time.Second, func(e protocol.InnerEnvelope) bool {
+		return e.Type == protocol.TypeHostStatus
+	})
+	_, hostEpochBeforeRestart := mobileEpochStore.Epochs(hostID)
+	device, lookupErr := st.GetPairedDevice(ctx, deviceID)
+	if lookupErr != nil {
+		t.Fatalf("read durable host epoch after mobile cold start: %v", lookupErr)
+	}
+	if hostEpochBeforeRestart <= persistedRecv || device.SendEpoch != hostEpochBeforeRestart {
+		t.Fatalf("expected fresh persisted host epoch, previous=%d current=%d durable=%d", persistedRecv, hostEpochBeforeRestart, device.SendEpoch)
+	}
 	if hostEpochBeforeRestart < 1 {
 		t.Fatalf("expected host epoch >= 1 before restart, got %d", hostEpochBeforeRestart)
 	}
@@ -905,7 +941,7 @@ func TestM1ServerEndToEndWithRealPipiRelay(t *testing.T) {
 		t.Fatal("timed out waiting for restarted runner2 to connect")
 	}
 
-	// 10a. 模拟移动端尚未自增 send_epoch（仍停留在旧 epoch=1）发帧 -> 宿主机重启后必须拒绝并返回 REPLAY_DETECTED，
+	// 10a. 模拟移动端尚未自增 send_epoch（仍停留在旧代际）发帧 -> 宿主机重启后必须拒绝并返回 REPLAY_DETECTED，
 	//      且宿主机返回该帧时使用的 send_epoch 必须严格大于重启前！
 	mobile.Send(ctx, "msg_stale_epoch", protocol.TypeHostHello, nil, protocol.HostHelloPayload{
 		DeviceID:   deviceID,
@@ -922,8 +958,8 @@ func TestM1ServerEndToEndWithRealPipiRelay(t *testing.T) {
 	if replayErrEnv.Type != protocol.TypeError {
 		t.Fatalf("expected REPLAY_DETECTED error envelope, got %+v", replayErrEnv)
 	}
-	if mobile.lastHostEp <= hostEpochBeforeRestart {
-		t.Fatalf("expected host send_epoch to advance after restart (> %d), got %d", hostEpochBeforeRestart, mobile.lastHostEp)
+	if got := mobileSess.Snapshot().LastRecvEpoch; got <= hostEpochBeforeRestart {
+		t.Fatalf("expected host send_epoch to advance after restart (> %d), got %d", hostEpochBeforeRestart, got)
 	}
 
 	// 10b. 模拟移动端按 PROTOCOL.md §7 推进 send_epoch += 1 后重新发送 host.hello -> 恢复正常通信。

@@ -27,6 +27,8 @@ private actor MockWebSocketConnection: WebSocketConnection {
     private(set) var pingCount = 0
     private(set) var isClosed = false
     private var hangPing = false
+    /// 模拟 URLSession `sendPing`：半开连接下不响应取消，只有 `close()` 才会以错误结束。
+    private var pingWaiters: [CheckedContinuation<Void, any Error>] = []
 
     func setHangPing(_ shouldHang: Bool) {
         hangPing = shouldHang
@@ -63,6 +65,8 @@ private actor MockWebSocketConnection: WebSocketConnection {
     }
 
     func sendText(_ text: String) async throws {
+        // A suspension before the socket write exposes concurrent writers.
+        try await Task.sleep(for: .milliseconds(1))
         if isClosed {
             throw PipiNetworkError.transportDisconnected
         }
@@ -75,12 +79,19 @@ private actor MockWebSocketConnection: WebSocketConnection {
         }
         pingCount += 1
         if hangPing {
-            try await Task.sleep(for: .seconds(10))
+            try await withCheckedThrowingContinuation { continuation in
+                pingWaiters.append(continuation)
+            }
         }
     }
 
     func close() async {
         isClosed = true
+        let waiters = pingWaiters
+        pingWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(throwing: PipiNetworkError.transportDisconnected)
+        }
         let pending = receiveContinuations
         receiveContinuations.removeAll()
         for cont in pending {
@@ -94,13 +105,20 @@ private actor MockWebSocketDialer: WebSocketDialer {
     private(set) var dialCount = 0
     private(set) var lastHeaders: [String: String] = [:]
 
-    init(connections: [MockWebSocketConnection]) {
+    private var initialError: PipiNetworkError?
+
+    init(connections: [MockWebSocketConnection], initialError: PipiNetworkError? = nil) {
         self.connections = connections
+        self.initialError = initialError
     }
 
     func connect(url _: URL, headers: [String: String]) async throws -> any WebSocketConnection {
         dialCount += 1
         lastHeaders = headers
+        if let initialError {
+            self.initialError = nil
+            throw initialError
+        }
         guard !connections.isEmpty else {
             throw PipiNetworkError.transportDisconnected
         }
@@ -295,6 +313,46 @@ struct PipiNetworkTests {
         #expect(await transport.currentState() == .disconnected)
     }
 
+    @Test("握手鉴权失败不推进 epoch，手动重试恢复，并发发送保持线上顺序")
+    func unauthorizedHandshakeThenConcurrentWrites() async throws {
+        let connection = MockWebSocketConnection()
+        let dialer = MockWebSocketDialer(connections: [connection], initialError: .unauthorized("HTTP 401"))
+        let keys = try E2EESessionKeys(keyC2H: Data(repeating: 1, count: 32), keyH2C: Data(repeating: 2, count: 32))
+        let session = try E2EESession(role: .client, localId: "device", peerId: "host", keys: keys)
+        let transport = RelayWSTransport(
+            hostId: "host", deviceId: "device", relayUrl: "https://relay.example.com",
+            relayDeviceToken: "fixture", e2eeSession: session, dialer: dialer,
+            config: RelayWSTransportConfiguration(initialBackoff: .milliseconds(5), jitterRatio: 0)
+        )
+        await transport.start()
+        try await waitUntil { await transport.currentState() == .unauthorized("HTTP 401") }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await session.snapshot().sendEpoch == 0)
+        #expect(await dialer.dialCount == 1)
+
+        await transport.reconnectNow()
+        try await waitUntil { await transport.currentState() == .connected }
+        let envelope = try InnerEnvelope.make(type: .sessionAttach, sessionId: "sess_test", payload: SessionAttachPayload(lastSeq: 0))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<100 {
+                group.addTask { try await transport.send(envelope) }
+            }
+            try await group.waitForAll()
+        }
+        let frames = try await connection.sentTexts.map { try JSONDecoder().decode(OuterE2EEEnvelope.self, from: Data($0.utf8)) }
+        await transport.stop()
+        #expect(frames.map(\.counter) == Array(1...101))
+        #expect(frames.allSatisfy { $0.epoch == 1 })
+    }
+
+    @Test("中继端点拒绝明文 URL 以及会干扰固定路径的凭据、查询与片段", arguments: [
+        "http://relay.example.com", "ws://relay.example.com", "https://user@relay.example.com",
+        "https://relay.example.com?unexpected=1", "https://relay.example.com#unexpected",
+    ])
+    func rejectsUnsafeEndpoints(base: String) {
+        #expect(throws: PipiNetworkError.self) { try RelayEndpointBuilder.webSocketURL(base: base) }
+    }
+
     private func waitUntil(timeoutMs: Int = 1500, condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
         while ContinuousClock.now < deadline {
@@ -303,6 +361,6 @@ struct PipiNetworkTests {
             }
             try await Task.sleep(for: .milliseconds(15))
         }
-        Issue.record("等待异步条件超时 (\(timeoutMs)ms)")
+        throw PipiNetworkError.invalidResponse("等待异步条件超时 (\(timeoutMs)ms)")
     }
 }

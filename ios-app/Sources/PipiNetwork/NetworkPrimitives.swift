@@ -115,7 +115,7 @@ public actor URLSessionWebSocketConnection: WebSocketConnection {
 
     public init(task: URLSessionWebSocketTask) {
         self.task = task
-        self.task.maximumMessageSize = 4 * 1024 * 1024
+        self.task.maximumMessageSize = PipiProtocolConstants.defaultWebSocketFrameBytes
         self.task.resume()
     }
 
@@ -150,6 +150,18 @@ public actor URLSessionWebSocketConnection: WebSocketConnection {
         }
     }
 
+    /// 等待 WebSocket Upgrade 握手真正完成：首个 Ping 收到 Pong 即视为已建连。
+    /// 握手失败时读取 HTTP 状态码，401/403 映射为 `.unauthorized`（调用方据此停止重连）。
+    func waitUntilOpen(timeout: Duration) async throws {
+        let opened = await RelayWSTransport.performPingWithTimeout(connection: self, timeout: timeout)
+        if opened { return }
+        let status = (task.response as? HTTPURLResponse)?.statusCode
+        if status == 401 || status == 403 {
+            throw PipiNetworkError.unauthorized("中继拒绝设备令牌（HTTP \(status ?? 0)）")
+        }
+        throw PipiNetworkError.invalidResponse("WebSocket 握手失败（HTTP \(status.map(String.init) ?? "无响应")）")
+    }
+
     public func close() async {
         task.cancel(with: .goingAway, reason: nil)
     }
@@ -170,7 +182,20 @@ public struct URLSessionWebSocketDialer: WebSocketDialer {
             request.setValue(value, forHTTPHeaderField: key)
         }
         let task = session.webSocketTask(with: request)
-        return URLSessionWebSocketConnection(task: task)
+        let connection = URLSessionWebSocketConnection(task: task)
+        // 等到 Upgrade 完成再推进 epoch；停止拨号时主动结束挂起的 Ping 回调。
+        do {
+            try await withTaskCancellationHandler {
+                try await connection.waitUntilOpen(timeout: .seconds(15))
+                try Task.checkCancellation()
+            } onCancel: {
+                task.cancel(with: .goingAway, reason: nil)
+            }
+        } catch {
+            await connection.close()
+            throw error
+        }
+        return connection
     }
 }
 
@@ -178,32 +203,25 @@ public struct URLSessionWebSocketDialer: WebSocketDialer {
 public enum RelayEndpointBuilder {
     /// 拼接中继 HTTP 路径（如 `/v1/pair/claim`、`/healthz`）。
     public static func httpURL(base: String, path: String) throws -> URL {
-        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let components = URLComponents(string: trimmed),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              components.host != nil
+        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil
         else {
-            throw PipiNetworkError.invalidURL(base)
+            throw PipiNetworkError.invalidURL("中继地址必须为 HTTPS，且不能包含凭据、查询参数或片段")
         }
-        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
-        guard let url = URL(string: "\(trimmed)\(normalizedPath)") else {
-            throw PipiNetworkError.invalidURL("\(trimmed)\(normalizedPath)")
-        }
-        return url
+        components.scheme = "https"
+        guard let url = components.url else { throw PipiNetworkError.invalidURL("中继地址格式无效") }
+        return url.appending(path: path.hasPrefix("/") ? String(path.dropFirst()) : path)
     }
 
-    /// 将中继 HTTP/HTTPS 基础地址转换为 `/v1/ws` WebSocket 地址。
+    /// 将中继 HTTPS 基础地址转换为 `/v1/ws` WSS 地址。
     public static func webSocketURL(base: String) throws -> URL {
         let http = try httpURL(base: base, path: "/v1/ws")
         guard var components = URLComponents(url: http, resolvingAgainstBaseURL: false) else {
             throw PipiNetworkError.invalidURL(base)
         }
-        if components.scheme?.lowercased() == "https" {
-            components.scheme = "wss"
-        } else if components.scheme?.lowercased() == "http" {
-            components.scheme = "ws"
-        }
+        components.scheme = "wss"
         guard let wsURL = components.url else {
             throw PipiNetworkError.invalidURL(base)
         }

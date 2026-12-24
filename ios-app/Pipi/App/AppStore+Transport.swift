@@ -9,12 +9,10 @@ extension AppStore {
     func startTransport(for host: PairedHostRecord) async {
         await stopTransport(for: host.hostId)
 
-        guard let relayUrl = host.relayUrl, !relayUrl.isEmpty else {
-            runtimeByHostId[host.hostId]?.lastErrorMessage = "缺少中继地址"
-            return
-        }
-
+        var initialStatus = HostRuntimeStatus(lastSeenAt: host.lastSeenAt)
         do {
+            guard let relayUrl = host.relayUrl else { throw PipiNetworkError.invalidURL("缺少中继地址") }
+            _ = try RelayEndpointBuilder.webSocketURL(base: relayUrl)
             let secrets = try await hostStore.loadSecrets(hostId: host.hostId)
             let epochs = try await hostStore.loadEpochs(hostId: host.hostId)
             let sessionKeys = try E2EESessionKeys(keyC2H: secrets.keyC2H, keyH2C: secrets.keyH2C)
@@ -28,6 +26,10 @@ extension AppStore {
                 persistedRecvEpoch: epochs.recvEpoch,
                 epochStore: epochAdapter
             )
+
+            initialStatus.sendEpoch = epochs.sendEpoch
+            initialStatus.recvEpoch = epochs.recvEpoch
+            runtimeByHostId[host.hostId] = initialStatus
 
             let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
             let transport = RelayWSTransport(
@@ -49,11 +51,18 @@ extension AppStore {
             }
             await transport.start()
         } catch {
-            var status = runtimeByHostId[host.hostId] ?? HostRuntimeStatus()
-            status.connectionState = .disconnected
-            status.lastErrorMessage = error.localizedDescription
-            runtimeByHostId[host.hostId] = status
-            appendDiagnosticLog("启动主机连接失败：\(error.localizedDescription)")
+            initialStatus.lastErrorMessage = error.localizedDescription
+            runtimeByHostId[host.hostId] = initialStatus
+            appendDiagnosticLog("一台主机初始化连接失败，请查看主机详情")
+        }
+    }
+
+    /// 回到前台时重新验证连接，但不自动重试已被拒绝的设备令牌。
+    func reconnectOnForeground() async {
+        for transport in Array(transports.values) {
+            guard !Task.isCancelled else { return }
+            if case .unauthorized = await transport.currentState() { continue }
+            await transport.reconnectNow()
         }
     }
 
@@ -70,9 +79,9 @@ extension AppStore {
         var status = runtimeByHostId[hostId] ?? HostRuntimeStatus()
 
         switch event {
-        case let .stateChanged(newState):
+        case .stateChanged(let newState):
             status.connectionState = newState
-            if case let .hostOffline(lastSeenAt) = newState {
+            if case .hostOffline(let lastSeenAt) = newState {
                 if let lastSeenAt {
                     status.lastSeenAt = lastSeenAt
                     try? await hostStore.updateLastSeen(hostId: hostId, timestamp: lastSeenAt)
@@ -82,17 +91,22 @@ extension AppStore {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 status.lastSeenAt = nowMs
                 status.lastErrorMessage = nil
-            } else if case let .unauthorized(message) = newState {
+            } else if case .unauthorized(let message) = newState {
                 status.lastErrorMessage = message
             }
             runtimeByHostId[hostId] = status
 
-        case let .epochUpdated(sendEpoch, recvEpoch):
+        case .epochUpdated(let sendEpoch, let recvEpoch):
             status.sendEpoch = sendEpoch
             status.recvEpoch = recvEpoch
             runtimeByHostId[hostId] = status
 
-        case let .controlError(frame):
+        case .decryptRejected(let code):
+            status.rejectedFrameCount += 1
+            status.lastRejectedFrameCode = code
+            runtimeByHostId[hostId] = status
+
+        case .controlError(let frame):
             if let code = frame.errorCode {
                 status.lastErrorMessage = code.localizedRecoveryHint
             } else {
@@ -101,7 +115,7 @@ extension AppStore {
             runtimeByHostId[hostId] = status
             appendDiagnosticLog("中继控制消息：\(frame.code)")
 
-        case let .innerMessage(inner):
+        case .innerMessage(let inner):
             if inner.type == .error, let err = try? inner.decodePayload(ErrorPayload.self) {
                 status.lastErrorMessage = err.code.localizedRecoveryHint
                 runtimeByHostId[hostId] = status

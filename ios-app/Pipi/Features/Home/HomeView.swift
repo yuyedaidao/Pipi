@@ -13,13 +13,15 @@ struct HomeView: View {
 
     @State private var navigationPath = NavigationPath()
     @State private var isShowingScanner = false
+    @State private var scannerIsPresented = false
+    @State private var scannedPairing: PairingRequest?
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
             Group {
                 if appStore.hosts.isEmpty {
                     EmptyOnboardingView {
-                        isShowingScanner = true
+                        showScanner()
                     }
                 } else {
                     pairedWorkspaceSkeleton
@@ -48,21 +50,28 @@ struct HomeView: View {
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {
                 case .hosts:
-                    HostsManageView()
+                    HostsManageView(onScan: showScanner)
                 case .settings:
                     SettingsView()
                 }
             }
         }
-        .sheet(isPresented: $isShowingScanner) {
-            QRScannerView { payload in
+        .sheet(
+            isPresented: $isShowingScanner,
+            onDismiss: {
+                if let scannedPairing { appStore.pendingPairing = scannedPairing }
+                scannedPairing = nil
+                scannerIsPresented = false
+            }
+        ) {
+            QRScannerView { request in
+                scannedPairing = request
                 isShowingScanner = false
-                appStore.pendingPairPayload = payload
             }
         }
-        .sheet(item: pendingPairBinding) { payload in
-            PairConfirmSheet(payload: payload) {
-                appStore.pendingPairPayload = nil
+        .sheet(item: pendingPairBinding) { request in
+            PairConfirmSheet(request: request) {
+                appStore.pendingPairing = nil
             }
         }
         .alert("提示", isPresented: alertPresentedBinding) {
@@ -178,7 +187,7 @@ struct HomeView: View {
                 .buttonBorderShape(.capsule)
 
                 Button {
-                    isShowingScanner = true
+                    showScanner()
                 } label: {
                     Label("扫码添加", systemImage: "qrcode.viewfinder")
                 }
@@ -197,10 +206,15 @@ struct HomeView: View {
         )
     }
 
-    private var pendingPairBinding: Binding<QRPairingPayload?> {
+    private func showScanner() {
+        scannerIsPresented = true
+        isShowingScanner = true
+    }
+
+    private var pendingPairBinding: Binding<PairingRequest?> {
         Binding(
-            get: { appStore.pendingPairPayload },
-            set: { appStore.pendingPairPayload = $0 }
+            get: { scannerIsPresented ? nil : appStore.pendingPairing },
+            set: { appStore.pendingPairing = $0 }
         )
     }
 

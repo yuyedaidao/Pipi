@@ -19,6 +19,8 @@ public enum TransportEvent: Sendable, Equatable {
     case innerMessage(InnerEnvelope)
     case controlError(RelayControlErrorFrame)
     case epochUpdated(sendEpoch: UInt32, recvEpoch: UInt32)
+    /// A received envelope was rejected; only the stable error code is exposed.
+    case decryptRejected(PipiErrorCode)
 }
 
 /// 可替换的远端传输协议（默认由 `RelayWSTransport` 实现，未来可扩展直连通道）。
@@ -86,6 +88,12 @@ public actor RelayWSTransport: RemoteTransport {
     var consecutiveReplayRecoveries = 0
     var activeConnection: (any WebSocketConnection)?
     var activeSessions: [String: UInt64] = [:]
+    /// 当前连接是否已发完 `host.hello`（之前拒绝外部发送，保证首帧顺序）。
+    var isHandshakeComplete = false
+    /// 串行出站链尾：seal（分配 counter）与写 socket 在同一串行链中完成，消除 actor 重入导致的 counter 乱序。
+    var sendTail: Task<Void, Never>?
+    /// 重连主循环代数，用于区分旧循环退出与新循环启动。
+    var loopGeneration: UInt64 = 0
 
     var runnerTask: Task<Void, Never>?
     var pingTask: Task<Void, Never>?
@@ -127,8 +135,12 @@ public actor RelayWSTransport: RemoteTransport {
         isRunning = true
         stopDueToUnauthorized = false
         consecutiveReplayRecoveries = 0
+        loopGeneration += 1
+        let generation = loopGeneration
+        let previous = runnerTask
         runnerTask = Task { [weak self] in
-            await self?.runReconnectLoop()
+            await previous?.value
+            await self?.runReconnectLoop(loopGeneration: generation)
         }
     }
 
@@ -137,20 +149,21 @@ public actor RelayWSTransport: RemoteTransport {
         isRunning = false
         backoffSleepTask?.cancel()
         backoffSleepTask = nil
-        runnerTask?.cancel()
-        runnerTask = nil
-        await teardownActiveConnection()
+        let runner = runnerTask
+        runner?.cancel()
         transitionState(.disconnected)
+        await teardownActiveConnection()
+        await runner?.value
     }
 
     /// 立即触发重连（打断当前退避休眠或主动关闭现存连接重新推进 `send_epoch`）。
     public func reconnectNow() async {
-        stopDueToUnauthorized = false
-        consecutiveReplayRecoveries = 0
-        if !isRunning {
+        if stopDueToUnauthorized || !isRunning {
+            if isRunning { await stop() }
             start()
             return
         }
+        consecutiveReplayRecoveries = 0
         backoffSleepTask?.cancel()
         backoffSleepTask = nil
         await teardownActiveConnection()
@@ -169,10 +182,29 @@ public actor RelayWSTransport: RemoteTransport {
 
     /// 加密并发送一条内层业务信封。
     public func send(_ envelope: InnerEnvelope) async throws {
-        guard let connection = activeConnection else {
+        guard activeConnection != nil, isHandshakeComplete else {
+            throw PipiNetworkError.transportDisconnected
+        }
+        try await enqueueSend(envelope, generation: connectionGeneration)
+    }
+
+    /// 旧连接排队的消息不能被新连接发出，否则会越过新连接的首帧握手。
+    func enqueueSend(_ envelope: InnerEnvelope, generation: UInt64) async throws {
+        let previous = sendTail
+        let work = Task<Void, any Error> {
+            await previous?.value
+            try await self.sealAndWrite(envelope, generation: generation)
+        }
+        sendTail = Task { _ = try? await work.value }
+        try await work.value
+    }
+
+    private func sealAndWrite(_ envelope: InnerEnvelope, generation: UInt64) async throws {
+        guard connectionGeneration == generation, let connection = activeConnection else {
             throw PipiNetworkError.transportDisconnected
         }
         let outer = try await e2eeSession.sealInner(envelope)
+        guard connectionGeneration == generation else { throw PipiNetworkError.transportDisconnected }
         let data = try encoder.encode(outer)
         guard let text = String(data: data, encoding: .utf8) else {
             throw PipiNetworkError.invalidResponse("外层 E2EE JSON 编码失败")

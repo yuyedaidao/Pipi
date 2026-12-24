@@ -4,22 +4,28 @@ import PipiCrypto
 import PipiProtocol
 
 extension RelayWSTransport {
-    func runReconnectLoop() async {
+    /// 连接至少存活该时长才视为稳定并重置退避，防止「建连即断」形成 1s 热循环。
+    static let stableConnectionThreshold: Duration = .seconds(10)
+
+    func runReconnectLoop(loopGeneration generation: UInt64) async {
+        defer {
+            // 循环退出后复位运行标志，使 start()/reconnectNow() 可重新拉起（仅当未被新循环取代）
+            if loopGeneration == generation {
+                isRunning = false
+                runnerTask = nil
+            }
+        }
         var attempt = 0
 
         while isRunning, !Task.isCancelled, !stopDueToUnauthorized {
             transitionState(.connecting)
 
-            let didEstablish = await connectAndPumpOnce()
+            let connectedFor = await connectAndPumpOnce()
             if !isRunning || Task.isCancelled || stopDueToUnauthorized {
                 break
             }
 
-            if didEstablish {
-                attempt = 0
-            } else {
-                attempt += 1
-            }
+            attempt = connectedFor >= Self.stableConnectionThreshold ? 1 : min(attempt + 1, 11)
 
             let delay = computeBackoffDuration(attempt: attempt)
             transitionState(.reconnecting(attempt: max(1, attempt), nextDelaySeconds: durationToSeconds(delay)))
@@ -29,58 +35,71 @@ extension RelayWSTransport {
             }
             backoffSleepTask = sleepTask
             await sleepTask.value
-            backoffSleepTask = nil
-        }
-
-        if !stopDueToUnauthorized, !isRunning {
-            transitionState(.disconnected)
+            if loopGeneration == generation { backoffSleepTask = nil }
         }
     }
 
-    func connectAndPumpOnce() async -> Bool {
+    func connectAndPumpOnce() async -> Duration {
         let wsURL: URL
         do {
             wsURL = try RelayEndpointBuilder.webSocketURL(base: relayUrl)
         } catch {
             Self.logger.error("invalid relay url for host \(self.hostId, privacy: .private)")
-            return false
+            return .zero
         }
 
         let headers = ["Authorization": "Bearer \(relayDeviceToken)"]
         let connection: any WebSocketConnection
         do {
             connection = try await dialer.connect(url: wsURL, headers: headers)
+        } catch let PipiNetworkError.unauthorized(detail) {
+            guard !Task.isCancelled else { return .zero }
+            // 握手阶段 401/403：设备已吊销或令牌失效，停止重连等待用户重新配对
+            Self.logger.error("ws handshake unauthorized for host \(self.hostId, privacy: .private)")
+            stopDueToUnauthorized = true
+            transitionState(.unauthorized(detail))
+            return .zero
         } catch {
             Self.logger.warning(
                 "ws dial failed for host \(self.hostId, privacy: .private): \(error.localizedDescription, privacy: .public)"
             )
-            return false
+            return .zero
         }
 
+        await sendTail?.value
+        guard !Task.isCancelled else {
+            await connection.close()
+            return .zero
+        }
         connectionGeneration += 1
         let generation = connectionGeneration
         activeConnection = connection
+        isHandshakeComplete = false
 
         // ADR-03 强不变量：建连后发首帧前必须先落盘 send_epoch += 1
         do {
             let newEpoch = try await e2eeSession.advanceSendEpoch()
             let snap = await e2eeSession.snapshot()
+            guard connectionGeneration == generation else { return .zero }
             eventContinuation.yield(.epochUpdated(sendEpoch: newEpoch, recvEpoch: snap.lastRecvEpoch))
         } catch {
             Self.logger.error("advanceSendEpoch failed on connect; closing ws (Fail-Closed)")
             await teardownActiveConnection(matchingGeneration: generation)
-            return false
+            return .zero
         }
 
-        transitionState(.connected)
-
         do {
-            try await sendInitialHandshakeAndReattach()
+            try await sendInitialHandshakeAndReattach(generation: generation)
         } catch {
             Self.logger.warning("initial handshake failed: \(error.localizedDescription, privacy: .public)")
             await teardownActiveConnection(matchingGeneration: generation)
-            return false
+            return .zero
         }
+        guard connectionGeneration == generation else { return .zero }
+        let connectedAt = ContinuousClock.now
+        // host.hello 发出后才放行外部发送并对外宣告在线
+        isHandshakeComplete = true
+        transitionState(.connected)
 
         startPingLoop(for: connection, generation: generation)
 
@@ -94,11 +113,12 @@ extension RelayWSTransport {
             }
         }
 
+        let connectedFor = ContinuousClock.now - connectedAt
         await teardownActiveConnection(matchingGeneration: generation)
-        return true
+        return connectedFor
     }
 
-    func sendInitialHandshakeAndReattach() async throws {
+    func sendInitialHandshakeAndReattach(generation: UInt64) async throws {
         let hello = try InnerEnvelope.make(
             type: .hostHello,
             payload: HostHelloPayload(
@@ -107,7 +127,7 @@ extension RelayWSTransport {
                 platform: "ios"
             )
         )
-        try await send(hello)
+        try await enqueueSend(hello, generation: generation)
 
         for sessionId in activeSessions.keys.sorted() {
             let lastSeq = activeSessions[sessionId] ?? 0
@@ -116,7 +136,7 @@ extension RelayWSTransport {
                 sessionId: sessionId,
                 payload: SessionAttachPayload(lastSeq: lastSeq)
             )
-            try await send(attach)
+            try await enqueueSend(attach, generation: generation)
         }
     }
 
@@ -162,10 +182,13 @@ extension RelayWSTransport {
             group.addTask {
                 do {
                     try await Task.sleep(for: timeout)
-                    return false
                 } catch {
                     return false
                 }
+                // URLSession sendPing 不响应取消：必须主动关闭连接让其以错误回调结束，
+                // 否则 TaskGroup 会一直等待该子任务，超时永远无法生效。
+                await connection.close()
+                return false
             }
             let firstResult = await group.next() ?? false
             group.cancelAll()
@@ -228,11 +251,15 @@ extension RelayWSTransport {
         do {
             inner = try await e2eeSession.openInner(outer)
         } catch {
-            Self.logger.warning("e2ee openInner failed: \(error.localizedDescription, privacy: .public)")
+            guard connectionGeneration == generation else { return }
+            let code = (error as? PipiCryptoError)?.protocolErrorCode ?? .e2eeDecryptFailed
+            Self.logger.warning("e2ee envelope rejected: \(code.rawValue, privacy: .public)")
+            eventContinuation.yield(.decryptRejected(code))
             return
         }
 
         let snap = await e2eeSession.snapshot()
+        guard connectionGeneration == generation else { return }
         eventContinuation.yield(.epochUpdated(sendEpoch: snap.sendEpoch, recvEpoch: snap.lastRecvEpoch))
 
         if case .hostOffline = state {
@@ -265,7 +292,9 @@ extension RelayWSTransport {
         }
         pingTask?.cancel()
         pingTask = nil
+        isHandshakeComplete = false
         if let connection = activeConnection {
+            connectionGeneration += 1
             activeConnection = nil
             await connection.close()
         }

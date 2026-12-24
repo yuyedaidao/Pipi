@@ -8,11 +8,15 @@ import VisionKit
 struct QRScannerView: View {
     @Environment(\.dismiss) private var dismiss
 
-    let onDecoded: (QRPairingPayload) -> Void
+    let onDecoded: (PairingRequest) -> Void
 
     @State private var isShowingManualInput = false
     @State private var manualText = ""
     @State private var parseErrorMessage: String?
+    @State private var cameraErrorMessage: String?
+    @State private var scannerID = UUID()
+    @State private var manualErrorMessage: String?
+    @State private var manualPairing: PairingRequest?
 
     var body: some View {
         NavigationStack {
@@ -29,12 +33,17 @@ struct QRScannerView: View {
                     Button("取消") { dismiss() }
                 }
             }
-            .sheet(isPresented: $isShowingManualInput) {
+            .sheet(isPresented: $isShowingManualInput, onDismiss: {
+                if let manualPairing { onDecoded(manualPairing) }
+                manualPairing = nil
+                manualErrorMessage = nil
+                scannerID = UUID()
+            }) {
                 manualInputSheet
             }
             .alert("二维码无法识别", isPresented: parseErrorBinding) {
                 Button("重新扫描", role: .cancel) {
-                    parseErrorMessage = nil
+                    scannerID = UUID()
                 }
             } message: {
                 Text(parseErrorMessage ?? "")
@@ -44,9 +53,21 @@ struct QRScannerView: View {
 
     @ViewBuilder
     private var cameraContentLayer: some View {
-        if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
-            QRDataScannerRepresentable { rawValue in
-                handleRawPairingInput(rawValue)
+        if let cameraErrorMessage {
+            ContentUnavailableView("无法启动相机扫码", systemImage: "camera.viewfinder", description: Text(cameraErrorMessage))
+        } else if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+            if !isShowingManualInput {
+                QRDataScannerRepresentable { rawValue in
+                    do {
+                        let payload = try PipiDeepLink.parsePairingInput(rawValue)
+                        onDecoded(PairingRequest(payload: payload, source: .camera))
+                    } catch {
+                        parseErrorMessage = error.localizedDescription
+                    }
+                } onError: { message in
+                    cameraErrorMessage = message
+                }
+                .id(scannerID)
             }
         } else {
             ContentUnavailableView(
@@ -109,14 +130,23 @@ struct QRScannerView: View {
                     Spacer()
 
                     Button("解析并继续") {
-                        isShowingManualInput = false
-                        handleRawPairingInput(manualText)
+                        do {
+                            let payload = try PipiDeepLink.parsePairingInput(manualText)
+                            manualPairing = PairingRequest(payload: payload, source: .manual)
+                            isShowingManualInput = false
+                        } catch {
+                            manualErrorMessage = error.localizedDescription
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(PipiColor.accent)
                     .disabled(manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
+                if let manualErrorMessage {
+                    Text(manualErrorMessage)
+                        .foregroundStyle(PipiColor.semanticDanger)
+                }
                 Spacer()
             }
             .padding(PipiSpacing.large)
@@ -141,21 +171,13 @@ struct QRScannerView: View {
             }
         )
     }
-
-    private func handleRawPairingInput(_ rawValue: String) {
-        do {
-            let payload = try PipiDeepLink.parsePairingInput(rawValue)
-            onDecoded(payload)
-        } catch {
-            parseErrorMessage = error.localizedDescription
-        }
-    }
 }
 
 /// `VisionKit` `DataScannerViewController` 的最小 SwiftUI 桥接封装（严格 `@MainActor` 隔离）。
 @MainActor
 private struct QRDataScannerRepresentable: UIViewControllerRepresentable {
     let onScanQR: (String) -> Void
+    let onError: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onScanQR: onScanQR)
@@ -170,7 +192,12 @@ private struct QRDataScannerRepresentable: UIViewControllerRepresentable {
             isHighlightingEnabled: true
         )
         controller.delegate = context.coordinator
-        try? controller.startScanning()
+        do {
+            try controller.startScanning()
+        } catch {
+            let message = error.localizedDescription
+            Task { @MainActor in onError(message) }
+        }
         return controller
     }
 
@@ -196,7 +223,8 @@ private struct QRDataScannerRepresentable: UIViewControllerRepresentable {
         ) {
             guard !hasDelivered else { return }
             for item in addedItems {
-                guard case let .barcode(barcode) = item, let payload = barcode.payloadStringValue, !payload.isEmpty else { continue }
+                guard case .barcode(let barcode) = item, let payload = barcode.payloadStringValue, !payload.isEmpty
+                else { continue }
                 hasDelivered = true
                 dataScanner.stopScanning()
                 onScanQR(payload)

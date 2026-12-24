@@ -1,24 +1,50 @@
+import PipiNetwork
 import PipiProtocol
 import PipiStorage
 import SwiftUI
+
+struct PairingRequest: Identifiable {
+    enum Source: String {
+        case camera = "相机扫码"
+        case manual = "手动输入"
+        case externalLink = "外部链接"
+    }
+
+    let id = UUID()
+    let payload: QRPairingPayload
+    let source: Source
+}
 
 /// 扫码或 `pipi://pair?data=...` 后的端到端加密配对确认浮窗。
 struct PairConfirmSheet: View {
     @Environment(AppStore.self) private var appStore
 
-    let payload: QRPairingPayload
+    let request: PairingRequest
     let onDismiss: () -> Void
 
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     @State private var pairingSuccessTrigger = false
 
+    private var payload: QRPairingPayload { request.payload }
+
+    private var relayValidationError: String? {
+        do {
+            guard let relayURL = payload.relayUrl else { return "当前仅支持通过 HTTPS 中继配对。" }
+            _ = try RelayEndpointBuilder.webSocketURL(base: relayURL)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: PipiSpacing.large) {
+            ScrollView {
+              VStack(alignment: .leading, spacing: PipiSpacing.large) {
                 hostSummaryCard
 
-                if let errorMessage {
+                if let errorMessage = errorMessage ?? relayValidationError {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                         .font(PipiTypography.caption)
                         .foregroundStyle(PipiColor.semanticDanger)
@@ -48,9 +74,10 @@ struct PairConfirmSheet: View {
                 .controlSize(.large)
                 .buttonBorderShape(.capsule)
                 .tint(PipiColor.accent)
-                .disabled(isSubmitting || payload.isExpired())
+                .disabled(isSubmitting || payload.isExpired() || relayValidationError != nil)
+              }
+              .padding(PipiSpacing.large)
             }
-            .padding(PipiSpacing.large)
             .navigationTitle("确认配对主机")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -82,8 +109,16 @@ struct PairConfirmSheet: View {
 
             Divider()
 
-            detailRow(label: "中继服务", value: payload.relayUrl ?? "直连模式")
-            detailRow(label: "公钥指纹", value: "\(payload.hostPubKey.prefix(12))...")
+            detailRow(label: "来源", value: request.source.rawValue)
+            detailRow(label: "中继服务", value: payload.relayUrl ?? "未提供")
+            Text("主机公钥（完整）")
+                .font(PipiTypography.caption)
+            Text(verbatim: groupedHostPublicKey)
+                .font(PipiTypography.codeBlock)
+                .textSelection(.enabled)
+            Text("请与电脑端可信的配对信息核对中继地址和完整公钥。仅凭主机名无法确认身份；不确定来源时请取消并直接扫描电脑上的二维码。")
+                .font(PipiTypography.caption)
+                .foregroundStyle(PipiColor.textSecondary)
             detailRow(
                 label: "配对有效期",
                 value: payload.isExpired() ? "已过期（请重新运行 pipid pair）" : formattedExpiry
@@ -105,6 +140,13 @@ struct PairConfirmSheet: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+    }
+
+    private var groupedHostPublicKey: String {
+        let characters = Array(payload.hostPubKey)
+        return stride(from: 0, to: characters.count, by: 4).map { offset in
+            String(characters[offset..<min(offset + 4, characters.count)])
+        }.joined(separator: " ")
     }
 
     private var formattedExpiry: String {
@@ -133,7 +175,7 @@ struct PairConfirmSheet: View {
 
 #Preview("配对确认浮窗") {
     PairConfirmSheet(
-        payload: QRPairingPayload(
+        request: PairingRequest(payload: QRPairingPayload(
             hostId: "9a1f2b3c-1111-4222-8333-444455556666",
             hostName: "MacBook-Pro",
             hostOS: .darwin,
@@ -142,7 +184,7 @@ struct PairConfirmSheet: View {
             hostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
             pairCode: String(repeating: "a1", count: 32),
             expiresAt: Int64(Date().addingTimeInterval(300).timeIntervalSince1970 * 1000)
-        ),
+        ), source: .camera),
         onDismiss: {}
     )
     .environment(AppStore.preview())

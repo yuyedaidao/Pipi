@@ -3,6 +3,24 @@ import PipiProtocol
 import PipiStorage
 import Testing
 
+private actor SlowReadSecureStore: SecureStore {
+    private var values: [String: Data] = [:]
+
+    func read(account: String) async throws -> Data? {
+        let snapshot = values[account]
+        try await Task.sleep(for: .milliseconds(10))
+        return snapshot
+    }
+
+    func write(_ data: Data, account: String) {
+        values[account] = data
+    }
+
+    func delete(account: String) {
+        values.removeValue(forKey: account)
+    }
+}
+
 @Suite("PipiStorage 主机、密钥与持久化 epoch 测试")
 struct PipiStorageTests {
     @Test("HostStore 完整 CRUD、持久化 epoch 推进与解绑清理")
@@ -63,6 +81,27 @@ struct PipiStorageTests {
         }
         let clearedEpochs = try await hostStore.loadEpochs(hostId: "host-1")
         #expect(clearedEpochs == HostEpochState(sendEpoch: 0, recvEpoch: 0))
+    }
+
+    @Test("并发更新代际和主机记录不会覆盖彼此")
+    func concurrentUpdates() async throws {
+        let hostStore = HostStore(secureStore: SlowReadSecureStore())
+        let secrets = PairedHostSecrets(
+            devicePrivKey: Data(repeating: 1, count: 32), keyC2H: Data(repeating: 2, count: 32),
+            keyH2C: Data(repeating: 3, count: 32), relayDeviceToken: "fixture"
+        )
+        let records = ["first", "second"].map { id in
+            PairedHostRecord(hostId: id, hostName: id, hostOS: .darwin, relayUrl: nil, directUrl: nil, hostPubKey: "fixture", pairedAt: 1)
+        }
+        try await hostStore.savePairedHost(record: records[0], secrets: secrets)
+        async let pair: Void = hostStore.savePairedHost(record: records[1], secrets: secrets)
+        async let seen: Void = hostStore.updateLastSeen(hostId: "first", timestamp: 2)
+        async let send: Void = hostStore.saveSendEpoch(peerId: "first", epoch: 3)
+        async let recv: Void = hostStore.saveRecvEpoch(peerId: "first", epoch: 4)
+        _ = try await (pair, seen, send, recv)
+        #expect(try await hostStore.host(for: "first")?.lastSeenAt == 2)
+        #expect(try await hostStore.host(for: "second") == records[1])
+        #expect(try await hostStore.loadEpochs(hostId: "first") == HostEpochState(sendEpoch: 3, recvEpoch: 4))
     }
 
     @Test("SecureStore 写盘失败时 saveSendEpoch 准确抛错不吞异常")
