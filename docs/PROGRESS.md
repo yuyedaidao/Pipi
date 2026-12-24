@@ -7,7 +7,7 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 完成 Local SPM `ios-app/Package.swift` + Xcode 27 JSON `Pipi.xcodeproj/project.xcproj`（`com.wyq.pipi`, iOS 26.0+, Swift 6 严格并发）、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 4 个核心模块与 15 项 `Swift Testing` 测试（100% 跑通 `protocol_frames.json`、`envelope.schema.json` 与 `e2ee_v1.json` 跨语言黄金向量）、`DesignSystem`（自适应色表 + 原生 Liquid Glass）、`Home` 空态与顶栏融合双入口骨架、独立 `Hosts`（含 VisionKit 扫码 + 手动粘贴兜底与配对确认）及独立 `Settings` 基础 6 分组；同步落地 CI 阶段二 `xcode-27` 与 `scripts/verify.sh` 全门禁，全量 36 个 Swift 文件 `swiftlint` 0 违规、`swift test` 与 `xcodebuild build` 100% 全绿）
+- **Last Completed Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 完成 Local SPM `ios-app/Package.swift` + Xcode 27 JSON `Pipi.xcodeproj/project.xcproj`（`com.wyq.pipi`, iOS 26.0+, Swift 6 严格并发）、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 4 个核心模块与 15 项 `Swift Testing` 测试（100% 跑通 `protocol_frames.json`、`envelope.schema.json` 与 `e2ee_v1.json` 跨语言黄金向量）、`DesignSystem`（系统动态语义色 + 原生 Liquid Glass 约束）、`Home` 空态与原生 `ToolbarItemGroup` 双入口骨架、独立 `Hosts`（含 VisionKit 扫码 + 手动粘贴兜底与配对确认）及独立 `Settings` 基础 6 分组；同步落地 CI 阶段二 `xcode-27` 与 `scripts/verify.sh` 全门禁，全量 36 个 Swift 文件 `swiftlint` 0 违规、`swift test` 与 `xcodebuild build` 100% 全绿）
 - **Next Recommended Task**: **`M1-09`**（落地 `PipiRuntime` 33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`、`Home` 完整工作台跨主机聚合待审快捷栏/活跃会话列表/白名单目录新建任务，以及极简流式 `Chat` 对话页与阻塞型 `session.ui_request` 原生弹窗）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
@@ -29,7 +29,7 @@
 | `M1-05` | `agent.Provider` + `PiRPCProvider` 基础版 + 按需防休眠 | `[x]` | `2dd7e5d` | 100% 通过 `jsonl_framing.json`（含 `U+2028`/`U+2029`、256KB & >16MB）、`EvalSymlinks` 沙箱与 macOS `caffeinate` |
 | `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | `810db01` | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
 | `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | `fb348b8` | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
-| `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | pending | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
+| `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | `1431996` | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
 | `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |

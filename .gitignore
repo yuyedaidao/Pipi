@@ -44,6 +44,7 @@ npm-debug.log*
 DerivedData/
 build/
 *.xcuserdata
+xcuserdata/
 *.xcscmblueprint
 *.xccheckout
 *.ipa
