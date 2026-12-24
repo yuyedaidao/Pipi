@@ -12,6 +12,9 @@ bridge.secret
 # macOS
 .DS_Store
 
+# Local Pi task state and command output
+/.pi/
+
 # Go Relay & Daemon
 relay/bin/
 relay/dist/
