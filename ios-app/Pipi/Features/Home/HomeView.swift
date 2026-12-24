@@ -37,7 +37,7 @@ struct HomeView: View {
                         Image(systemName: "desktopcomputer")
                             .overlay(alignment: .topTrailing) {
                                 PipiStatusDot(color: hostsIndicatorColor, size: 6)
-                                    .offset(x: 3, y: -2)
+                                    .offset(x: 2, y: -1)
                             }
                     }
                     .accessibilityLabel("主机管理")
@@ -129,9 +129,9 @@ struct HomeView: View {
     private var subtitleSummaryText: String {
         if appStore.hosts.count == 1, let single = appStore.hosts.first {
             let status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
-            return "\(single.hostName) · \(status) · E2EE"
+            return "\(single.hostName) · \(status)"
         }
-        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线 · 443 WSS 零明文"
+        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线"
     }
 
     /// 离线主机按需轻条（在线时零占位，`docs/ios-design.md §2.6`）。
@@ -253,7 +253,7 @@ struct EmptyOnboardingView: View {
                     .font(PipiTypography.heading1)
                     .foregroundStyle(PipiColor.textPrimary)
 
-                Text("通过 X25519 + AES-256-GCM 端到端加密通道，在手机上随时审批计划与远程操控本地 Agent。")
+                Text("通过端到端加密通道，在手机上随时审批计划与远程操控本地 Agent。")
                     .font(PipiTypography.secondary)
                     .foregroundStyle(PipiColor.textSecondary)
                     .multilineTextAlignment(.center)
