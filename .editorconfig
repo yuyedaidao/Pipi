@@ -13,7 +13,7 @@ indent_size = 4
 [Makefile]
 indent_style = tab
 
-[*.{swift,ts,tsx,js,json,yml,yaml,toml,sh}]
+[*.{ts,tsx,js,json,yml,yaml,toml,sh}]
 indent_style = space
 indent_size = 2
 

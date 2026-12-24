@@ -158,7 +158,7 @@ struct HomeView: View {
         .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
+                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
         )
     }
 
@@ -202,7 +202,7 @@ struct HomeView: View {
         .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
+                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
         )
     }
 
@@ -225,7 +225,7 @@ struct HomeView: View {
                 if !$0 {
                     appStore.lastAlertMessage = nil
                 }
-            }
+            },
         )
     }
 }
@@ -265,20 +265,20 @@ struct EmptyOnboardingView: View {
                 onboardingStepRow(
                     step: "1",
                     title: "在电脑终端生成一次性配对码",
-                    detail: "运行 pipid pair（5 分钟有效，中继零明文）"
+                    detail: "运行 pipid pair（5 分钟有效，中继零明文）",
                 )
                 Divider()
                 onboardingStepRow(
                     step: "2",
                     title: "手机扫码完成密钥协商",
-                    detail: "双向加密密钥在本地派生并硬件隔离存于 Keychain"
+                    detail: "双向加密密钥在本地派生并硬件隔离存于 Keychain",
                 )
             }
             .padding(PipiSpacing.large)
             .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
+                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
             )
             .padding(.horizontal, PipiSpacing.large)
 
