@@ -1,0 +1,24 @@
+# Pipi Zero-Knowledge E2EE Relay 系统级 systemd 模板
+# 完整部署步骤见 docs/setup-relay.md
+
+[Unit]
+Description=Pipi Zero-Knowledge E2EE Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pipirelay
+Group=pipirelay
+ExecStart=/opt/pipi-relay/pipi-relay --config /etc/pipi-relay/config.toml
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pipi-relay
+
+[Install]
+WantedBy=multi-user.target

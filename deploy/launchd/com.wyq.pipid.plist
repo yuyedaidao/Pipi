@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Pipi macOS launchd 用户级常驻保活模板（LaunchAgent）
+  安装方式（推荐）:
+    ./deploy/launchd/install-macos.sh
+  手动安装时请将下列占位符替换为绝对路径后复制到 ~/Library/LaunchAgents/com.wyq.pipid.plist：
+    - __PIPID_BIN__ : pipid 二进制绝对路径（如 /Users/<you>/.local/bin/pipid）
+    - __HOME__      : 当前用户家目录（如 /Users/<you>）
+    - __PATH__      : 包含 pi / plannotator / node / homebrew 的 PATH
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wyq.pipid</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__PIPID_BIN__</string>
+        <string>start</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__HOME__</string>
+
+    <!-- 登录/开机后自动拉起，并在异常退出或系统重启后自动保活 -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- 节流重启间隔（秒），防止配置错误时触发高频重启风暴 -->
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+
+    <key>ProcessType</key>
+    <string>Standard</string>
+
+    <!-- 十进制 63 = 八进制 0077，保证运行日志与派生文件仅当前用户可读 -->
+    <key>Umask</key>
+    <integer>63</integer>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>__HOME__</string>
+        <key>PATH</key>
+        <string>__PATH__</string>
+        <key>LANG</key>
+        <string>en_US.UTF-8</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/pipi/pipid.out.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/pipi/pipid.err.log</string>
+</dict>
+</plist>

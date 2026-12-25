@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环已真机跑通 🎯）
-- **Last Completed Task**: **`M1-10`**（`PipiMarkdown` + 纯原生 `PlanReviewView` + APNs 推送与 `DeepLinkRouter` 已在真机 **WYQ** 完成签名与端到端推送审批闭环验收；同步修复 `PipiAppDelegate` 通知点击主线程回调崩溃及 `WorkspaceCoordinator.fetchReview` 冷启动/切前台重连握手等待竞态，`make verify` 38 项 Swift Testing 全绿）
-- **Next Recommended Task**: **`M2-01`**（跨平台交叉编译、macOS `launchd` / Linux `systemd --user` 常驻保活模板与设备吊销打磨，让宿主机开机自动无感在线）
+- **Last Completed Task**: **`M2-01`**（跨平台静态交叉编译 `darwin/arm64` / `linux/amd64` / `linux/arm64` + `SHA256SUMS`、开箱即用 macOS `launchd` / Linux `systemd --user` / VPS `pipi-relay` 常驻保活模板，以及 `relay` / `daemon` 设备吊销通知与幂等补同步打磨；本机已安装并实测 `com.wyq.pipid` 重启自动无感在线，`make verify` 100% 全绿）
+- **Next Recommended Task**: **`M2-02`**（终端双模式无缝接管：`PiBridgeProvider` + TS `pi-extension`，实现工位终端 `pi` 离席完整接管）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -32,7 +32,7 @@
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | `1431996` | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
 | `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[x]` | `9db86ac` | `PipiRuntime` 33ms 合帧 + 完整 `Home`/`Chat`/`UIRequestSheet` + `DraftStore`，`make verify` 全绿并已真机部署 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[x]` | — | 真机 WYQ 签名（`aps-environment=development`）与真实 Plannotator APNs 推送 → 原生审阅 → 批准回传闭环验收全绿 |
-| `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |
+| `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[x]` | — | 6 平台静态产物 + `deploy/` `launchd`/`systemd` 模板 + 吊销实时通知/幂等补同步 + 本机 `launchd` 实测常驻在线 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 工位终端 `pi` 离席完整接管 |
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[ ]` | — | 保留精华，复用 `M1-05` 已有 `follow_up` 后端 |
 | `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[ ]` | — | 第二核心护城河：补齐 Plan → Diff 审批闭环 |
@@ -40,6 +40,27 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-25 — 跨平台交叉编译、常驻保活模板与设备吊销打磨（`M2-01`）
+
+- **Completed**:
+  - **跨平台单文件构建（`Makefile`）**：
+    - 新增 `build`、`build-pipid`、`build-relay`、`build-all`、`install-pipid`、`clean` 目标，统一使用 `CGO_ENABLED=0`、`-trimpath` 与 `-ldflags="-s -w -X main.Version=$(VERSION)"` 注入版本号。
+    - `make build-all` 一键产出 `darwin/arm64`、`linux/amd64`、`linux/arm64` 共 6 个静态单文件二进制及 `dist/SHA256SUMS`。
+  - **开箱即用常驻保活模板（`deploy/`）**：
+    - `deploy/launchd/com.wyq.pipid.plist` & `deploy/launchd/install-macos.sh`：macOS 用户级 LaunchAgent 模板与一键安装/更新/卸载/`--dry-run` 脚本（含 `RunAtLoad`/`KeepAlive`/`ThrottleInterval=5`/`Umask=63`、自动注入去重 `PATH` 与 `plutil -lint` 校验）。
+    - `deploy/systemd/pipid.service`：Linux `systemd --user` 常驻模板（`%h` 展开、`Restart=always`、`UMask=0077`、`NoNewPrivileges=true`），配合 `loginctl enable-linger` 实现宿主机重启免登录自动在线。
+    - `deploy/systemd/pipi-relay.service` & `deploy/README.md`：同步沉淀 VPS 中继系统级 `systemd` 模板与跨平台构建/保活/吊销运维手册。
+  - **设备吊销链路打磨（`relay/` & `daemon/`）**：
+    - `relay/internal/hub/hub.go`：`DisconnectDevice` 改为通过单 writer `revokeCh` 先向在线设备写出 `UNAUTHORIZED` 控制帧再以 `StatusPolicyViolation` 断开连接（零竞态），并同步向在线宿主机推送 `UNAUTHORIZED`（携带 `deviceId`）触发 `Runner` 毫秒级内存驱逐。
+    - `daemon/cmd/pipid/devices.go`：`pipid devices revoke` 升级为幂等可补同步（此前 `--offline` 或中继临时不可达导致仅本地吊销时，网络恢复后重跑同一命令自动补同步至 `pipi-relay` 并写 `device_revoke_sync` 审计日志），并新增 `--all` 一键吊销全部活跃设备。
+    - 同步完善 `relay/internal/hub/hub_test.go`、`relay/cmd/pipi-relay/main_test.go` 与 `daemon/cmd/pipid/main_test.go`（新增 `TestDevicesRevokeIdempotentResyncAndAll`）。
+- **Verification**:
+  - `make build-all` 产出 6 个单文件二进制（`darwin/arm64` Mach-O、`linux/amd64` & `linux/arm64` 静态 ELF）及 `dist/SHA256SUMS`，版本注入校验通过。
+  - 本机实测 `make install-pipid && ./deploy/launchd/install-macos.sh`，清理历史手动进程后经 `launchctl kickstart -k gui/501/com.wyq.pipid` 验证重启自动拉起并稳定连上公网 `pipi-relay`，`pipid doctor` 全部 8 项检查 `[PASS]`。
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` 100% 全绿（secrets / 协议 / 文档链接 / Go `-race` + `golangci-lint` 0 issues / SwiftLint / 38 项 Swift Testing / iOS Simulator `Build Succeeded`）。
+- **Next Session Notes**:
+  - 认领 **`M2-02`**：实现终端双模式无缝接管（`daemon/internal/agent/pi_bridge.go`、`pi-extension/` TypeScript 扩展与 `ios-app/Pipi/Features/Home/` 终端同步徽标），遵守 `127.0.0.1` + `0600` `bridge.secret` 与 `clientSessionKey` 幂等复用约束。
 
 ### 2026-12-25 — `M1-10` 真机 WYQ APNs 推送审批闭环验收与两处真机竞态修复
 

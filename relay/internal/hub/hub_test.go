@@ -220,7 +220,17 @@ func TestHubReturnsHostOfflineWithLastSeenAt(t *testing.T) {
 }
 
 func TestHubRejectsSpoofedRoutingAndKicksRevokedDevice(t *testing.T) {
-	_, h, ts, _, deviceToken, _ := setupHubTest(t)
+	_, h, ts, hostToken, deviceToken, _ := setupHubTest(t)
+
+	hostConn, _, err := dialWS(t, ts.URL, hostToken)
+	if err != nil {
+		t.Fatalf("dial host: %v", err)
+	}
+	defer func() {
+		if closeErr := hostConn.CloseNow(); closeErr != nil {
+			return
+		}
+	}()
 
 	devConn, _, err := dialWS(t, ts.URL, deviceToken)
 	if err != nil {
@@ -269,9 +279,33 @@ func TestHubRejectsSpoofedRoutingAndKicksRevokedDevice(t *testing.T) {
 		t.Fatalf("expected INVALID_FRAME for extra field, got %+v", ctrl2)
 	}
 
-	// 主动吊销并踢下线。
+	// 主动吊销：设备端必须先收到 UNAUTHORIZED 控制帧，随后连接被关闭；在线宿主机也应收到 UNAUTHORIZED 通知。
 	h.DisconnectDevice("host-1", "dev-1")
-	if _, _, err := devConn.Read(ctx); err == nil {
+
+	_, revokeRaw, err := devConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("expected UNAUTHORIZED control frame before close, got err=%v", err)
+	}
+	var revokeCtrl ControlErrorFrame
+	if unmarshalErr := json.Unmarshal(revokeRaw, &revokeCtrl); unmarshalErr != nil {
+		t.Fatalf("unmarshal device revoke ctrl: %v", unmarshalErr)
+	}
+	if revokeCtrl.Code != "UNAUTHORIZED" || revokeCtrl.DeviceID != "dev-1" {
+		t.Fatalf("unexpected device revoke control frame: %+v", revokeCtrl)
+	}
+	if _, _, closeErr := devConn.Read(ctx); closeErr == nil {
 		t.Fatal("expected device ws to close after DisconnectDevice")
+	}
+
+	_, hostRaw, err := hostConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("expected host to receive UNAUTHORIZED notification on device revoke: %v", err)
+	}
+	var hostCtrl ControlErrorFrame
+	if unmarshalErr := json.Unmarshal(hostRaw, &hostCtrl); unmarshalErr != nil {
+		t.Fatalf("unmarshal host revoke ctrl: %v", unmarshalErr)
+	}
+	if hostCtrl.Code != "UNAUTHORIZED" || hostCtrl.DeviceID != "dev-1" {
+		t.Fatalf("unexpected host revoke control frame: %+v", hostCtrl)
 	}
 }

@@ -336,14 +336,63 @@ func TestRelayEndToEndPairRoutePushAndRevoke(t *testing.T) {
 		t.Fatalf("expected push notify 200 and 1 APNs call, got status=%d calls=%d", notifyResp.StatusCode, sender.calls)
 	}
 
-	// 5. 吊销设备：在线 WS 立即断开且后续鉴权失败。
+	// 5. 吊销设备：在线 WS 先收到 UNAUTHORIZED 控制帧再立即断开，同时宿主机收到通知，后续鉴权与推送注册均失败。
 	revokeResp := postJSON("/v1/devices/revoke", created.RelayHostToken, map[string]string{"deviceId": "ios-e2e"})
 	closeBody(revokeResp)
 	if revokeResp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke failed: %d", revokeResp.StatusCode)
 	}
+	_, devRevokeRaw, devReadErr := devWS.Read(ctx)
+	if devReadErr != nil {
+		t.Fatalf("expected UNAUTHORIZED control frame before close, got %v", devReadErr)
+	}
+	var devRevokeCtrl hub.ControlErrorFrame
+	if unmarshalErr := json.Unmarshal(devRevokeRaw, &devRevokeCtrl); unmarshalErr != nil {
+		t.Fatalf("unmarshal dev revoke ctrl: %v", unmarshalErr)
+	}
+	if devRevokeCtrl.Code != "UNAUTHORIZED" || devRevokeCtrl.DeviceID != "ios-e2e" {
+		t.Fatalf("unexpected dev revoke control frame: %+v", devRevokeCtrl)
+	}
 	if _, _, opErr := devWS.Read(ctx); opErr == nil {
-		t.Fatal("expected revoked device WS to disconnect")
+		t.Fatal("expected revoked device WS to disconnect after UNAUTHORIZED frame")
+	}
+
+	// 在线宿主机也应立即收到设备吊销的 UNAUTHORIZED 通知。
+	_, hostNotifyRaw, hostNotifyErr := hostWS.Read(ctx)
+	if hostNotifyErr != nil {
+		t.Fatalf("host read revoke notification: %v", hostNotifyErr)
+	}
+	var hostNotifyCtrl hub.ControlErrorFrame
+	if unmarshalErr := json.Unmarshal(hostNotifyRaw, &hostNotifyCtrl); unmarshalErr != nil {
+		t.Fatalf("unmarshal host revoke notification: %v", unmarshalErr)
+	}
+	if hostNotifyCtrl.Code != "UNAUTHORIZED" || hostNotifyCtrl.DeviceID != "ios-e2e" {
+		t.Fatalf("unexpected host revoke notification: %+v", hostNotifyCtrl)
+	}
+
+	// 二次吊销保持幂等（HTTP 200, revoked=false）。
+	revokeAgainResp := postJSON("/v1/devices/revoke", created.RelayHostToken, map[string]string{"deviceId": "ios-e2e"})
+	var revokeAgainBody struct {
+		OK      bool `json:"ok"`
+		Revoked bool `json:"revoked"`
+	}
+	if err = json.NewDecoder(revokeAgainResp.Body).Decode(&revokeAgainBody); err != nil {
+		t.Fatalf("decode idempotent revoke: %v", err)
+	}
+	closeBody(revokeAgainResp)
+	if revokeAgainResp.StatusCode != http.StatusOK || !revokeAgainBody.OK || revokeAgainBody.Revoked {
+		t.Fatalf("expected idempotent revoke ok=true revoked=false, got status=%d body=%+v", revokeAgainResp.StatusCode, revokeAgainBody)
+	}
+
+	// 已吊销设备再次注册 APNs 必须返回 401 UNAUTHORIZED。
+	reRegResp := postJSON("/v1/push/register", claimed.RelayDeviceToken, map[string]string{
+		"deviceToken": apnsTok,
+		"bundleId":    "com.wyq.pipi",
+		"apnsEnv":     "sandbox",
+	})
+	closeBody(reRegResp)
+	if reRegResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked device push register, got %d", reRegResp.StatusCode)
 	}
 
 	// 宿主机向已吊销设备发帧会收到 UNAUTHORIZED 控制错误。

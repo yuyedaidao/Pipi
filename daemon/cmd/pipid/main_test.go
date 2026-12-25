@@ -394,8 +394,8 @@ func TestRunStartCLIValidationAndGracefulShutdown(t *testing.T) {
 	cfg.Relay.URL = wsSrv.URL
 	cfg.Power.PreventSleep = false
 	cfg.Paths.PlannotatorBinary = filepath.Join(tmpDir, "missing-plannotator")
-	if err := config.SaveConfig(cfgPath, cfg); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
+	if saveErr := config.SaveConfig(cfgPath, cfg); saveErr != nil {
+		t.Fatalf("SaveConfig: %v", saveErr)
 	}
 
 	startCtx, cancel := context.WithCancel(context.Background())
@@ -425,5 +425,116 @@ func TestRunStartCLIValidationAndGracefulShutdown(t *testing.T) {
 
 	if strings.Contains(out.String(), secretHostToken) || strings.Contains(errBuf.String(), secretHostToken) {
 		t.Fatalf("pipid start leaked relay host token in output")
+	}
+}
+
+func TestDevicesRevokeIdempotentResyncAndAll(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	cfg, _, err := config.LoadOrInit(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadOrInit: %v", err)
+	}
+
+	const hostTok = "ppr_h_revoke_resync_token"
+	if tokErr := config.SaveRelayToken(cfg.Relay.TokenPath, hostTok); tokErr != nil {
+		t.Fatalf("SaveRelayToken: %v", tokErr)
+	}
+
+	var (
+		mu             sync.Mutex
+		revokedOnRelay []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/devices/revoke" || r.Header.Get("Authorization") != "Bearer "+hostTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			DeviceID string `json:"deviceId"`
+		}
+		if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		revokedOnRelay = append(revokedOnRelay, req.DeviceID)
+		mu.Unlock()
+		if encErr := json.NewEncoder(w).Encode(map[string]any{"ok": true, "revoked": true}); encErr != nil {
+			t.Errorf("encode revoke resp: %v", encErr)
+		}
+	}))
+	defer srv.Close()
+
+	cfg.Relay.URL = srv.URL
+	if saveErr := config.SaveConfig(cfgPath, cfg); saveErr != nil {
+		t.Fatalf("SaveConfig: %v", saveErr)
+	}
+
+	st, err := store.Open(cfg.DBPath())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	var dummyKeys crypto.SessionKeys
+	copy(dummyKeys.KeyC2H[:], []byte("0123456789abcdef0123456789abcdef"))
+	copy(dummyKeys.KeyH2C[:], []byte("fedcba9876543210fedcba9876543210"))
+	nowMs := time.Now().UnixMilli()
+	for _, devID := range []string{"dev-resync", "dev-bulk-1", "dev-bulk-2"} {
+		if upsertErr := st.UpsertPairedDevice(context.Background(), devID, "iPhone "+devID, "com.wyq.pipi", "pub_"+devID, dummyKeys, nowMs); upsertErr != nil {
+			t.Fatalf("UpsertPairedDevice(%s): %v", devID, upsertErr)
+		}
+	}
+	if closeErr := st.Close(); closeErr != nil {
+		t.Fatalf("store.Close: %v", closeErr)
+	}
+
+	// 1. 先离线吊销 dev-resync（relaySynced=false）。
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"devices", "revoke", "--config", cfgPath, "--offline", "dev-resync"}, &out, &errBuf); code != 0 {
+		t.Fatalf("offline revoke failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "relaySynced=false") {
+		t.Fatalf("expected relaySynced=false, got %q", out.String())
+	}
+
+	// 2. 在线重跑同一设备，应幂等补同步到中继并返回退出码 0。
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"devices", "revoke", "--config", cfgPath, "dev-resync"}, &out, &errBuf); code != 0 {
+		t.Fatalf("resync revoke failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "already revoked locally (relaySynced=true)") {
+		t.Fatalf("expected idempotent resync message, got %q", out.String())
+	}
+
+	// 3. 吊销不存在的设备返回退出码 1。
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"devices", "revoke", "--config", cfgPath, "dev-nonexistent"}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 for unknown device, got %d (err=%q)", code, errBuf.String())
+	}
+
+	// 4. --all 一键吊销剩余 2 台活跃设备并同步中继。
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"devices", "revoke", "--config", cfgPath, "--all"}, &out, &errBuf); code != 0 {
+		t.Fatalf("revoke --all failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Revoked 2 device(s) (relaySynced=2/2)") {
+		t.Fatalf("unexpected revoke --all output: %q", out.String())
+	}
+
+	// 5. 再次 --all 幂等返回 0。
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"devices", "revoke", "--config", cfgPath, "--all"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No active paired devices") {
+		t.Fatalf("second revoke --all failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	mu.Lock()
+	gotCount := len(revokedOnRelay)
+	mu.Unlock()
+	if gotCount != 3 {
+		t.Fatalf("expected 3 relay revoke calls (1 resync + 2 bulk), got %d (%v)", gotCount, revokedOnRelay)
 	}
 }

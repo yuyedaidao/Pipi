@@ -81,13 +81,15 @@ type peerConn struct {
 	ident      store.AuthIdentity
 	ws         *websocket.Conn
 	sendCh     chan []byte
+	revokeCh   chan []byte // 吊销时优先写出 UNAUTHORIZED 控制帧再关闭连接，保证单 writer 无竞态
 	cancel     context.CancelFunc
 	closed     atomic.Bool
+	revoked    atomic.Bool
 	lastDBSeen atomic.Int64
 }
 
 func (p *peerConn) enqueue(frame []byte) bool {
-	if p.closed.Load() {
+	if p.closed.Load() || p.revoked.Load() {
 		return false
 	}
 	select {
@@ -95,6 +97,20 @@ func (p *peerConn) enqueue(frame []byte) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func (p *peerConn) revokeAndClose(controlFrame []byte) {
+	if p.closed.Load() {
+		return
+	}
+	if !p.revoked.CompareAndSwap(false, true) {
+		return
+	}
+	select {
+	case p.revokeCh <- controlFrame:
+	default:
+		p.shutdown(websocket.StatusPolicyViolation, "device revoked")
 	}
 }
 
@@ -161,7 +177,8 @@ func (h *Hub) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/ws", h.HandleWS)
 }
 
-// DisconnectDevice 在设备被吊销后主动断开其在线 WebSocket 连接。
+// DisconnectDevice 在设备被吊销后主动通知并断开其在线 WebSocket 连接，
+// 同时若对应宿主机在线，同步下发 UNAUTHORIZED 控制帧触发宿主机立即驱逐该设备会话。
 func (h *Hub) DisconnectDevice(hostID, deviceID string) {
 	key := deviceKey{hostID: hostID, deviceID: deviceID}
 	h.mu.Lock()
@@ -169,10 +186,30 @@ func (h *Hub) DisconnectDevice(hostID, deviceID string) {
 	if ok {
 		delete(h.devices, key)
 	}
+	hostPeer := h.hosts[hostID]
 	h.mu.Unlock()
+
+	ctrlFrame := ControlErrorFrame{
+		V:        1,
+		Kind:     "control",
+		Type:     "error",
+		Code:     "UNAUTHORIZED",
+		HostID:   hostID,
+		DeviceID: deviceID,
+		Message:  "device has been revoked",
+	}
+
 	if ok && peer != nil {
-		peer.shutdown(websocket.StatusPolicyViolation, "device revoked")
+		if encoded, err := json.Marshal(ctrlFrame); err == nil {
+			peer.revokeAndClose(encoded)
+		} else {
+			peer.shutdown(websocket.StatusPolicyViolation, "device revoked")
+		}
 		h.logger.Info("disconnected revoked device", "hostId", hostID, "deviceId", deviceID)
+	}
+
+	if hostPeer != nil {
+		h.sendControlError(hostPeer, ctrlFrame)
 	}
 }
 
@@ -227,10 +264,11 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 
 	connCtx, cancel := context.WithCancel(r.Context())
 	peer := &peerConn{
-		ident:  ident,
-		ws:     ws,
-		sendCh: make(chan []byte, defaultSendQueueCapacity),
-		cancel: cancel,
+		ident:    ident,
+		ws:       ws,
+		sendCh:   make(chan []byte, defaultSendQueueCapacity),
+		revokeCh: make(chan []byte, 1),
+		cancel:   cancel,
 	}
 
 	h.register(peer)
@@ -336,6 +374,16 @@ func (h *Hub) writeLoop(ctx context.Context, peer *peerConn) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case ctrl := <-peer.revokeCh:
+			if len(ctrl) > 0 {
+				wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				if err := peer.ws.Write(wctx, websocket.MessageText, ctrl); err != nil {
+					h.logger.Debug("write revoke control frame failed", "deviceId", peer.ident.DeviceID, "err", err)
+				}
+				cancel()
+			}
+			peer.shutdown(websocket.StatusPolicyViolation, "device revoked")
 			return
 		case payload := <-peer.sendCh:
 			wctx, cancel := context.WithTimeout(ctx, h.writeTimeout)
