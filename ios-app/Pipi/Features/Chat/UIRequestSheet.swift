@@ -38,10 +38,7 @@ struct UIRequestSheet: View {
                         }
 
                         if !item.request.message.isEmpty {
-                            Text(item.request.message)
-                                .font(PipiTypography.secondary)
-                                .foregroundStyle(PipiColor.textSecondary)
-                                .lineSpacing(4)
+                            requestMessageView(item.request.message)
                         }
 
                         interactionBody(isExpired: isExpired)
@@ -174,10 +171,13 @@ struct UIRequestSheet: View {
                                 Text(option.label)
                                     .font(PipiTypography.secondary.weight(.semibold))
                                     .foregroundStyle(PipiColor.textPrimary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 if let desc = option.description, !desc.isEmpty {
                                     Text(desc)
                                         .font(PipiTypography.caption)
                                         .foregroundStyle(PipiColor.textSecondary)
+                                        .multilineTextAlignment(.leading)
                                 }
                             }
                             Spacer()
@@ -245,6 +245,33 @@ struct UIRequestSheet: View {
             return "单选确认"
         default:
             return "文本输入"
+        }
+    }
+
+    @ViewBuilder
+    private func requestMessageView(_ message: String) -> some View {
+        if message.contains("\n") {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(message)
+                    .font(PipiTypography.codeBlock)
+                    .foregroundStyle(PipiColor.textPrimary)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(PipiSpacing.medium)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: PipiRadius.codeBlock, style: .continuous)
+                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
+            )
+        } else {
+            Text(message)
+                .font(PipiTypography.secondary)
+                .foregroundStyle(PipiColor.textSecondary)
+                .lineSpacing(4)
+                .textSelection(.enabled)
         }
     }
 

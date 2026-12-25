@@ -78,6 +78,7 @@ type Options struct {
 	PlannotatorAvailable bool
 	Store                *store.Store
 	Provider             agent.Provider
+	BridgeProvider       *agent.PiBridgeProvider
 	Watcher              *plannotator.Watcher
 	Adapter              *plannotator.Adapter
 	Push                 PushNotifier
@@ -88,13 +89,15 @@ type Options struct {
 }
 
 type managedSession struct {
-	handle          agent.SessionHandle
-	summary         protocol.SessionSummary
-	turnStartedAt   time.Time
-	hasActiveTurn   bool
-	createdAt       int64
-	subscribers     map[string]struct{} // deviceID 集合
-	pendingReviewID *string
+	handle           agent.SessionHandle
+	summary          protocol.SessionSummary
+	clientSessionKey *string
+	turnStartedAt    time.Time
+	hasActiveTurn    bool
+	createdAt        int64
+	subscribers      map[string]struct{} // deviceID 集合
+	pendingReviewID  *string
+	pendingUIRequest *protocol.SessionUIRequestPayload
 }
 
 // Hub 协调宿主机全部会话、独立/关联 Plannotator 审批、防休眠与脱敏推送（并发安全）。
@@ -104,14 +107,15 @@ type Hub struct {
 	allowedRoots         []string
 	plannotatorAvailable bool
 
-	store      *store.Store
-	provider   agent.Provider
-	watcher    *plannotator.Watcher
-	adapter    *plannotator.Adapter
-	push       PushNotifier
-	sleepGuard *power.SleepGuard
-	now        func() time.Time
-	logger     *slog.Logger
+	store          *store.Store
+	provider       agent.Provider
+	bridgeProvider *agent.PiBridgeProvider
+	watcher        *plannotator.Watcher
+	adapter        *plannotator.Adapter
+	push           PushNotifier
+	sleepGuard     *power.SleepGuard
+	now            func() time.Time
+	logger         *slog.Logger
 
 	mu            sync.RWMutex
 	broadcaster   Broadcaster
@@ -141,6 +145,7 @@ func New(opts Options) *Hub {
 		plannotatorAvailable: opts.PlannotatorAvailable,
 		store:                opts.Store,
 		provider:             opts.Provider,
+		bridgeProvider:       opts.BridgeProvider,
 		watcher:              opts.Watcher,
 		adapter:              opts.Adapter,
 		push:                 opts.Push,
@@ -333,11 +338,83 @@ func (h *Hub) HandleMessage(ctx context.Context, deviceID string, msg protocol.I
 	}
 }
 
+// RegisterExternalSession 挂载外部反向注册的会话（例如 M2-02 终端 pi-extension 经 PiBridgeProvider 上报）。
+// 按 sessionId 幂等更新，重复重连不会产生重复列表项或重复事件消费协程。
+func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionKey string) {
+	if handle == nil {
+		return
+	}
+	ctx := context.Background()
+	nowMs := h.now().UnixMilli()
+	summary := handle.Summary()
+	var keyPtr *string
+	if trimmed := strings.TrimSpace(clientSessionKey); trimmed != "" {
+		keyPtr = &trimmed
+	}
+
+	h.mu.Lock()
+	existing, exists := h.sessions[summary.SessionID]
+	startConsumer := false
+	createdAt := nowMs
+	if exists {
+		if existing.handle != handle {
+			existing.handle = handle
+			startConsumer = true
+		}
+		if existing.pendingReviewID != nil {
+			revID := *existing.pendingReviewID
+			summary.PendingReviewID = &revID
+			if summary.State != protocol.SessionStateClosed {
+				summary.State = protocol.SessionStateWaitingReview
+			}
+		}
+		existing.summary = summary
+		if keyPtr != nil {
+			existing.clientSessionKey = keyPtr
+		}
+		createdAt = existing.createdAt
+		keyPtr = existing.clientSessionKey
+	} else {
+		startConsumer = true
+		h.sessions[summary.SessionID] = &managedSession{
+			handle:           handle,
+			summary:          summary,
+			clientSessionKey: keyPtr,
+			createdAt:        nowMs,
+			subscribers:      make(map[string]struct{}),
+		}
+	}
+	h.mu.Unlock()
+
+	h.persistSessionSummary(ctx, summary, createdAt, keyPtr)
+	if !exists {
+		h.recordAudit(ctx, "pi-bridge", "bridge.register", summary.SessionID, "ok", summary.ProjectName)
+	}
+	h.syncSleepGuard()
+	if h.watcher != nil {
+		h.watcher.NotifyBusy()
+	}
+
+	if startConsumer {
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			h.consumeSessionEvents(summary.SessionID, handle)
+		}()
+	}
+
+	sid := summary.SessionID
+	h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, summary))
+}
+
 func (h *Hub) handleHostHello(deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
 	h.SetDeviceOnline(deviceID, true)
-	providers := make([]string, 0, 1)
+	providers := make([]string, 0, 2)
 	if h.provider != nil {
 		providers = append(providers, h.provider.Kind())
+	}
+	if h.bridgeProvider != nil {
+		providers = append(providers, h.bridgeProvider.Kind())
 	}
 	sleepPrevented := h.sleepGuard != nil && h.sleepGuard.IsPrevented()
 
@@ -355,12 +432,18 @@ func (h *Hub) handleHostHello(deviceID string, msg protocol.InnerEnvelope) []pro
 func (h *Hub) handleSessionList(_ protocol.InnerEnvelope) []protocol.InnerEnvelope {
 	sessions := h.listSessionSummaries()
 	reviews := h.listActiveReviews()
+	pendingUIs := h.listActiveUIRequests()
 
-	env := h.mustEnvelope(protocol.TypeSessionSnapshot, nil, protocol.SessionSnapshotPayload{
+	out := make([]protocol.InnerEnvelope, 0, 1+len(pendingUIs))
+	out = append(out, h.mustEnvelope(protocol.TypeSessionSnapshot, nil, protocol.SessionSnapshotPayload{
 		Sessions: sessions,
 		Reviews:  reviews,
-	})
-	return []protocol.InnerEnvelope{env}
+	}))
+	for _, item := range pendingUIs {
+		sid := item.sessionID
+		out = append(out, h.mustEnvelope(protocol.TypeSessionUIRequest, &sid, item.payload))
+	}
+	return out
 }
 
 func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
@@ -403,7 +486,7 @@ func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg prot
 	h.sessions[summary.SessionID] = ms
 	h.mu.Unlock()
 
-	h.persistSessionSummary(ctx, summary, nowMs)
+	h.persistSessionSummary(ctx, summary, nowMs, nil)
 	h.recordAudit(ctx, deviceID, "session.create", summary.SessionID, "ok", summary.ProjectName)
 	h.syncSleepGuard()
 	if h.watcher != nil {
@@ -443,11 +526,15 @@ func (h *Hub) handleSessionAttach(ctx context.Context, deviceID string, msg prot
 	}
 	ms.subscribers[deviceID] = struct{}{}
 	summary := ms.summary
+	pendingUI := cloneUIRequestPtr(ms.pendingUIRequest)
 	h.mu.Unlock()
 
 	out := []protocol.InnerEnvelope{
 		h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID}),
 		h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, summary),
+	}
+	if pendingUI != nil {
+		out = append(out, h.mustEnvelope(protocol.TypeSessionUIRequest, &sessionID, *pendingUI))
 	}
 
 	if h.store != nil {
@@ -562,6 +649,16 @@ func (h *Hub) handleSessionUIResponse(ctx context.Context, msg protocol.InnerEnv
 	}); err != nil {
 		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
 	}
+	h.mu.Lock()
+	if ms, exists := h.sessions[sessionID]; exists {
+		if ms.pendingUIRequest != nil && ms.pendingUIRequest.RequestID == req.RequestID {
+			ms.pendingUIRequest = nil
+		}
+		if ms.summary.PendingUIRequestID != nil && *ms.summary.PendingUIRequestID == req.RequestID {
+			ms.summary.PendingUIRequestID = nil
+		}
+	}
+	h.mu.Unlock()
 	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
 }
 
@@ -577,7 +674,7 @@ func (h *Hub) handleSessionClose(ctx context.Context, deviceID string, msg proto
 	if ms, exists := h.sessions[sessionID]; exists {
 		ms.summary.State = "closed"
 		ms.summary.UpdatedAt = h.now().UnixMilli()
-		h.persistSessionSummary(ctx, ms.summary, ms.createdAt)
+		h.persistSessionSummary(ctx, ms.summary, ms.createdAt, ms.clientSessionKey)
 	}
 	h.mu.Unlock()
 
@@ -681,7 +778,7 @@ func (h *Hub) handleWatcherEvent(ctx context.Context, ev plannotator.WatcherEven
 				ms.summary.UpdatedAt = h.now().UnixMilli()
 				cp := ms.summary
 				updatedSummary = &cp
-				h.persistSessionSummary(ctx, cp, ms.createdAt)
+				h.persistSessionSummary(ctx, cp, ms.createdAt, ms.clientSessionKey)
 			}
 			h.mu.Unlock()
 		}
@@ -721,7 +818,7 @@ func (h *Hub) handleWatcherEvent(ctx context.Context, ev plannotator.WatcherEven
 					ms.summary.UpdatedAt = ev.ClosedAt
 					cp := ms.summary
 					updatedSummary = &cp
-					h.persistSessionSummary(ctx, cp, ms.createdAt)
+					h.persistSessionSummary(ctx, cp, ms.createdAt, ms.clientSessionKey)
 				}
 			}
 			h.mu.Unlock()
@@ -832,11 +929,12 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 		h.mu.Lock()
 		if ms, exists := h.sessions[sessionID]; exists {
 			reqID := ev.UIRequest.RequestID
+			ms.pendingUIRequest = cloneUIRequestPtr(ev.UIRequest)
 			ms.summary.PendingUIRequestID = &reqID
 			ms.summary.State = "waiting_ui"
 			ms.summary.UpdatedAt = ev.TS
 			projectName = ms.summary.ProjectName
-			h.persistSessionSummary(ctx, ms.summary, ms.createdAt)
+			h.persistSessionSummary(ctx, ms.summary, ms.createdAt, ms.clientSessionKey)
 		}
 		h.mu.Unlock()
 
@@ -865,8 +963,11 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 					summary.State = "waiting_review"
 				}
 			}
+			if summary.PendingUIRequestID == nil || summary.State == "closed" {
+				ms.pendingUIRequest = nil
+			}
 			ms.summary = summary
-			h.persistSessionSummary(ctx, summary, ms.createdAt)
+			h.persistSessionSummary(ctx, summary, ms.createdAt, ms.clientSessionKey)
 		}
 		h.mu.Unlock()
 
@@ -922,6 +1023,43 @@ func (h *Hub) listActiveReviews() []protocol.PlannotatorOpenedPayload {
 		out = append(out, r.ToOpenedPayload())
 	}
 	return out
+}
+
+type activeUIRequestItem struct {
+	sessionID string
+	payload   protocol.SessionUIRequestPayload
+}
+
+func (h *Hub) listActiveUIRequests() []activeUIRequestItem {
+	h.mu.RLock()
+	out := make([]activeUIRequestItem, 0)
+	for sid, ms := range h.sessions {
+		if ms.summary.State == "closed" || ms.pendingUIRequest == nil {
+			continue
+		}
+		out = append(out, activeUIRequestItem{
+			sessionID: sid,
+			payload:   *cloneUIRequestPtr(ms.pendingUIRequest),
+		})
+	}
+	h.mu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].sessionID < out[j].sessionID
+	})
+	return out
+}
+
+func cloneUIRequestPtr(p *protocol.SessionUIRequestPayload) *protocol.SessionUIRequestPayload {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.Options != nil {
+		cp.Options = make([]protocol.UIOption, len(p.Options))
+		copy(cp.Options, p.Options)
+	}
+	return &cp
 }
 
 func (h *Hub) activeWorkCount() int {
@@ -990,7 +1128,7 @@ func (h *Hub) broadcastSessionSubscribers(sessionID string, env protocol.InnerEn
 	}
 }
 
-func (h *Hub) persistSessionSummary(ctx context.Context, s protocol.SessionSummary, createdAt int64) {
+func (h *Hub) persistSessionSummary(ctx context.Context, s protocol.SessionSummary, createdAt int64, clientSessionKey *string) {
 	if h.store == nil {
 		return
 	}
@@ -1009,6 +1147,7 @@ func (h *Hub) persistSessionSummary(ctx context.Context, s protocol.SessionSumma
 		LatestSeq:          s.LatestSeq,
 		PendingReviewID:    s.PendingReviewID,
 		PendingUIRequestID: s.PendingUIRequestID,
+		ClientSessionKey:   cloneStrPtr(clientSessionKey),
 		CreatedAt:          createdAt,
 		UpdatedAt:          s.UpdatedAt,
 	}); err != nil {

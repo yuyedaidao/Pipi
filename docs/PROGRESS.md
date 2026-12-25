@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环已真机跑通 🎯）
-- **Last Completed Task**: **`M2-01`**（跨平台静态交叉编译 `darwin/arm64` / `linux/amd64` / `linux/arm64` + `SHA256SUMS`、开箱即用 macOS `launchd` / Linux `systemd --user` / VPS `pipi-relay` 常驻保活模板，以及 `relay` / `daemon` 设备吊销通知与幂等补同步打磨；本机已安装并实测 `com.wyq.pipid` 重启自动无感在线，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M2-02`**（终端双模式无缝接管：`PiBridgeProvider` + TS `pi-extension`，实现工位终端 `pi` 离席完整接管）
+- **Last Completed Task**: **`M2-02`**（终端双模式无缝接管：`PiBridgeProvider` 仅监听 `127.0.0.1` + `0600` `bridge.secret` 按 `clientSessionKey` 幂等复用 `sessionId`、零运行时依赖 TS `pi-extension/` 静默退避重连、iOS 首页「终端同步」徽标对齐原型与回归测试，`make verify` 100% 全绿）
+- **Next Recommended Task**: **`M2-03`**（轻量交互体验补齐：`Plan-Only` 安全模式 + `follow_up` 追问 + 当前会话向上分页）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -33,13 +33,36 @@
 | `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[x]` | `9db86ac` | `PipiRuntime` 33ms 合帧 + 完整 `Home`/`Chat`/`UIRequestSheet` + `DraftStore`，`make verify` 全绿并已真机部署 |
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[x]` | — | 真机 WYQ 签名（`aps-environment=development`）与真实 Plannotator APNs 推送 → 原生审阅 → 批准回传闭环验收全绿 |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[x]` | — | 6 平台静态产物 + `deploy/` `launchd`/`systemd` 模板 + 吊销实时通知/幂等补同步 + 本机 `launchd` 实测常驻在线 |
-| `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 工位终端 `pi` 离席完整接管 |
+| `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[x]` | — | `127.0.0.1` + `0600` `bridge.secret` + `clientSessionKey` 幂等复用 + TS 零噪音扩展 + iOS「终端同步」徽标 |
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[ ]` | — | 保留精华，复用 `M1-05` 已有 `follow_up` 后端 |
 | `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[ ]` | — | 第二核心护城河：补齐 Plan → Diff 审批闭环 |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-25 — 终端双模式无缝接管：`PiBridgeProvider` + TS `pi-extension` + iOS「终端同步」徽标（`M2-02`）
+
+- **Completed**:
+  - **宿主机本机回环 Bridge（`daemon/`）**：
+    - `daemon/internal/config/config.go`：新增 `LoadOrGenerateBridgeSecret`，首次启动原子写入 `0600` 256-bit 随机 `~/.config/pipi/bridge.secret` 并强校验权限（拒绝 `0644`），同步注册进 `RedactingHandler` 防止日志泄露。
+    - `daemon/internal/store/store.go`：新增 `GetSessionByClientKey` 支持跨 `pipid` 重启按 `client_session_key` 恢复原 `session_id` 与 `latest_seq`；同步加固 `UpsertSession` 保证 `latest_seq` 单调不回退。
+    - `daemon/internal/agent/pi_bridge.go`：实现 `PiBridgeProvider`（严格校验仅允许 `127.0.0.1`/`localhost`/`::1` 回环监听、常量时间比对 `X-Pipi-Bridge-Secret`、支持 `bridge.register`/`bridge.event`/`bridge.unregister` 与下行 `bridge.command`，过滤非阻塞 UI 通知、支持异常断连宽限期无缝重绑与按 `clientSessionKey` 幂等复用 `sessionId` 且不产生重复项）。
+    - `daemon/internal/hub/hub.go` & `daemon/cmd/pipid/start.go`：新增 `Hub.RegisterExternalSession` 挂载终端桥接会话并在 `host.status` 声明 `pi-bridge`，在 `pipid start` 接入生命周期启动与优雅停机；补充 `pi_bridge_test.go` 与 `hub_test.go`（`TestHubBridgeSessionTakeoverAndRestartIdempotency`）单测与重启幂等集成测试。
+  - **极简 TypeScript Pi 扩展（`pi-extension/`）**：
+    - 实现零运行时依赖的 `LoopbackWebSocket`（纯 Node 内置 `http`/`crypto` RFC 6455，强制仅允许回环地址并携带 `X-Pipi-Bridge-Secret`）、`PipiBridgeClient`（`pipid` 离线时零报错零延迟、`500ms -> 4s` 指数退避确保 5 秒内自动接管、自动读取 `~/.config/pipi/config.toml` 与 `bridge.secret`、`sha256(sessionFilePath)` 生成稳定 `clientSessionKey`）与 Pi 生命周期钩子 `src/index.ts`（含 `PIPI_BRIDGE_DISABLED=1` 防与 `PiRPCProvider` 重复注册）。
+    - 新增通用 `PiUIBridge`（`src/ui-bridge.ts`）：零插件硬编码拦截全部 4 类标准阻塞弹窗（`confirm`/`select`/`input`/`editor`，支持 `AbortSignal` 终端/手机先答先赢）及 Pi 官方 `ctx.ui.custom(..., { blocked })` 自定义阻塞组件（通用支持 `pi-tui` 输入光标态、热键列表、编号列表、光标列表与确认页，支持多步状态机自动续推）；同步在 `PiBridgeProvider` 与 `Hub` 补齐 `uiRequestResolved` 终端同步关闭与 `session.list`/`session.attach` 活跃弹窗补发，并优化 iOS `UIRequestSheet` 多行命令详情与长选项换行。
+    - 配套 `package.json`、`package-lock.json`（匹配 CI `npm ci`）、`tsconfig.json`、`README.md` 与 `test/bridge-client.test.ts` + `test/ui-bridge.test.ts`（共 7 项测试覆盖离线静默、后启动/重启幂等接管、双向指令、HTTP 401 恢复与全部通用 UI 桥接形态）。
+  - **iOS「终端同步」徽标核对与测试（`ios-app/`）**：
+    - 对照 [交互原型 v3](pipi-ios-design-prototype.html) 核对 `HomeWorkspaceComponents.swift` 中的 `SessionRowCard`（`终端同步` 徽标补充 `.fixedSize()` 防止长项目名挤压）、更新 `HomeView.swift` 空态引导与 `AppStore+Workspace.swift` 预览样例（将 `api-gateway` 设为 `pi-bridge` / `.terminal` 对齐原型），并在 `WorkspaceCoordinatorTests.swift` 新增 `terminalBridgeSessionAppearsAndDeduplicatesOnReconnect` 回归测试。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` **100% 全绿**：
+    - `[base]`：密钥扫描通过、4 份协议 JSON 与 15 份 Markdown 链接校验通过。
+    - `[go]`：`relay/` 与 `daemon/` 全部包 `go vet` 与 `go test -race ./...` 全绿。
+    - `[ts]`：`pi-extension/` `tsc --noEmit` 0 错误、`node --test` 4/4 通过。
+    - `[ios]`：`swiftlint` 0 error（新增代码 0 warning）、`swift test` 39 项 Swift Testing 全通过、`xcodebuild`（iOS Simulator 26.0+）`BUILD SUCCEEDED`。
+- **Next Session Notes**:
+  - 认领 **`M2-03`**：补齐 `Plan-Only` 安全模式、`follow_up` 排队追问前端切换以及基于 SQLite `session_events` 的 `session.get_events(beforeSeq, limit)` 当前会话向上分页。
 
 ### 2026-12-25 — 跨平台交叉编译、常驻保活模板与设备吊销打磨（`M2-01`）
 

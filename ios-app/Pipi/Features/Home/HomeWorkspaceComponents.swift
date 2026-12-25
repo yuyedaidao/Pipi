@@ -418,6 +418,7 @@ struct SessionRowCard: View {
         Text(text)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(color)
+            .fixedSize()
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(color.opacity(0.14), in: .rect(cornerRadius: 6, style: .continuous))

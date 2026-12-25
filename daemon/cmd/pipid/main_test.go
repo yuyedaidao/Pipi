@@ -392,6 +392,7 @@ func TestRunStartCLIValidationAndGracefulShutdown(t *testing.T) {
 	defer wsSrv.Close()
 
 	cfg.Relay.URL = wsSrv.URL
+	cfg.Bridge.Listen = "127.0.0.1:0"
 	cfg.Power.PreventSleep = false
 	cfg.Paths.PlannotatorBinary = filepath.Join(tmpDir, "missing-plannotator")
 	if saveErr := config.SaveConfig(cfgPath, cfg); saveErr != nil {

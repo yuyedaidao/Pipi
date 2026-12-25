@@ -937,14 +937,16 @@ func (s *piRPCSession) tryEmit(ev NormalizedEvent) {
 }
 
 func buildPiEnv(base []string) []string {
-	out := make([]string, 0, len(base)+2)
+	out := make([]string, 0, len(base)+3)
 	for _, kv := range base {
-		if strings.HasPrefix(kv, "PLANNOTATOR_BROWSER=") || strings.HasPrefix(kv, "PLANNOTATOR_ORIGIN=") {
+		if strings.HasPrefix(kv, "PLANNOTATOR_BROWSER=") ||
+			strings.HasPrefix(kv, "PLANNOTATOR_ORIGIN=") ||
+			strings.HasPrefix(kv, "PIPI_BRIDGE_DISABLED=") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "PLANNOTATOR_BROWSER=none", "PLANNOTATOR_ORIGIN=pi")
+	out = append(out, "PLANNOTATOR_BROWSER=none", "PLANNOTATOR_ORIGIN=pi", "PIPI_BRIDGE_DISABLED=1")
 	return out
 }
 

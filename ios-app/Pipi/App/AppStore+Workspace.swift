@@ -262,7 +262,7 @@ extension AppStore {
                         "/Users/wyq/Work/Project/2026/Pipi",
                         "/Users/wyq/Work/Project/2026/auth-service",
                     ],
-                    providers: ["pi-rpc"],
+                    providers: ["pi-rpc", "pi-bridge"],
                     plannotatorAvailable: true,
                     sleepPrevented: true
                 ),
@@ -321,8 +321,8 @@ extension AppStore {
             let sess2Key = SessionKey(hostId: linuxId, sessionId: "sess_preview_02")
             sessions[sess2Key] = SessionSummary(
                 sessionId: sess2Key.sessionId,
-                provider: "pi-rpc",
-                source: .rpc,
+                provider: "pi-bridge",
+                source: .terminal,
                 mode: .normal,
                 cwd: "/srv/work/api-gateway",
                 worktreePath: nil,

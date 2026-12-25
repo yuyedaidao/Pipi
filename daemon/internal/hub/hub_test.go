@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/yuyedaidao/Pipi/daemon/internal/agent"
 	"github.com/yuyedaidao/Pipi/daemon/internal/crypto"
@@ -389,6 +393,252 @@ func TestHub_SessionOfflinePush_UIRequestAndLongTask(t *testing.T) {
 		t.Fatalf("unexpected push sequence: %+v", pushed)
 	}
 	pushMu.Unlock()
+}
+
+func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "hub_bridge.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	const (
+		bridgeSecret = "hub-bridge-secret-0123456789"
+		clientKey    = "sha256-terminal-hub-test-key"
+	)
+
+	startInstance := func() (*Hub, *agent.PiBridgeProvider, func()) {
+		instCtx, instCancel := context.WithCancel(ctx)
+		var hInst *Hub
+		bridge, bErr := agent.NewPiBridgeProvider(agent.PiBridgeOptions{
+			ListenAddr:      "127.0.0.1:0",
+			Secret:          bridgeSecret,
+			DisconnectGrace: 200 * time.Millisecond,
+			LookupSession: func(lctx context.Context, key string) (*agent.BridgeSessionLookupResult, error) {
+				rec, gErr := st.GetSessionByClientKey(lctx, key)
+				if gErr != nil {
+					return nil, gErr
+				}
+				return &agent.BridgeSessionLookupResult{
+					SessionID: rec.SessionID,
+					LatestSeq: rec.LatestSeq,
+				}, nil
+			},
+			OnSessionAttach: func(handle agent.SessionHandle, key string) {
+				hInst.RegisterExternalSession(handle, key)
+			},
+		})
+		if bErr != nil {
+			t.Fatalf("NewPiBridgeProvider: %v", bErr)
+		}
+		if _, lErr := bridge.StartListening(); lErr != nil {
+			t.Fatalf("StartListening: %v", lErr)
+		}
+		hInst = New(Options{
+			HostID:         "host-bridge-1",
+			HostName:       "MacBook-Bridge",
+			AllowedRoots:   []string{"/tmp"},
+			Store:          st,
+			Provider:       &fakeProvider{handle: newFakeSessionHandle("sess_rpc_unused", "/tmp", "Unused")},
+			BridgeProvider: bridge,
+		})
+		hInst.Start(instCtx)
+		done := make(chan error, 1)
+		go func() { done <- bridge.Serve(instCtx) }()
+		cleanup := func() {
+			instCancel()
+			_ = bridge.Close(context.Background())
+			<-done
+			_ = hInst.Close(context.Background())
+		}
+		return hInst, bridge, cleanup
+	}
+
+	// 第 1 次启动 pipid（Hub + PiBridgeProvider）。
+	h1, b1, stop1 := startInstance()
+	headers := http.Header{agent.BridgeSecretHeader: []string{bridgeSecret}}
+
+	// host.hello 应声明支持 pi-bridge。
+	helloEnv, _ := protocol.NewInnerEnvelope("m_hello", protocol.TypeHostHello, nil, 1000, protocol.HostHelloPayload{
+		DeviceID: "ios-1",
+	})
+	helloResps, err := h1.HandleMessage(ctx, "ios-1", helloEnv)
+	if err != nil || len(helloResps) != 1 {
+		t.Fatalf("handle host.hello: %v len=%d", err, len(helloResps))
+	}
+	var hostStatus protocol.HostStatusPayload
+	if err := helloResps[0].DecodePayload(&hostStatus); err != nil {
+		t.Fatalf("decode host.status: %v", err)
+	}
+	if !slices.Contains(hostStatus.Providers, agent.ProviderKindPiBridge) {
+		t.Fatalf("expected pi-bridge in host.status providers, got %v", hostStatus.Providers)
+	}
+
+	// 终端扩展连接并注册会话。
+	conn1, _, err := websocket.Dial(ctx, "ws://"+b1.Addr()+agent.BridgeWSPath, &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		t.Fatalf("dial b1: %v", err)
+	}
+	regPayload, _ := json.Marshal(map[string]any{
+		"type":             "bridge.register",
+		"clientSessionKey": clientKey,
+		"pid":              4321,
+		"cwd":              "/tmp/terminal-project",
+		"title":            "Fix Auth Race",
+		"state":            "idle",
+	})
+	if err := conn1.Write(ctx, websocket.MessageText, regPayload); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+	_, regRaw1, err := conn1.Read(ctx)
+	if err != nil {
+		t.Fatalf("read registered1: %v", err)
+	}
+	var regResp1 struct {
+		SessionID string `json:"sessionId"`
+		Reused    bool   `json:"reused"`
+	}
+	if err := json.Unmarshal(regRaw1, &regResp1); err != nil || regResp1.SessionID == "" {
+		t.Fatalf("unexpected registered1: %s err=%v", string(regRaw1), err)
+	}
+
+	// session.list 应返回 1 条 source == "terminal" 会话。
+	listEnv, _ := protocol.NewInnerEnvelope("m_list1", protocol.TypeSessionList, nil, 1001, map[string]any{})
+	listResps1, err := h1.HandleMessage(ctx, "ios-1", listEnv)
+	if err != nil || len(listResps1) != 1 {
+		t.Fatalf("session.list 1: %v", err)
+	}
+	var snap1 protocol.SessionSnapshotPayload
+	if err := listResps1[0].DecodePayload(&snap1); err != nil {
+		t.Fatalf("decode snapshot1: %v", err)
+	}
+	if len(snap1.Sessions) != 1 || snap1.Sessions[0].Source != protocol.SessionSourceTerminal || snap1.Sessions[0].SessionID != regResp1.SessionID {
+		t.Fatalf("unexpected snapshot1 sessions: %+v", snap1.Sessions)
+	}
+
+	// 模拟手机端发送 prompt，扩展端应收到 bridge.command。
+	sid := regResp1.SessionID
+	promptEnv, _ := protocol.NewInnerEnvelope("m_prompt", protocol.TypeSessionPrompt, &sid, 1002, protocol.SessionPromptPayload{
+		Text: "run unit tests",
+	})
+	if _, err := h1.HandleMessage(ctx, "ios-1", promptEnv); err != nil {
+		t.Fatalf("session.prompt: %v", err)
+	}
+	_, cmdRaw, err := conn1.Read(ctx)
+	if err != nil {
+		t.Fatalf("read bridge.command: %v", err)
+	}
+	var cmdMsg struct {
+		Type   string `json:"type"`
+		Action string `json:"action"`
+		Text   string `json:"text"`
+	}
+	if err := json.Unmarshal(cmdRaw, &cmdMsg); err != nil || cmdMsg.Action != "prompt" || cmdMsg.Text != "run unit tests" {
+		t.Fatalf("unexpected bridge.command: %s err=%v", string(cmdRaw), err)
+	}
+
+	// 等待异步事件消费协程将 seq=1 的 user_message 落盘至 SQLite，再模拟宿主机重启。
+	waitUntil(t, func() bool {
+		rec, gErr := st.GetSessionByClientKey(ctx, clientKey)
+		return gErr == nil && rec.LatestSeq >= 1
+	}, "terminal session latestSeq persisted before restart")
+
+	_ = conn1.Close(websocket.StatusNormalClosure, "")
+	stop1()
+
+	// 第 2 次启动 pipid（模拟宿主机守护进程重启）：同一 clientSessionKey 重连必须复用同一 sessionId 且无重复项。
+	h2, b2, stop2 := startInstance()
+	defer stop2()
+
+	conn2, _, err := websocket.Dial(ctx, "ws://"+b2.Addr()+agent.BridgeWSPath, &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		t.Fatalf("dial b2: %v", err)
+	}
+	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "") }()
+	if err := conn2.Write(ctx, websocket.MessageText, regPayload); err != nil {
+		t.Fatalf("write register2: %v", err)
+	}
+	_, regRaw2, err := conn2.Read(ctx)
+	if err != nil {
+		t.Fatalf("read registered2: %v", err)
+	}
+	var regResp2 struct {
+		SessionID string `json:"sessionId"`
+		Reused    bool   `json:"reused"`
+		LatestSeq uint64 `json:"latestSeq"`
+	}
+	if err := json.Unmarshal(regRaw2, &regResp2); err != nil {
+		t.Fatalf("unmarshal registered2: %v", err)
+	}
+	if !regResp2.Reused || regResp2.SessionID != regResp1.SessionID || regResp2.LatestSeq < 1 {
+		t.Fatalf("expected reused sessionId=%q with latestSeq>=1, got %+v", regResp1.SessionID, regResp2)
+	}
+
+	listResps2, err := h2.HandleMessage(ctx, "ios-1", listEnv)
+	if err != nil || len(listResps2) != 1 {
+		t.Fatalf("session.list 2: %v", err)
+	}
+	var snap2 protocol.SessionSnapshotPayload
+	if err := listResps2[0].DecodePayload(&snap2); err != nil {
+		t.Fatalf("decode snapshot2: %v", err)
+	}
+	if len(snap2.Sessions) != 1 || snap2.Sessions[0].SessionID != regResp1.SessionID {
+		t.Fatalf("expected single reused terminal session after restart, got %+v", snap2.Sessions)
+	}
+
+	// 验证活跃阻塞 UI 请求在手机重连/下拉刷新（session.list）与进入会话（session.attach）时均会自动补发，
+	// 且终端侧发送 uiRequestResolved 后不再补发。
+	uiEvPayload, _ := json.Marshal(map[string]any{
+		"type": "bridge.event",
+		"uiRequest": map[string]any{
+			"requestId": "ui_perm_replay_1",
+			"kind":      "select",
+			"title":     "Permission Required",
+			"message":   "tool: bash\ncommand: cat ~/.pi/agent/settings.json",
+			"options": []map[string]any{
+				{"id": "key:y", "label": "(y) Yes"},
+				{"id": "key:n", "label": "(n) No"},
+			},
+		},
+	})
+	if err := conn2.Write(ctx, websocket.MessageText, uiEvPayload); err != nil {
+		t.Fatalf("write uiRequest: %v", err)
+	}
+	waitUntil(t, func() bool {
+		resps, lErr := h2.HandleMessage(ctx, "ios-1", listEnv)
+		return lErr == nil && len(resps) == 2 && resps[1].Type == protocol.TypeSessionUIRequest
+	}, "session.list replays active pending ui_request")
+
+	attachEnv, _ := protocol.NewInnerEnvelope("m_attach", protocol.TypeSessionAttach, &sid, 1005, protocol.SessionAttachPayload{LastSeq: 0})
+	attachResps, err := h2.HandleMessage(ctx, "ios-1", attachEnv)
+	if err != nil {
+		t.Fatalf("session.attach: %v", err)
+	}
+	hasReplayedUI := false
+	for _, r := range attachResps {
+		if r.Type == protocol.TypeSessionUIRequest {
+			hasReplayedUI = true
+			break
+		}
+	}
+	if !hasReplayedUI {
+		t.Fatalf("expected session.attach to replay active session.ui_request, got %d envelopes", len(attachResps))
+	}
+
+	resolvedPayload, _ := json.Marshal(map[string]any{
+		"type":              "bridge.event",
+		"uiRequestResolved": "ui_perm_replay_1",
+	})
+	if err := conn2.Write(ctx, websocket.MessageText, resolvedPayload); err != nil {
+		t.Fatalf("write uiRequestResolved: %v", err)
+	}
+	waitUntil(t, func() bool {
+		resps, lErr := h2.HandleMessage(ctx, "ios-1", listEnv)
+		return lErr == nil && len(resps) == 1
+	}, "session.list stops replaying ui_request after terminal resolution")
 }
 
 type relaySenderFunc func(ctx context.Context, req protocol.PushNotifyRequest) error

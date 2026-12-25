@@ -345,6 +345,77 @@ struct WorkspaceCoordinatorTests {
         )
     }
 
+    @Test("终端桥接会话展示 terminal 来源且重连幂等去重")
+    func terminalBridgeSessionAppearsAndDeduplicatesOnReconnect() async throws {
+        let transport = MockRemoteTransport()
+        let coordinator = WorkspaceCoordinator(draftStore: DraftStore.inMemory())
+        let hostId = "host-bridge"
+        await coordinator.registerTransport(transport, for: hostId, hostName: "MacBook-Pro")
+
+        let terminalV1 = SessionSummary(
+            sessionId: "sess_br_abc123456789",
+            provider: "pi-bridge",
+            source: .terminal,
+            mode: .normal,
+            cwd: "/Users/wyq/Work/api-gateway",
+            worktreePath: nil,
+            projectName: "api-gateway",
+            title: "Fix Rate Limiter",
+            state: .idle,
+            latestSeq: 2,
+            pendingReviewId: nil,
+            pendingUIRequestId: nil,
+            updatedAt: 20_000
+        )
+        await coordinator.handleTransportEvent(
+            .innerMessage(try InnerEnvelope.make(
+                type: .sessionUpdated,
+                sessionId: terminalV1.sessionId,
+                timestampMs: 20_000,
+                payload: terminalV1
+            )),
+            for: hostId
+        )
+
+        var snapshot = await coordinator.snapshot()
+        let key = SessionKey(hostId: hostId, sessionId: terminalV1.sessionId)
+        #expect(snapshot.sessionsByKey.count == 1)
+        #expect(snapshot.sessionsByKey[key]?.source == SessionSource.terminal)
+        #expect(snapshot.sessionsByKey[key]?.provider == "pi-bridge")
+
+        // 模拟 pipid 重启后 pi-extension 幂等重连并推送更新后的同 sessionId 摘要。
+        let terminalV2 = SessionSummary(
+            sessionId: terminalV1.sessionId,
+            provider: "pi-bridge",
+            source: .terminal,
+            mode: .normal,
+            cwd: "/Users/wyq/Work/api-gateway",
+            worktreePath: nil,
+            projectName: "api-gateway",
+            title: "Fix Rate Limiter (Resumed)",
+            state: .running,
+            latestSeq: 5,
+            pendingReviewId: nil,
+            pendingUIRequestId: nil,
+            updatedAt: 25_000
+        )
+        await coordinator.handleTransportEvent(
+            .innerMessage(try InnerEnvelope.make(
+                type: .sessionUpdated,
+                sessionId: terminalV2.sessionId,
+                timestampMs: 25_000,
+                payload: terminalV2
+            )),
+            for: hostId
+        )
+
+        snapshot = await coordinator.snapshot()
+        #expect(snapshot.sessionsByKey.count == 1)
+        #expect(snapshot.sessionsByKey[key]?.sessionId == terminalV1.sessionId)
+        #expect(snapshot.sessionsByKey[key]?.state == SessionState.running)
+        #expect(snapshot.sessionsByKey[key]?.latestSeq == 5)
+    }
+
     private func makeSummary(
         sessionId: String,
         project: String = "Pipi",

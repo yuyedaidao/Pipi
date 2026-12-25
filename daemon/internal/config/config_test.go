@@ -70,6 +70,25 @@ func TestLoadOrInitAndStrict0600Permissions(t *testing.T) {
 	if _, err := LoadRelayToken(cfg1.Relay.TokenPath); err == nil {
 		t.Fatal("expected error for 0644 relay.token")
 	}
+
+	// BridgeSecret 0600 自动生成、幂等复用与权限校验。
+	secret1, err := LoadOrGenerateBridgeSecret(cfg1.Bridge.SecretPath)
+	if err != nil || len(secret1) != 64 {
+		t.Fatalf("LoadOrGenerateBridgeSecret first time: len=%d err=%v", len(secret1), err)
+	}
+	if permErr := CheckPrivateFilePerms(cfg1.Bridge.SecretPath); permErr != nil {
+		t.Fatalf("expected 0600 on bridge.secret: %v", permErr)
+	}
+	secret2, err := LoadOrGenerateBridgeSecret(cfg1.Bridge.SecretPath)
+	if err != nil || secret2 != secret1 {
+		t.Fatalf("expected stable bridge secret across reloads, got %q != %q err=%v", secret2, secret1, err)
+	}
+	if err = os.Chmod(cfg1.Bridge.SecretPath, 0o644); err != nil {
+		t.Fatalf("chmod bridge.secret 0644: %v", err)
+	}
+	if _, err := LoadOrGenerateBridgeSecret(cfg1.Bridge.SecretPath); err == nil {
+		t.Fatal("expected error for 0644 bridge.secret")
+	}
 }
 
 func TestRedactingHandlerScrubsTokensAndPairCodes(t *testing.T) {

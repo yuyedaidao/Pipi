@@ -4,6 +4,7 @@ package config
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -347,6 +348,44 @@ func SaveRelayToken(tokenPath, token string) error {
 		return errors.New("relay token must be non-empty")
 	}
 	return writeFileAtomic0600(tokenPath, []byte(trimmed+"\n"))
+}
+
+// LoadOrGenerateBridgeSecret 从 0600 文件加载本机终端 Bridge 鉴权密钥，若不存在则自动生成 256-bit 随机密钥并落盘。
+func LoadOrGenerateBridgeSecret(secretPath string) (string, error) {
+	expanded, err := ExpandPath(secretPath)
+	if err != nil {
+		return "", err
+	}
+	if _, statErr := os.Stat(expanded); errors.Is(statErr, os.ErrNotExist) {
+		raw := make([]byte, 32)
+		if _, randErr := cryptorand.Read(raw); randErr != nil {
+			return "", fmt.Errorf("generate bridge secret: %w", randErr)
+		}
+		defer clear(raw)
+		secret := hex.EncodeToString(raw)
+		encoded := []byte(secret + "\n")
+		defer clear(encoded)
+		if err = writeFileAtomic0600(expanded, encoded); err != nil {
+			return "", fmt.Errorf("write bridge secret: %w", err)
+		}
+		return secret, nil
+	} else if statErr != nil {
+		return "", fmt.Errorf("stat bridge secret %q: %w", expanded, statErr)
+	}
+
+	if err = CheckPrivateFilePerms(expanded); err != nil {
+		return "", fmt.Errorf("bridge secret %q: %w", expanded, err)
+	}
+	raw, err := os.ReadFile(expanded) // #nosec G304 -- 路径来自配置项 bridge.secret_path
+	if err != nil {
+		return "", fmt.Errorf("read bridge secret %q: %w", expanded, err)
+	}
+	defer clear(raw)
+	secret := strings.TrimSpace(string(raw))
+	if secret == "" {
+		return "", fmt.Errorf("bridge secret %q is empty", expanded)
+	}
+	return secret, nil
 }
 
 // CheckPrivateFilePerms 强制校验敏感文件为普通文件且不向 group/other 开放任何权限（0600）。

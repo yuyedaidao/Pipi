@@ -249,7 +249,7 @@ struct HomeView: View {
             }
             Text(
                 appStore.onlineHostCount > 0
-                    ? "点击右下角「新建任务」在宿主机白名单目录下启动一个新的托管会话。"
+                    ? "点击右下角「新建任务」在宿主机白名单目录下启动托管会话，或在电脑终端运行 pi 自动同步。"
                     : "当前暂无在线主机，确认电脑端 pipid 在线后下拉刷新即可同步会话。"
             )
             .font(PipiTypography.secondary)

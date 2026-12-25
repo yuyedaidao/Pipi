@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,6 +148,35 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 	deltaEvents, err := st.ListSessionEventsAfter(ctx, "sess_1", 1, 10)
 	if err != nil || len(deltaEvents) != 2 || deltaEvents[0].Seq != 2 || deltaEvents[1].Seq != 3 {
 		t.Fatalf("unexpected delta events: %+v err=%v", deltaEvents, err)
+	}
+
+	// 3b. 验证按 client_session_key 幂等查询终端桥接会话。
+	clientKey := "sha256-terminal-session-key-01"
+	if err = st.UpsertSession(ctx, SessionRecord{
+		SessionID:        "sess_br_01",
+		Provider:         "pi-bridge",
+		Source:           "terminal",
+		Mode:             "normal",
+		Cwd:              "/tmp/term-work",
+		ProjectName:      "TermProj",
+		Title:            "Terminal Session",
+		State:            "idle",
+		LatestSeq:        7,
+		ClientSessionKey: &clientKey,
+		CreatedAt:        1100,
+		UpdatedAt:        1200,
+	}); err != nil {
+		t.Fatalf("upsert terminal session: %v", err)
+	}
+	gotByKey, err := st.GetSessionByClientKey(ctx, clientKey)
+	if err != nil {
+		t.Fatalf("GetSessionByClientKey: %v", err)
+	}
+	if gotByKey.SessionID != "sess_br_01" || gotByKey.LatestSeq != 7 || gotByKey.Source != "terminal" {
+		t.Fatalf("unexpected terminal session lookup: %+v", gotByKey)
+	}
+	if _, err := st.GetSessionByClientKey(ctx, "nonexistent-key"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown client key, got %v", err)
 	}
 
 	// 4. 验证 push_dedup 去重窗口。

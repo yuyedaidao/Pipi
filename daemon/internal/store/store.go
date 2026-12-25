@@ -451,7 +451,7 @@ func (s *Store) UpsertSession(ctx context.Context, rec SessionRecord) error {
 			state = excluded.state,
 			model = excluded.model,
 			thinking_level = excluded.thinking_level,
-			latest_seq = excluded.latest_seq,
+			latest_seq = CASE WHEN sessions.latest_seq > excluded.latest_seq THEN sessions.latest_seq ELSE excluded.latest_seq END,
 			pending_review_id = excluded.pending_review_id,
 			pending_ui_request_id = excluded.pending_ui_request_id,
 			client_session_key = excluded.client_session_key,
@@ -464,6 +464,57 @@ func (s *Store) UpsertSession(ctx context.Context, rec SessionRecord) error {
 		return fmt.Errorf("upsert session: %w", err)
 	}
 	return nil
+}
+
+// GetSessionByClientKey 按终端扩展上报的稳定 clientSessionKey 查找已持久化的会话记录（用于 M2-02 幂等复用 sessionId 与 latest_seq）。
+func (s *Store) GetSessionByClientKey(ctx context.Context, clientSessionKey string) (*SessionRecord, error) {
+	if clientSessionKey == "" {
+		return nil, fmt.Errorf("%w: clientSessionKey is required", ErrInvalidInput)
+	}
+	var (
+		rec                SessionRecord
+		worktreePath       sql.NullString
+		pendingReviewID    sql.NullString
+		pendingUIRequestID sql.NullString
+		clientKey          sql.NullString
+	)
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT session_id, provider, source, mode, cwd, worktree_path, project_name, title,
+		        state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
+		        client_session_key, created_at, updated_at
+		   FROM sessions
+		  WHERE client_session_key = ?`,
+		clientSessionKey,
+	).Scan(
+		&rec.SessionID, &rec.Provider, &rec.Source, &rec.Mode, &rec.Cwd, &worktreePath,
+		&rec.ProjectName, &rec.Title, &rec.State, &rec.Model, &rec.ThinkingLevel,
+		&rec.LatestSeq, &pendingReviewID, &pendingUIRequestID, &clientKey,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get session by client_session_key: %w", err)
+	}
+	if worktreePath.Valid {
+		v := worktreePath.String
+		rec.WorktreePath = &v
+	}
+	if pendingReviewID.Valid {
+		v := pendingReviewID.String
+		rec.PendingReviewID = &v
+	}
+	if pendingUIRequestID.Valid {
+		v := pendingUIRequestID.String
+		rec.PendingUIRequestID = &v
+	}
+	if clientKey.Valid {
+		v := clientKey.String
+		rec.ClientSessionKey = &v
+	}
+	return &rec, nil
 }
 
 // AppendSessionEvent 写入一条标准化会话事件并同步推进 sessions.latest_seq。

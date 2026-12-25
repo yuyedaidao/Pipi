@@ -129,11 +129,50 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Logger:       logger,
 	})
 
-	// 通过指针闭包解开 Watcher 与 Hub 之间的双向依赖（HasActiveWork / MatchPlannotatorSession）。
+	// 通过指针闭包解开 Watcher / PiBridgeProvider 与 Hub 之间的双向依赖。
 	var (
 		hubMu   sync.RWMutex
 		hubInst *hub.Hub
 	)
+
+	var bridgeProvider *agent.PiBridgeProvider
+	if strings.TrimSpace(cfg.Bridge.Listen) != "" {
+		bridgeSecret, secretErr := config.LoadOrGenerateBridgeSecret(cfg.Bridge.SecretPath)
+		if secretErr != nil {
+			writeErrf(stderr, "pipid start: load/init bridge secret failed: %v\n", secretErr)
+			return 1
+		}
+		redactor.AddSecret(bridgeSecret)
+
+		bridgeProvider, err = agent.NewPiBridgeProvider(agent.PiBridgeOptions{
+			ListenAddr: cfg.Bridge.Listen,
+			Secret:     bridgeSecret,
+			Logger:     logger,
+			LookupSession: func(lctx context.Context, clientSessionKey string) (*agent.BridgeSessionLookupResult, error) {
+				rec, getErr := st.GetSessionByClientKey(lctx, clientSessionKey)
+				if getErr != nil {
+					return nil, getErr
+				}
+				return &agent.BridgeSessionLookupResult{
+					SessionID: rec.SessionID,
+					LatestSeq: rec.LatestSeq,
+				}, nil
+			},
+			OnSessionAttach: func(handle agent.SessionHandle, clientSessionKey string) {
+				hubMu.RLock()
+				h := hubInst
+				hubMu.RUnlock()
+				if h != nil {
+					h.RegisterExternalSession(handle, clientSessionKey)
+				}
+			},
+		})
+		if err != nil {
+			writeErrf(stderr, "pipid start: init pi-bridge provider failed: %v\n", err)
+			return 1
+		}
+	}
+
 	plannotatorAvailable := isExecutableAvailable(cfg.Paths.PlannotatorBinary)
 	watcher := plannotator.NewWatcher(plannotator.WatcherOptions{
 		Binary: cfg.Paths.PlannotatorBinary,
@@ -171,6 +210,7 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		PlannotatorAvailable: plannotatorAvailable,
 		Store:                st,
 		Provider:             provider,
+		BridgeProvider:       bridgeProvider,
 		Watcher:              watcher,
 		Adapter:              adapter,
 		Push:                 pushNotifier,
@@ -202,6 +242,19 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 
 	var bgWG sync.WaitGroup
+	if bridgeProvider != nil {
+		if _, listenErr := bridgeProvider.StartListening(); listenErr != nil {
+			writeErrf(stderr, "pipid start: listen pi-bridge failed: %v\n", listenErr)
+			return 1
+		}
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			if bErr := bridgeProvider.Serve(ctx); bErr != nil && !errors.Is(bErr, context.Canceled) {
+				logger.Warn("pi-bridge server exited with error", "err", bErr)
+			}
+		}()
+	}
 	if plannotatorAvailable {
 		bgWG.Add(1)
 		go func() {
@@ -218,12 +271,18 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 
 	runErr := runner.Run(ctx)
 
-	// 优雅停机：先停 Watcher，再回收所有 Pi RPC 子进程与防休眠断言。
-	watcher.Close()
-	bgWG.Wait()
-
+	// 优雅停机：先停 Watcher 与 Bridge 监听，再回收所有托管会话与防休眠断言。
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), daemonShutdownTimeout)
 	defer shutdownCancel()
+
+	watcher.Close()
+	if bridgeProvider != nil {
+		if closeErr := bridgeProvider.Close(shutdownCtx); closeErr != nil {
+			logger.Warn("pi-bridge graceful shutdown returned error", "err", closeErr)
+		}
+	}
+	bgWG.Wait()
+
 	if closeErr := h.Close(shutdownCtx); closeErr != nil {
 		logger.Warn("hub graceful shutdown returned error", "err", closeErr)
 	}
