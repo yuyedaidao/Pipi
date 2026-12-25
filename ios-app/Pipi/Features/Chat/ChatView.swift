@@ -41,6 +41,16 @@ struct ChatView: View {
                         .padding(.top, PipiSpacing.small)
                 }
 
+                if let gitStatus = sessionSummary?.gitStatus, gitStatus.isGitRepo {
+                    GitStatusBar(
+                        status: gitStatus,
+                        sessionKey: sessionKey,
+                        projectName: sessionSummary?.projectName ?? sessionKey.sessionId
+                    )
+                    .padding(.horizontal, PipiSpacing.medium)
+                    .padding(.top, PipiSpacing.small)
+                }
+
                 MessageListView(
                     messages: streamState.messages,
                     sessionState: sessionSummary?.state ?? .idle,

@@ -54,6 +54,8 @@ struct HomeView: View {
                     ChatView(sessionKey: sessionKey)
                 case let .planReview(target):
                     PlanReviewView(target: target)
+                case let .diffReview(route):
+                    DiffReviewView(route: route)
                 }
             }
         }

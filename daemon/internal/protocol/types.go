@@ -151,6 +151,20 @@ const (
 	ReviewModeReview   = "review"
 	ReviewModeUnknown  = "unknown"
 
+	DiffTargetWorkingTree = "working_tree"
+	DiffTargetStaged      = "staged"
+	DiffTargetUnstaged    = "unstaged"
+
+	DiffStatusModified  = "modified"
+	DiffStatusAdded     = "added"
+	DiffStatusDeleted   = "deleted"
+	DiffStatusRenamed   = "renamed"
+	DiffStatusUntracked = "untracked"
+
+	DiffLineContext = "context"
+	DiffLineAdd     = "add"
+	DiffLineDel     = "del"
+
 	APNsCategoryPlanReview = "PIPI_PLAN_REVIEW"
 	APNsCategoryUIConfirm  = "PIPI_UI_CONFIRM"
 	APNsCategoryTaskDone   = "PIPI_TASK_DONE"
@@ -437,23 +451,70 @@ type UsageSummary struct {
 	Percent       float64 `json:"percent"`
 }
 
+type GitStatusSummary struct {
+	IsGitRepo      bool   `json:"isGitRepo"`
+	Branch         string `json:"branch,omitempty"`
+	ChangedFiles   int    `json:"changedFiles"`
+	StagedFiles    int    `json:"stagedFiles"`
+	UnstagedFiles  int    `json:"unstagedFiles"`
+	UntrackedFiles int    `json:"untrackedFiles"`
+	Additions      int    `json:"additions"`
+	Deletions      int    `json:"deletions"`
+	UpdatedAt      int64  `json:"updatedAt"`
+}
+
+type DiffLine struct {
+	Kind    string `json:"kind"`
+	OldLine *int   `json:"oldLine,omitempty"`
+	NewLine *int   `json:"newLine,omitempty"`
+	Content string `json:"content"`
+}
+
+type DiffHunk struct {
+	Header   string     `json:"header"`
+	OldStart int        `json:"oldStart"`
+	OldCount int        `json:"oldCount"`
+	NewStart int        `json:"newStart"`
+	NewCount int        `json:"newCount"`
+	Lines    []DiffLine `json:"lines"`
+}
+
+type DiffFile struct {
+	Path      string     `json:"path"`
+	OldPath   string     `json:"oldPath,omitempty"`
+	Status    string     `json:"status"`
+	Additions int        `json:"additions"`
+	Deletions int        `json:"deletions"`
+	IsBinary  bool       `json:"isBinary"`
+	Truncated bool       `json:"truncated"`
+	Hunks     []DiffHunk `json:"hunks"`
+}
+
+type DiffReviewSnapshot struct {
+	Target    string           `json:"target"`
+	Summary   GitStatusSummary `json:"summary"`
+	Truncated bool             `json:"truncated"`
+	Files     []DiffFile       `json:"files"`
+}
+
 type SessionSummary struct {
-	SessionID          string        `json:"sessionId"`
-	Provider           string        `json:"provider"`
-	Source             string        `json:"source"`
-	Mode               string        `json:"mode"`
-	Cwd                string        `json:"cwd"`
-	WorktreePath       *string       `json:"worktreePath"`
-	ProjectName        string        `json:"projectName"`
-	Title              string        `json:"title"`
-	State              string        `json:"state"`
-	Model              string        `json:"model,omitempty"`
-	ThinkingLevel      string        `json:"thinkingLevel,omitempty"`
-	Usage              *UsageSummary `json:"usage,omitempty"`
-	LatestSeq          uint64        `json:"latestSeq"`
-	PendingReviewID    *string       `json:"pendingReviewId"`
-	PendingUIRequestID *string       `json:"pendingUIRequestId"`
-	UpdatedAt          int64         `json:"updatedAt"`
+	SessionID          string            `json:"sessionId"`
+	Provider           string            `json:"provider"`
+	Source             string            `json:"source"`
+	Mode               string            `json:"mode"`
+	Cwd                string            `json:"cwd"`
+	WorktreePath       *string           `json:"worktreePath"`
+	ProjectName        string            `json:"projectName"`
+	Title              string            `json:"title"`
+	State              string            `json:"state"`
+	Model              string            `json:"model,omitempty"`
+	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
+	Usage              *UsageSummary     `json:"usage,omitempty"`
+	LatestSeq          uint64            `json:"latestSeq"`
+	PendingReviewID    *string           `json:"pendingReviewId"`
+	PendingUIRequestID *string           `json:"pendingUIRequestId"`
+	GitStatus          *GitStatusSummary `json:"gitStatus,omitempty"`
+	UpdatedAt          int64             `json:"updatedAt"`
 }
 
 type SessionSnapshotPayload struct {

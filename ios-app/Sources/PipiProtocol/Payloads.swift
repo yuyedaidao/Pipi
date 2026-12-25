@@ -292,6 +292,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
     public let latestSeq: UInt64
     public let pendingReviewId: String?
     public let pendingUIRequestId: String?
+    public let gitStatus: GitStatusSummary?
     public let updatedAt: Int64
 
     public init(
@@ -310,6 +311,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         latestSeq: UInt64,
         pendingReviewId: String?,
         pendingUIRequestId: String?,
+        gitStatus: GitStatusSummary? = nil,
         updatedAt: Int64
     ) {
         self.sessionId = sessionId
@@ -327,13 +329,14 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         self.latestSeq = latestSeq
         self.pendingReviewId = pendingReviewId
         self.pendingUIRequestId = pendingUIRequestId
+        self.gitStatus = gitStatus
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionId, provider, source, mode, cwd, worktreePath, projectName
         case title, state, model, thinkingLevel, usage, latestSeq
-        case pendingReviewId, pendingUIRequestId, updatedAt
+        case pendingReviewId, pendingUIRequestId, gitStatus, updatedAt
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -353,6 +356,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         try container.encode(latestSeq, forKey: .latestSeq)
         try container.encode(pendingReviewId, forKey: .pendingReviewId)
         try container.encode(pendingUIRequestId, forKey: .pendingUIRequestId)
+        try container.encodeIfPresent(gitStatus, forKey: .gitStatus)
         try container.encode(updatedAt, forKey: .updatedAt)
     }
 }

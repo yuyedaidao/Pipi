@@ -12,7 +12,8 @@ struct PipiApp: App {
     init() {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--ui-demo-workspace")
-            || ProcessInfo.processInfo.arguments.contains("--ui-demo-review") {
+            || ProcessInfo.processInfo.arguments.contains("--ui-demo-review")
+            || ProcessInfo.processInfo.arguments.contains("--ui-demo-diff-review") {
             let demoStore = AppStore.preview(withSampleHosts: true, singleHost: false)
             demoStore.apnsState = .registered(hostCount: 2, syncedAt: Date())
             _appStore = State(initialValue: demoStore)
@@ -29,6 +30,7 @@ struct PipiApp: App {
                     #if DEBUG
                     let isDemo = ProcessInfo.processInfo.arguments.contains("--ui-demo-workspace")
                         || ProcessInfo.processInfo.arguments.contains("--ui-demo-review")
+                        || ProcessInfo.processInfo.arguments.contains("--ui-demo-diff-review")
                     if !isDemo {
                         await appStore.bootstrap()
                     }
@@ -58,6 +60,10 @@ struct PipiApp: App {
         if ProcessInfo.processInfo.arguments.contains("--ui-demo-review") {
             NavigationStack {
                 PlanReviewView(previewViewModel: PlanReviewViewModel.previewSample())
+            }
+        } else if ProcessInfo.processInfo.arguments.contains("--ui-demo-diff-review") {
+            NavigationStack {
+                DiffReviewView(previewViewModel: DiffReviewViewModel.previewSample())
             }
         } else {
             HomeView()

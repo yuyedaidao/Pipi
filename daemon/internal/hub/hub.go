@@ -30,7 +30,15 @@ import (
 
 const (
 	defaultAttachReplayLimit = 200
+	gitStatusSyncTimeout     = 1500 * time.Millisecond
+	toolEndGitThrottle       = 2 * time.Second
 )
+
+// GitDiffInspector 抽象会话工作区 Git 状态摘要与 Diff 快照采集能力（由 plannotator.GitDiffInspector 实现）。
+type GitDiffInspector interface {
+	Status(ctx context.Context, cwd string) (*protocol.GitStatusSummary, error)
+	Diff(ctx context.Context, cwd, target string) (protocol.DiffReviewSnapshot, error)
+}
 
 // Broadcaster 将宿主机主动产生的内层业务信封投递给指定在线设备（由 M1-07 传输层或测试注入）。
 type Broadcaster func(deviceID string, env protocol.InnerEnvelope)
@@ -81,6 +89,7 @@ type Options struct {
 	BridgeProvider       *agent.PiBridgeProvider
 	Watcher              *plannotator.Watcher
 	Adapter              *plannotator.Adapter
+	GitInspector         GitDiffInspector
 	Push                 PushNotifier
 	SleepGuard           *power.SleepGuard
 	Broadcaster          Broadcaster
@@ -96,8 +105,10 @@ type managedSession struct {
 	hasActiveTurn    bool
 	createdAt        int64
 	subscribers      map[string]struct{} // deviceID 集合
-	pendingReviewID  *string
-	pendingUIRequest *protocol.SessionUIRequestPayload
+	pendingReviewID    *string
+	pendingUIRequest   *protocol.SessionUIRequestPayload
+	gitRefreshInFlight bool
+	lastGitRefreshAt   time.Time
 }
 
 // Hub 协调宿主机全部会话、独立/关联 Plannotator 审批、防休眠与脱敏推送（并发安全）。
@@ -112,6 +123,7 @@ type Hub struct {
 	bridgeProvider *agent.PiBridgeProvider
 	watcher        *plannotator.Watcher
 	adapter        *plannotator.Adapter
+	gitInspector   GitDiffInspector
 	push           PushNotifier
 	sleepGuard     *power.SleepGuard
 	now            func() time.Time
@@ -121,6 +133,7 @@ type Hub struct {
 	broadcaster   Broadcaster
 	onlineDevices map[string]struct{}
 	sessions      map[string]*managedSession
+	closing       bool
 
 	stopCh  chan struct{}
 	stopOne sync.Once
@@ -138,6 +151,11 @@ func New(opts Options) *Hub {
 	roots := make([]string, len(opts.AllowedRoots))
 	copy(roots, opts.AllowedRoots)
 
+	gitInspector := opts.GitInspector
+	if gitInspector == nil {
+		gitInspector = plannotator.NewGitDiffInspector(plannotator.WithGitNow(opts.Now))
+	}
+
 	return &Hub{
 		hostID:               strings.TrimSpace(opts.HostID),
 		hostName:             strings.TrimSpace(opts.HostName),
@@ -148,6 +166,7 @@ func New(opts Options) *Hub {
 		bridgeProvider:       opts.BridgeProvider,
 		watcher:              opts.Watcher,
 		adapter:              opts.Adapter,
+		gitInspector:         gitInspector,
 		push:                 opts.Push,
 		sleepGuard:           opts.SleepGuard,
 		broadcaster:          opts.Broadcaster,
@@ -272,6 +291,7 @@ func (h *Hub) Close(ctx context.Context) error {
 	})
 
 	h.mu.Lock()
+	h.closing = true
 	handles := make([]agent.SessionHandle, 0, len(h.sessions))
 	for _, ms := range h.sessions {
 		if ms.handle != nil {
@@ -325,6 +345,8 @@ func (h *Hub) HandleMessage(ctx context.Context, deviceID string, msg protocol.I
 		return h.handleSessionAbort(ctx, msg), nil
 	case protocol.TypeSessionUIResponse:
 		return h.handleSessionUIResponse(ctx, msg), nil
+	case protocol.TypeSessionOpenDiffReview:
+		return h.handleSessionOpenDiffReview(ctx, deviceID, msg), nil
 	case protocol.TypeSessionClose:
 		return h.handleSessionClose(ctx, deviceID, msg), nil
 	case protocol.TypeReviewFetch:
@@ -349,6 +371,9 @@ func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionK
 	ctx := context.Background()
 	nowMs := h.now().UnixMilli()
 	summary := handle.Summary()
+	if gs := h.fetchGitStatusQuick(ctx, summary.Cwd); gs != nil {
+		summary.GitStatus = gs
+	}
 	var keyPtr *string
 	if trimmed := strings.TrimSpace(clientSessionKey); trimmed != "" {
 		keyPtr = &trimmed
@@ -361,7 +386,7 @@ func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionK
 	if exists {
 		if existing.handle != handle {
 			existing.handle = handle
-			startConsumer = true
+			startConsumer = !h.closing
 		}
 		if existing.pendingReviewID != nil {
 			revID := *existing.pendingReviewID
@@ -371,20 +396,30 @@ func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionK
 			}
 		}
 		existing.summary = summary
+		if summary.GitStatus != nil {
+			existing.lastGitRefreshAt = h.now()
+		}
 		if keyPtr != nil {
 			existing.clientSessionKey = keyPtr
 		}
 		createdAt = existing.createdAt
 		keyPtr = existing.clientSessionKey
 	} else {
-		startConsumer = true
-		h.sessions[summary.SessionID] = &managedSession{
+		startConsumer = !h.closing
+		ms := &managedSession{
 			handle:           handle,
 			summary:          summary,
 			clientSessionKey: keyPtr,
 			createdAt:        nowMs,
 			subscribers:      make(map[string]struct{}),
 		}
+		if summary.GitStatus != nil {
+			ms.lastGitRefreshAt = h.now()
+		}
+		h.sessions[summary.SessionID] = ms
+	}
+	if startConsumer {
+		h.wg.Add(1)
 	}
 	h.mu.Unlock()
 
@@ -398,7 +433,6 @@ func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionK
 	}
 
 	if startConsumer {
-		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
 			h.consumeSessionEvents(summary.SessionID, handle)
@@ -477,15 +511,25 @@ func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg prot
 
 	nowMs := h.now().UnixMilli()
 	summary := handle.Summary()
+	if gs := h.fetchGitStatusQuick(ctx, summary.Cwd); gs != nil {
+		summary.GitStatus = gs
+	}
 	ms := &managedSession{
 		handle:      handle,
 		summary:     summary,
 		createdAt:   nowMs,
 		subscribers: map[string]struct{}{deviceID: {}},
 	}
+	if summary.GitStatus != nil {
+		ms.lastGitRefreshAt = h.now()
+	}
 
 	h.mu.Lock()
 	h.sessions[summary.SessionID] = ms
+	startConsumer := !h.closing
+	if startConsumer {
+		h.wg.Add(1)
+	}
 	h.mu.Unlock()
 
 	h.persistSessionSummary(ctx, summary, nowMs, nil)
@@ -495,11 +539,12 @@ func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg prot
 		h.watcher.NotifyBusy()
 	}
 
-	h.wg.Add(1)
-	go func() {
-		defer h.wg.Done()
-		h.consumeSessionEvents(summary.SessionID, handle)
-	}()
+	if startConsumer {
+		go func() {
+			defer h.wg.Done()
+			h.consumeSessionEvents(summary.SessionID, handle)
+		}()
+	}
 
 	ackData := mustMarshalJSON(map[string]any{"sessionId": summary.SessionID})
 	ack := h.mustEnvelope(protocol.TypeAck, &summary.SessionID, protocol.AckPayload{
@@ -527,9 +572,20 @@ func (h *Hub) handleSessionAttach(ctx context.Context, deviceID string, msg prot
 		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
 	}
 	ms.subscribers[deviceID] = struct{}{}
-	summary := ms.summary
+	cwd := ms.summary.Cwd
 	pendingUI := cloneUIRequestPtr(ms.pendingUIRequest)
+	summary := ms.summary
 	h.mu.Unlock()
+
+	if gs := h.fetchGitStatusQuick(ctx, cwd); gs != nil {
+		h.mu.Lock()
+		if current, ok := h.sessions[sessionID]; ok {
+			current.summary.GitStatus = gs
+			current.lastGitRefreshAt = h.now()
+			summary = current.summary
+		}
+		h.mu.Unlock()
+	}
 
 	out := []protocol.InnerEnvelope{
 		h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID}),
@@ -739,6 +795,62 @@ func (h *Hub) handleSessionUIResponse(ctx context.Context, msg protocol.InnerEnv
 	}
 	h.mu.Unlock()
 	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
+func (h *Hub) handleSessionOpenDiffReview(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, ok := requireSessionID(msg)
+	if !ok {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrSessionNotFound, "sessionId is required", nil)}
+	}
+	if h.gitInspector == nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, "git diff inspector is not configured", nil)}
+	}
+
+	var req protocol.SessionOpenDiffReviewPayload
+	if len(msg.Payload) > 0 {
+		if err := msg.DecodePayload(&req); err != nil {
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+		}
+	}
+
+	h.mu.RLock()
+	ms, exists := h.sessions[sessionID]
+	if !exists {
+		h.mu.RUnlock()
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
+	}
+	cwd := ms.summary.Cwd
+	h.mu.RUnlock()
+
+	snapshot, err := h.gitInspector.Diff(ctx, cwd, req.Target)
+	if err != nil {
+		h.recordAudit(ctx, deviceID, "session.open_diff_review", sessionID, "error", err.Error())
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+
+	summaryCopy := snapshot.Summary
+	var updatedSummary protocol.SessionSummary
+	h.mu.Lock()
+	if current, exists := h.sessions[sessionID]; exists {
+		current.summary.GitStatus = &summaryCopy
+		current.lastGitRefreshAt = h.now()
+		updatedSummary = current.summary
+	}
+	h.mu.Unlock()
+
+	h.recordAudit(ctx, deviceID, "session.open_diff_review", sessionID, "ok", fmt.Sprintf("target=%s files=%d", snapshot.Target, len(snapshot.Files)))
+
+	ack := h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    mustMarshalJSON(snapshot),
+	})
+	if updatedSummary.SessionID == "" {
+		return []protocol.InnerEnvelope{ack}
+	}
+	return []protocol.InnerEnvelope{
+		ack,
+		h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, updatedSummary),
+	}
 }
 
 func (h *Hub) handleSessionClose(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
@@ -953,10 +1065,12 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 		}
 
 		var (
-			projectName string
-			turnDur     time.Duration
-			triggerDone bool
-			triggerErr  bool
+			projectName      string
+			turnDur          time.Duration
+			triggerDone      bool
+			triggerErr       bool
+			refreshGitMinGap time.Duration
+			shouldRefreshGit bool
 		)
 		h.mu.Lock()
 		if ms, exists := h.sessions[sessionID]; exists {
@@ -975,6 +1089,8 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 					turnDur = h.now().Sub(ms.turnStartedAt)
 					ms.hasActiveTurn = false
 				}
+				shouldRefreshGit = true
+				refreshGitMinGap = 0
 				var turnEnd struct {
 					StopReason string `json:"stopReason"`
 				}
@@ -983,6 +1099,9 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 				} else {
 					triggerDone = true
 				}
+			case "tool_end":
+				shouldRefreshGit = true
+				refreshGitMinGap = toolEndGitThrottle
 			case "agent_error":
 				ms.hasActiveTurn = false
 				triggerErr = true
@@ -992,6 +1111,10 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 
 		sid := sessionID
 		h.broadcastSessionSubscribers(sessionID, h.mustEnvelope(protocol.TypeSessionEvent, &sid, *ev.SessionEvent))
+
+		if shouldRefreshGit {
+			h.scheduleGitStatusRefresh(sessionID, refreshGitMinGap)
+		}
 
 		// 离线时针对长任务结束或异常报错触发脱敏 APNs 提醒。
 		if (triggerDone || triggerErr) && h.push != nil && !h.HasOnlineDevice() {
@@ -1042,6 +1165,10 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 					summary.State = "waiting_review"
 				}
 			}
+			if summary.GitStatus == nil && ms.summary.GitStatus != nil {
+				prev := *ms.summary.GitStatus
+				summary.GitStatus = &prev
+			}
 			if summary.PendingUIRequestID == nil || summary.State == "closed" {
 				ms.pendingUIRequest = nil
 			}
@@ -1054,6 +1181,101 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 		sid := sessionID
 		h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, summary))
 	}
+}
+
+func (h *Hub) fetchGitStatusQuick(ctx context.Context, cwd string) *protocol.GitStatusSummary {
+	if h.gitInspector == nil || strings.TrimSpace(cwd) == "" {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, gitStatusSyncTimeout)
+	defer cancel()
+	gs, err := h.gitInspector.Status(callCtx, cwd)
+	if err != nil {
+		h.logger.Debug("git status refresh skipped", "err", err)
+		return nil
+	}
+	return gs
+}
+
+func (h *Hub) scheduleGitStatusRefresh(sessionID string, minInterval time.Duration) {
+	if h.gitInspector == nil {
+		return
+	}
+	now := h.now()
+	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return
+	}
+	ms, exists := h.sessions[sessionID]
+	if !exists || ms.summary.State == protocol.SessionStateClosed || ms.gitRefreshInFlight {
+		h.mu.Unlock()
+		return
+	}
+	if minInterval > 0 && !ms.lastGitRefreshAt.IsZero() && now.Sub(ms.lastGitRefreshAt) < minInterval {
+		h.mu.Unlock()
+		return
+	}
+	ms.gitRefreshInFlight = true
+	cwd := ms.summary.Cwd
+	h.wg.Add(1)
+	h.mu.Unlock()
+
+	go func() {
+		defer h.wg.Done()
+		callCtx, cancel := context.WithTimeout(context.Background(), gitStatusSyncTimeout)
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-h.stopCh:
+				cancel()
+			case <-done:
+			}
+		}()
+		gs, err := h.gitInspector.Status(callCtx, cwd)
+		close(done)
+
+		var (
+			changed bool
+			updated protocol.SessionSummary
+		)
+		h.mu.Lock()
+		if current, ok := h.sessions[sessionID]; ok {
+			current.gitRefreshInFlight = false
+			current.lastGitRefreshAt = h.now()
+			if err == nil && gs != nil && gitStatusChanged(current.summary.GitStatus, gs) {
+				cp := *gs
+				current.summary.GitStatus = &cp
+				updated = current.summary
+				changed = true
+			}
+		}
+		h.mu.Unlock()
+
+		if changed {
+			sid := sessionID
+			h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, updated))
+		}
+	}()
+}
+
+func gitStatusChanged(prev, next *protocol.GitStatusSummary) bool {
+	if prev == nil && next == nil {
+		return false
+	}
+	if prev == nil || next == nil {
+		return true
+	}
+	return prev.IsGitRepo != next.IsGitRepo ||
+		prev.Branch != next.Branch ||
+		prev.ChangedFiles != next.ChangedFiles ||
+		prev.StagedFiles != next.StagedFiles ||
+		prev.UnstagedFiles != next.UnstagedFiles ||
+		prev.UntrackedFiles != next.UntrackedFiles ||
+		prev.Additions != next.Additions ||
+		prev.Deletions != next.Deletions
 }
 
 func (h *Hub) lookupHandle(msg protocol.InnerEnvelope) (string, agent.SessionHandle, *protocol.InnerEnvelope) {

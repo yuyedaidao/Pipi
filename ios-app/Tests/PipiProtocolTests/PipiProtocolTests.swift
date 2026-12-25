@@ -198,6 +198,20 @@ struct PipiProtocolTests {
         case .reviewApprove:
             let typed = try assertRoundTrip(env, as: ReviewApprovePayload.self)
             #expect(typed.note != nil)
+        case .sessionOpenDiffReview:
+            let typed = try assertRoundTrip(env, as: SessionOpenDiffReviewPayload.self)
+            #expect(typed.target == .workingTree)
+        case .ack:
+            let ack = try assertRoundTrip(env, as: AckPayload.self)
+            if let data = ack.data {
+                let rawData = try JSONEncoder().encode(data)
+                let snap = try JSONDecoder().decode(DiffReviewSnapshot.self, from: rawData)
+                #expect(snap.target == .workingTree)
+                #expect(snap.files.count == 1)
+                let reEncoded = try JSONEncoder().encode(snap)
+                let reDecoded = try JSONDecoder().decode(DiffReviewSnapshot.self, from: reEncoded)
+                #expect(reDecoded == snap)
+            }
         case .error:
             let typed = try assertRoundTrip(env, as: ErrorPayload.self)
             #expect(typed.code == .cwdConcurrentActive)

@@ -251,6 +251,89 @@
       }
     },
     {
+      "name": "session_open_diff_review",
+      "message": {
+        "v": 1,
+        "id": "msg_diff_01",
+        "type": "session.open_diff_review",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008500,
+        "payload": {
+          "target": "working_tree"
+        }
+      }
+    },
+    {
+      "name": "ack_diff_review",
+      "message": {
+        "v": 1,
+        "id": "evt_ack_diff_01",
+        "type": "ack",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008600,
+        "payload": {
+          "replyTo": "msg_diff_01",
+          "data": {
+            "target": "working_tree",
+            "summary": {
+              "isGitRepo": true,
+              "branch": "main",
+              "changedFiles": 1,
+              "stagedFiles": 0,
+              "unstagedFiles": 1,
+              "untrackedFiles": 0,
+              "additions": 2,
+              "deletions": 1,
+              "updatedAt": 1797600008600
+            },
+            "truncated": false,
+            "files": [
+              {
+                "path": "daemon/internal/hub/hub.go",
+                "status": "modified",
+                "additions": 2,
+                "deletions": 1,
+                "isBinary": false,
+                "truncated": false,
+                "hunks": [
+                  {
+                    "header": "@@ -10,2 +10,3 @@",
+                    "oldStart": 10,
+                    "oldCount": 2,
+                    "newStart": 10,
+                    "newCount": 3,
+                    "lines": [
+                      {
+                        "kind": "context",
+                        "oldLine": 10,
+                        "newLine": 10,
+                        "content": "func run() {"
+                      },
+                      {
+                        "kind": "del",
+                        "oldLine": 11,
+                        "content": "    return"
+                      },
+                      {
+                        "kind": "add",
+                        "newLine": 11,
+                        "content": "    log.Info(\"ready\")"
+                      },
+                      {
+                        "kind": "add",
+                        "newLine": 12,
+                        "content": "    return"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "error_cwd_concurrent_active",
       "message": {
         "v": 1,

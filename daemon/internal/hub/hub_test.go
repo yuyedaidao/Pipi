@@ -905,3 +905,212 @@ func TestHubPlanOnlyFollowUpAndGetEventsPagination(t *testing.T) {
 		t.Fatalf("expected SESSION_NOT_FOUND, got %+v err=%v", errPayload, decErr)
 	}
 }
+
+type fakeGitInspector struct {
+	mu      sync.Mutex
+	status  *protocol.GitStatusSummary
+	diffErr error
+	diff    protocol.DiffReviewSnapshot
+	calls   []string
+}
+
+func (f *fakeGitInspector) Status(_ context.Context, _ string) (*protocol.GitStatusSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.status == nil {
+		return nil, nil
+	}
+	cp := *f.status
+	return &cp, nil
+}
+
+func (f *fakeGitInspector) Diff(_ context.Context, _, target string) (protocol.DiffReviewSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, target)
+	if f.diffErr != nil {
+		return protocol.DiffReviewSnapshot{}, f.diffErr
+	}
+	snap := f.diff
+	if target == "" {
+		snap.Target = protocol.DiffTargetWorkingTree
+	} else {
+		snap.Target = target
+	}
+	return snap, nil
+}
+
+func TestHubGitStatusSyncAndOpenDiffReview(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	initialStatus := protocol.GitStatusSummary{
+		IsGitRepo:    true,
+		Branch:       "main",
+		ChangedFiles: 1,
+		Additions:    3,
+		Deletions:    1,
+		UpdatedAt:    1000,
+	}
+	updatedStatus := protocol.GitStatusSummary{
+		IsGitRepo:    true,
+		Branch:       "main",
+		ChangedFiles: 2,
+		Additions:    10,
+		Deletions:    2,
+		UpdatedAt:    2000,
+	}
+	gitMock := &fakeGitInspector{
+		status: &initialStatus,
+		diff: protocol.DiffReviewSnapshot{
+			Target:  protocol.DiffTargetWorkingTree,
+			Summary: updatedStatus,
+			Files: []protocol.DiffFile{
+				{
+					Path:      "main.go",
+					Status:    protocol.DiffStatusModified,
+					Additions: 10,
+					Deletions: 2,
+					Hunks:     []protocol.DiffHunk{},
+				},
+			},
+		},
+	}
+
+	var (
+		bcastMu  sync.Mutex
+		bcastOut []protocol.InnerEnvelope
+	)
+	fh := newFakeSessionHandle("sess_placeholder", "/tmp/work", "Pipi")
+	fp := &fakeProvider{handle: fh}
+	h := New(Options{
+		HostID:       "host-m204",
+		HostName:     "Mac",
+		AllowedRoots: []string{"/tmp/work"},
+		Store:        st,
+		Provider:     fp,
+		GitInspector: gitMock,
+		Broadcaster: func(_ string, env protocol.InnerEnvelope) {
+			bcastMu.Lock()
+			bcastOut = append(bcastOut, env)
+			bcastMu.Unlock()
+		},
+	})
+	defer func() {
+		if closeErr := h.Close(context.Background()); closeErr != nil {
+			t.Errorf("close hub: %v", closeErr)
+		}
+	}()
+	h.SetDeviceOnline("ios-1", true)
+
+	// 1. session.create 返回的 session.updated 包含初始 GitStatus。
+	createEnv := mustNewEnvelope(t, "m_create", protocol.TypeSessionCreate, nil, 1000, protocol.SessionCreatePayload{
+		Cwd:  "/tmp/work",
+		Mode: protocol.SessionModeNormal,
+	})
+	createResps, err := h.HandleMessage(ctx, "ios-1", createEnv)
+	if err != nil || len(createResps) != 2 {
+		t.Fatalf("session.create failed: err=%v len=%d", err, len(createResps))
+	}
+	var createdSummary protocol.SessionSummary
+	if decErr := createResps[1].DecodePayload(&createdSummary); decErr != nil {
+		t.Fatalf("decode session.updated: %v", decErr)
+	}
+	if createdSummary.GitStatus == nil || createdSummary.GitStatus.Branch != "main" || createdSummary.GitStatus.ChangedFiles != 1 {
+		t.Fatalf("expected initial gitStatus on create, got %+v", createdSummary.GitStatus)
+	}
+	sid := createdSummary.SessionID
+
+	// 2. session.open_diff_review 返回 [ack(DiffReviewSnapshot), session.updated]。
+	diffEnv := mustNewEnvelope(t, "m_diff_1", protocol.TypeSessionOpenDiffReview, &sid, 1001, protocol.SessionOpenDiffReviewPayload{
+		Target: protocol.DiffTargetStaged,
+	})
+	diffResps, err := h.HandleMessage(ctx, "ios-1", diffEnv)
+	if err != nil || len(diffResps) != 2 {
+		t.Fatalf("session.open_diff_review failed: err=%v resps=%+v", err, diffResps)
+	}
+	if diffResps[0].Type != protocol.TypeAck || diffResps[1].Type != protocol.TypeSessionUpdated {
+		t.Fatalf("unexpected response types: %s, %s", diffResps[0].Type, diffResps[1].Type)
+	}
+	var ack protocol.AckPayload
+	if decErr := diffResps[0].DecodePayload(&ack); decErr != nil {
+		t.Fatalf("decode ack: %v", decErr)
+	}
+	var snap protocol.DiffReviewSnapshot
+	if decErr := json.Unmarshal(ack.Data, &snap); decErr != nil {
+		t.Fatalf("decode diff snapshot: %v", decErr)
+	}
+	if snap.Target != protocol.DiffTargetStaged || len(snap.Files) != 1 || snap.Summary.ChangedFiles != 2 {
+		t.Fatalf("unexpected diff snapshot: %+v", snap)
+	}
+
+	// 3. 缺失 sessionId 返回 SESSION_NOT_FOUND。
+	missingSID := "sess_missing"
+	missingEnv := mustNewEnvelope(t, "m_diff_missing", protocol.TypeSessionOpenDiffReview, &missingSID, 1002, protocol.SessionOpenDiffReviewPayload{})
+	missingResps, err := h.HandleMessage(ctx, "ios-1", missingEnv)
+	if err != nil || len(missingResps) != 1 || missingResps[0].Type != protocol.TypeError {
+		t.Fatalf("expected error for missing session, got err=%v resps=%+v", err, missingResps)
+	}
+	var missingErr protocol.ErrorPayload
+	if decErr := missingResps[0].DecodePayload(&missingErr); decErr != nil || missingErr.Code != protocol.ErrSessionNotFound {
+		t.Fatalf("expected SESSION_NOT_FOUND, got %+v err=%v", missingErr, decErr)
+	}
+
+	// 4. 非法 target 映射为 REVIEW_ADAPTER_FAILED。
+	gitMock.mu.Lock()
+	gitMock.diffErr = plannotator.ErrInvalidDiffTarget
+	gitMock.mu.Unlock()
+	badEnv := mustNewEnvelope(t, "m_diff_bad", protocol.TypeSessionOpenDiffReview, &sid, 1003, protocol.SessionOpenDiffReviewPayload{Target: "bogus"})
+	badResps, err := h.HandleMessage(ctx, "ios-1", badEnv)
+	if err != nil || len(badResps) != 1 || badResps[0].Type != protocol.TypeError {
+		t.Fatalf("expected error for invalid target, got err=%v resps=%+v", err, badResps)
+	}
+	var badErr protocol.ErrorPayload
+	if decErr := badResps[0].DecodePayload(&badErr); decErr != nil || badErr.Code != protocol.ErrReviewAdapterFailed {
+		t.Fatalf("expected REVIEW_ADAPTER_FAILED, got %+v err=%v", badErr, decErr)
+	}
+
+	// 5. turn_end 事件触发异步 GitStatus 刷新并广播 session.updated。
+	afterTurnStatus := updatedStatus
+	afterTurnStatus.ChangedFiles = 3
+	afterTurnStatus.Additions = 20
+	gitMock.mu.Lock()
+	gitMock.diffErr = nil
+	gitMock.status = &afterTurnStatus
+	gitMock.mu.Unlock()
+
+	fh.events <- agent.NormalizedEvent{
+		Kind: agent.EventKindSessionEvent,
+		TS:   3000,
+		SessionEvent: &protocol.SessionEventPayload{
+			Seq:  1,
+			Kind: "turn_end",
+			Data: json.RawMessage(`{"stopReason":"end_turn"}`),
+		},
+	}
+
+	waitUntil(t, func() bool {
+		bcastMu.Lock()
+		defer bcastMu.Unlock()
+		for _, ev := range bcastOut {
+			if ev.Type != protocol.TypeSessionUpdated {
+				continue
+			}
+			var s protocol.SessionSummary
+			if decErr := ev.DecodePayload(&s); decErr == nil && s.GitStatus != nil && s.GitStatus.ChangedFiles == 3 {
+				return true
+			}
+		}
+		return false
+	}, "turn_end refreshes gitStatus and broadcasts session.updated")
+}

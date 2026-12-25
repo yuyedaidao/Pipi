@@ -45,6 +45,7 @@ enum AppRoute: Hashable {
     case settings
     case chat(SessionKey)
     case planReview(PlanReviewTarget)
+    case diffReview(DiffReviewRoute)
 }
 
 /// Pipi iOS 应用级全局状态中枢（`@Observable` + `@MainActor`，严格遵守 Swift 6 隔离）。

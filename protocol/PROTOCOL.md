@@ -138,7 +138,7 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 | `review.deny` | M1 | 退回修改并提交段落 Comment、总评与 `:::question` 答案 | `{"reviewId":"pn-abc123","summary":"请调整第 3 步","comments":[...],"answers":[...]}` |
 | `session.get_events` | M2 | 分页拉取当前会话历史标准化事件（避免大历史打爆 WS；`beforeSeq > 0` 返回 `seq < beforeSeq` 的最近 `limit` 条，`beforeSeq == 0` 返回最新 `limit` 条，`limit` 默认 `50`、上限 `200`，结果统一按 `seq ASC` 返回） | `{"beforeSeq":120,"limit":50}` |
 | `session.follow_up` | M2 | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
-| `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与原生 Diff Review | `{"target":"working_tree"}` |
+| `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与原生 Diff Review；`target` 为 `"working_tree"`（默认）、`"staged"` 或 `"unstaged"`，成功返回 `ack`（`data` 承载 `DiffReviewSnapshot`）并同步推送最新 `session.updated` | `{"target":"working_tree"}` |
 | `session.history` | 预留 | [已裁剪/协议预留] 拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
 | `session.set_model` | 预留 | [已裁剪/协议预留] 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
 | `session.set_thinking_level` | 预留 | [已裁剪/协议预留] 切换思考深度档位 | `{"level":"high"}` |
@@ -187,11 +187,23 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
   "latestSeq": 128,
   "pendingReviewId": "pn-abc123",
   "pendingUIRequestId": null,
+  "gitStatus": {
+    "isGitRepo": true,
+    "branch": "main",
+    "changedFiles": 2,
+    "stagedFiles": 0,
+    "unstagedFiles": 2,
+    "untrackedFiles": 0,
+    "additions": 18,
+    "deletions": 4,
+    "updatedAt": 1797600123000
+  },
   "updatedAt": 1797600123000
 }
 ```
 - `source` 枚举：`"rpc"`（手机托管新建/续跑）| `"terminal"`（本机终端 Extension 接管，M2）。
 - `state` 枚举：`"idle"` | `"running"` | `"waiting_review"` | `"waiting_ui"` | `"error"` | `"closed"`。
+- `gitStatus`：可选字段（`GitStatusSummary`），向后兼容旧版帧；非 Git 仓库或尚未探测时可省略或设 `isGitRepo: false`。
 
 #### B. 标准化会话事件流（`type: "session.event"`）
 
@@ -340,6 +352,63 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
   }
   ```
   - `pipid` 内部根据 `GET /api/plan` 返回的 `mode` 自动路由至 `POST /api/deny`（`plan` 模式）或 `POST /api/feedback`（`annotate` 模式），并回传缓存的 `serverSession` 与 `planRevision` 防误投（遇到 `409` 返回 `REVIEW_STALE`）。详情见 [docs/spike-findings.md](../docs/spike-findings.md)。
+
+### 4.4 轻量 Git 状态条与原生 Diff Review（`session.open_diff_review`，M2-04）
+
+复用已冻结的 `session.open_diff_review` 指令与 `ack` 响应承载结构化 Git Diff 数据，保持 `envelope.schema.json` 32 个顶层消息类型不变，不引入 WebView 或额外通道：
+
+- **Client → Daemon (`session.open_diff_review`)**：
+  ```json
+  { "target": "working_tree" }
+  ```
+  - `target` 枚举：`"working_tree"`（默认，含已暂存/未暂存/未跟踪改动）| `"staged"`（仅暂存区）| `"unstaged"`（仅未暂存与未跟踪改动）。
+- **Daemon → Client (`ack.data` → `DiffReviewSnapshot`)**：
+  ```json
+  {
+    "target": "working_tree",
+    "summary": {
+      "isGitRepo": true,
+      "branch": "main",
+      "changedFiles": 1,
+      "stagedFiles": 0,
+      "unstagedFiles": 1,
+      "untrackedFiles": 0,
+      "additions": 2,
+      "deletions": 1,
+      "updatedAt": 1797600123000
+    },
+    "truncated": false,
+    "files": [
+      {
+        "path": "daemon/internal/hub/hub.go",
+        "status": "modified",
+        "additions": 2,
+        "deletions": 1,
+        "isBinary": false,
+        "truncated": false,
+        "hunks": [
+          {
+            "header": "@@ -10,2 +10,3 @@",
+            "oldStart": 10,
+            "oldCount": 2,
+            "newStart": 10,
+            "newCount": 3,
+            "lines": [
+              { "kind": "context", "oldLine": 10, "newLine": 10, "content": "func run() {" },
+              { "kind": "del", "oldLine": 11, "content": "    return" },
+              { "kind": "add", "newLine": 11, "content": "    log.Info(\"ready\")" },
+              { "kind": "add", "newLine": 12, "content": "    return" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+  ```
+  - `DiffFile.status` 枚举：`"modified"` | `"added"` | `"deleted"` | `"renamed"` | `"untracked"`；`oldPath` 仅在重命名时出现（可选省略）。
+  - `DiffLine.kind` 枚举：`"context"` | `"add"` | `"del"`；`oldLine` 仅在 `context`/`del` 出现，`newLine` 仅在 `context`/`add` 出现。
+  - **体积与安全上限**：单次 Diff 响应严格低于 WebSocket 4 MiB 默认帧上限（宿主机默认上限：`100` 个文件、单文件 `600` 行 diff、总文本 `1 MiB`），超限时将对应文件或顶层 `truncated` 置为 `true`。未跟踪文件必须通过 `Lstat` 拦截符号链接防止越界读取；二进制文件置 `isBinary: true` 且不返回正文。
+  - **行级评论回传**：手机端将总评与行级评论格式化为结构化 Markdown，经既有 `session.prompt` / `session.steer` / `session.follow_up` 发送给当前会话，不覆盖或清空用户在 `DraftStore` 中暂存的输入框草稿。
 
 ---
 

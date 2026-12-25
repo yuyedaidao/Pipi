@@ -6,9 +6,9 @@
 
 ## 1. Current Snapshot
 
-- **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环已真机跑通 🎯）
-- **Last Completed Task**: **`M2-03`**（轻量交互体验补齐：`Plan-Only` 安全模式 + `follow_up` 排队追问切换 + 基于 SQLite `session_events` 的 `session.get_events` 当前会话向上分页，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M2-04`**（轻量 Git 状态条与原生 Diff Review：补齐 Plan → Diff 审批闭环）
+- **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环与 M2 全部 4 项增强均已达成 🎉）
+- **Last Completed Task**: **`M2-04`**（轻量 Git 状态条与原生 Diff Review：补齐「审 Plan → 写代码 → 审 Diff」完整移动审批闭环，`make verify` 全部门禁 100% 全绿）
+- **Next Recommended Task**: **开启全链路真机 Dogfooding**（M0–M2 全部原子任务已闭环，后续按需推进预留项如 `attachments` 图片上传或新 ACP Agent 接入）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -35,11 +35,36 @@
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[x]` | — | 6 平台静态产物 + `deploy/` `launchd`/`systemd` 模板 + 吊销实时通知/幂等补同步 + 本机 `launchd` 实测常驻在线 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[x]` | — | `127.0.0.1` + `0600` `bridge.secret` + `clientSessionKey` 幂等复用 + TS 零噪音扩展 + iOS「终端同步」徽标 |
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[x]` | — | `plan_only` 只读工具集约束 + `steer`/`follow_up` 切换 + `session.get_events` 分页与锚点稳定 |
-| `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[ ]` | — | 第二核心护城河：补齐 Plan → Diff 审批闭环 |
+| `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[x]` | — | 第二核心护城河：对话页 Git 状态条 + 原生 Diff 列表与行级评论闭环 |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-25 — 轻量 Git 状态条与原生 Diff Review（`M2-04`）
+
+- **Completed**:
+  - **协议单一事实源与跨语言黄金向量（`protocol/`）**：
+    - 更新 [PROTOCOL.md](../protocol/PROTOCOL.md) §3.2、§3.3 A 及新增 §4.4，明确 `session.open_diff_review`（`target`: `working_tree` / `staged` / `unstaged`）、向后兼容的 `SessionSummary.gitStatus`（`GitStatusSummary`）及经 `ack.data` 返回的 `DiffReviewSnapshot`（含文件/行数/总字节截断约定与行级评论回传原则），保持 `envelope.schema.json` 32 个顶层消息类型不变。
+    - 在 `protocol/test-vectors/protocol_frames.json` 新增 `session_open_diff_review` 与 `ack_diff_review` 黄金向量，同步覆盖 Go 与 Swift 双向编解码校验。
+  - **Go 协议模型、只读 Git Diff 检查器与 Hub 接线（`daemon/`）**：
+    - `daemon/internal/protocol/types.go` & `protocol_test.go`：新增 `GitStatusSummary`、`DiffLine`、`DiffHunk`、`DiffFile`、`DiffReviewSnapshot` 及枚举常量，`SessionSummary` 新增 `GitStatus *GitStatusSummary`（`omitempty`）。
+    - `daemon/internal/plannotator/git_diff.go` & `git_diff_test.go`：实现 `GitDiffInspector`（强制 `--no-optional-locks`、`LC_ALL=C`、`-c diff.external=`、`--no-ext-diff`、`--no-textconv`、`--no-color` 与 5s 超时；兼容非 Git 目录与 unborn `HEAD` 空仓库；`git status --porcelain=v1 -z -uall` 精确统计暂存/未暂存/未跟踪与重命名；未跟踪文件经 `os.Lstat` 拦截符号链接越界读取并做 8KB NUL 二进制嗅探；`ParseUnifiedDiff` 强制 `100` 文件 / 单文件 `600` 行 / 总 `1 MiB` 上限与非 `nil` 空切片），覆盖纯函数解析与真实 `git init` 仓库全场景单测。
+    - `daemon/internal/hub/hub.go` & `hub_test.go`：接入 `session.open_diff_review` 返回 `[ack(DiffReviewSnapshot), session.updated]` 并记录审计日志；在 `session.create`/`RegisterExternalSession`/`session.attach` 同步获取 `GitStatus`；在 `turn_end`（及 2s 节流 `tool_end`）触发受 `closing` 保护的单飞异步刷新并在状态变化时广播 `session.updated`；新增 `TestHubGitStatusSyncAndOpenDiffReview`。
+  - **iOS Core SPM（`PipiProtocol` & `PipiRuntime`）**：
+    - `PipiProtocol/DiffReviewPayloads.swift` & `Payloads.swift`：补齐 `GitStatusSummary`（含 `Hashable`）、`DiffReviewTarget`、`SessionOpenDiffReviewPayload`、`DiffFileStatus`、`DiffLineKind`、`DiffLine`、`DiffHunk`、`DiffFile`、`DiffReviewSnapshot` 与可选 `SessionSummary.gitStatus`，通过 `PipiProtocolTests` 黄金向量往返校验。
+    - `PipiRuntime/DiffReviewModels.swift` & `WorkspaceCoordinator+DiffReview.swift`：新增 `DiffLineAnchor`、`DiffLineComment`、`DiffFeedbackFormatter`、`fetchDiffReview`（复用握手等待并在成功后回写 `gitStatus`）与 `submitDiffReviewComments`（按会话状态走 `prompt`/`steer`/`follow_up` 发送结构化反馈且不破坏 `DraftStore` 现有输入框草稿）；新增 `DiffReviewCoordinatorTests` 覆盖解码回写、建连等待、空内容拦截与草稿保护。
+  - **iOS UI（严格对齐 [docs/ios-design.md](ios-design.md) 与[交互原型 v3](pipi-ios-design-prototype.html)）**：
+    - `AppStore.swift`、`AppStore+DiffReview.swift`、`AppStore+Workspace.swift` & `HomeView.swift`：新增 `AppRoute.diffReview(DiffReviewRoute)` 路由与封装（拆分 `AppStore+DiffReview.swift` 保持文件精简低于 500 行），预览样例注入 `GitStatusSummary`。
+    - `Features/Chat/GitStatusBar.swift` & `ChatView.swift`：对话页在 `isGitRepo == true` 时于待审横幅下方显示单行紧凑 Git 状态条（分支、改动文件数、`+add -del` 语义色、有改动用轻量 Liquid Glass 强调、无改动用静音底色），一键直达 Diff 审阅。
+    - `Features/PlanReview/`（`DiffReviewViewModel.swift`、`DiffFileCardView.swift`、`DiffReviewSheets.swift`、`DiffReviewView.swift`）：纯原生零 WebView Diff 审阅页——支持 `工作区全部 / 已暂存 / 未暂存` 分段切换、多文件筛选芯片、可折叠文件卡片（`M`/`A`/`D`/`R`/`?` 徽标、二进制/截断提示、跟随设置页 `wrapCodeLines` 的横滑/换行排版）、轻点任意行弹出评论框、`3pt` 琥珀竖条与内联气泡、提交总评 Sheet（运行态支持 `立即插话 / 排队追问`）与底部 `GlassEffectContainer` 双操作栏（「提交评论 (N)」+「审阅通过」）。
+- **Verification**:
+  - `[base]`：`./scripts/check-secrets.sh`、`4` 份协议 JSON 与 `15` 份 Markdown 链接全部通过。
+  - `[go]`：`relay/`（5 包）与 `daemon/`（11 包，含真实 `pipi-relay` E2E、`PiBridge` 重启幂等与 `GitDiffInspector` 真实仓库）`go vet`、`go test -race ./...` 与 `golangci-lint` 全部 **`0 issues`** 通过。
+  - `[ts]`：`pi-extension/` `npm ci --offline`、`tsc --noEmit` 0 错误、`node --test` **7/7** 通过。
+  - `[ios]`：`swiftlint` 83 文件 **0 error、3 条旧基线 warning（本次改动 0 新增 warning）**、`swift test` **44 项 Swift Testing 全部通过**、`xcodebuild`（iOS Simulator 26.0+ / Swift 6 严格并发）**`BUILD SUCCEEDED`**。
+- **Next Session Notes**:
+  - M0–M2 全部原子任务已实现并通过全仓自动化门禁，可在真机上体验完整的「审 Plan → 写代码 → 审 Diff」移动闭环。
 
 ### 2026-12-25 — 轻量交互体验补齐：`Plan-Only` 安全模式 + `follow_up` 排队追问 + 当前会话向上分页（`M2-03`）
 

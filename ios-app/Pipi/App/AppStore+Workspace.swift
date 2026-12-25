@@ -336,6 +336,17 @@ extension AppStore {
             latestSeq: 6,
             pendingReviewId: "pn-session-01",
             pendingUIRequestId: nil,
+            gitStatus: GitStatusSummary(
+                isGitRepo: true,
+                branch: "main",
+                changedFiles: 3,
+                stagedFiles: 1,
+                unstagedFiles: 2,
+                untrackedFiles: 0,
+                additions: 48,
+                deletions: 12,
+                updatedAt: nowMs - 45_000
+            ),
             updatedAt: nowMs - 45_000
         )
         var sessions: [SessionKey: SessionSummary] = [primaryKey: sess1]

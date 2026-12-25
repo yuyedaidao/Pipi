@@ -207,6 +207,28 @@ func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
 		var p ReviewApprovePayload
 		mustDecode(t, env, &p)
 		return p
+	case TypeSessionOpenDiffReview:
+		var p SessionOpenDiffReviewPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeAck:
+		var p AckPayload
+		mustDecode(t, env, &p)
+		if len(p.Data) > 0 {
+			var snap DiffReviewSnapshot
+			if err := json.Unmarshal(p.Data, &snap); err != nil {
+				t.Fatalf("unmarshal ack DiffReviewSnapshot: %v", err)
+			}
+			if snap.Target == "" || len(snap.Files) == 0 {
+				t.Fatalf("unexpected ack DiffReviewSnapshot: %+v", snap)
+			}
+			reData, err := json.Marshal(snap)
+			if err != nil {
+				t.Fatalf("marshal ack DiffReviewSnapshot: %v", err)
+			}
+			p.Data = reData
+		}
+		return p
 	case TypeError:
 		var p ErrorPayload
 		mustDecode(t, env, &p)
