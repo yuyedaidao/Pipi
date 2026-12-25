@@ -9,16 +9,23 @@ extension WorkspaceCoordinator {
         start()
         switch event {
         case let .stateChanged(newState):
+            connectionStatesByHostId[hostId] = newState
             switch newState {
-            case .hostOffline, .disconnected, .reconnecting, .unauthorized:
+            case .hostOffline, .unauthorized:
                 failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
-            case .connecting, .connected:
+                failConnectionWaiters(for: hostId, error: .hostDisconnected(hostId: hostId))
+            case .disconnected, .reconnecting:
+                failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
+            case .connected:
+                resolveConnectionWaiters(for: hostId)
+            case .connecting:
                 break
             }
 
         case let .controlError(frame):
             if frame.errorCode == .hostOffline || frame.errorCode == .unauthorized {
                 failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
+                failConnectionWaiters(for: hostId, error: .hostDisconnected(hostId: hostId))
             }
 
         case let .innerMessage(inner):
@@ -79,6 +86,8 @@ extension WorkspaceCoordinator {
         if hostNameById[hostId] == nil || hostNameById[hostId]?.isEmpty == true {
             hostNameById[hostId] = payload.hostName
         }
+        connectionStatesByHostId[hostId] = .connected
+        resolveConnectionWaiters(for: hostId)
         publishSnapshot()
 
         // 按交接规范：收到 host.status 后立即向该主机拉取 session.list 全量快照

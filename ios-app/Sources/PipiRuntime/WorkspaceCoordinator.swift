@@ -55,6 +55,12 @@ public actor WorkspaceCoordinator {
         let timeoutTask: Task<Void, Never>
     }
 
+    struct ConnectionWaiter {
+        let hostId: String
+        let continuation: CheckedContinuation<Void, any Error>
+        let timeoutTask: Task<Void, Never>
+    }
+
     public nonisolated let updates: AsyncStream<WorkspaceSnapshot>
 
     let coalescer: DeltaCoalescer
@@ -66,6 +72,7 @@ public actor WorkspaceCoordinator {
     private var coalescerConsumerTask: Task<Void, Never>?
 
     var transportsByHostId: [String: any RemoteTransport] = [:]
+    var connectionStatesByHostId: [String: TransportConnectionState] = [:]
     var hostNameById: [String: String] = [:]
     var capabilitiesByHostId: [String: HostCapabilities] = [:]
     var sessionsByKey: [SessionKey: SessionSummary] = [:]
@@ -75,6 +82,7 @@ public actor WorkspaceCoordinator {
     var attachedSessionKey: SessionKey?
     var lastClosedReview: ClosedReviewEvent?
     var pendingReplies: [String: PendingReply] = [:]
+    var connectionWaiters: [UUID: ConnectionWaiter] = [:]
     var lastGapResyncSeqByKey: [SessionKey: UInt64] = [:]
 
     public init(
@@ -123,6 +131,7 @@ public actor WorkspaceCoordinator {
                 )
             }
         }
+        failAllConnectionWaiters()
         updatesContinuation.finish()
     }
 
@@ -149,10 +158,12 @@ public actor WorkspaceCoordinator {
     /// 注销已解绑主机并彻底清理其会话、待审项、流状态、挂起请求与离线草稿。
     public func unregisterHost(_ hostId: String) async {
         transportsByHostId.removeValue(forKey: hostId)
+        connectionStatesByHostId.removeValue(forKey: hostId)
         hostNameById.removeValue(forKey: hostId)
         capabilitiesByHostId.removeValue(forKey: hostId)
 
         failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
+        failConnectionWaiters(for: hostId, error: .hostDisconnected(hostId: hostId))
 
         let hostSessionKeys = sessionsByKey.keys.filter { $0.hostId == hostId }
         for key in hostSessionKeys {

@@ -1,8 +1,23 @@
+import Dispatch
 import Foundation
 import OSLog
 import PipiProtocol
 import UIKit
 import UserNotifications
+
+/// 在 Swift 6 严格并发模式下，将非 `@Sendable` 的 UIKit / UserNotifications 回调安全交接至主线程执行。
+private final class MainThreadCallbackBox: @unchecked Sendable {
+    private let action: () -> Void
+
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    @MainActor
+    func invoke() {
+        action()
+    }
+}
 
 /// 主线程 APNs 回调与冷启动缓冲桥接（避免 AppDelegate 早于 SwiftUI `AppStore.bootstrap()` 丢失 Token 或点击通知）。
 @MainActor
@@ -72,8 +87,8 @@ final class PipiAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     private static let logger = Logger(subsystem: PipiProtocolConstants.bundleID, category: "APNs")
 
     func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+        _: UIApplication,
+        didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -82,7 +97,7 @@ final class PipiAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     }
 
     func application(
-        _ application: UIApplication,
+        _: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
         let hexToken = deviceToken.map { String(format: "%02x", $0) }.joined()
@@ -93,7 +108,7 @@ final class PipiAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     }
 
     func application(
-        _ application: UIApplication,
+        _: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
         let message = error.localizedDescription
@@ -103,21 +118,55 @@ final class PipiAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         }
     }
 
+    /// 前台展示通知：使用同步 `withCompletionHandler` 签名，避免 Swift `nonisolated async` 桥接 thunk
+    /// 在协作线程池回调 `completionHandler` 触发 UIKit 主线程断言崩溃。
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        _: UNUserNotificationCenter,
+        willPresent _: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let options: UNNotificationPresentationOptions = [.banner, .sound, .list]
+        if Thread.isMainThread {
+            completionHandler(options)
+        } else {
+            let box = MainThreadCallbackBox { completionHandler(options) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    box.invoke()
+                }
+            }
+        }
     }
 
+    /// 通知点击回调：严格在主线程投递 DeepLink 并调用系统 `completionHandler()`。
+    /// 说明：UIKit 会在 `completionHandler()` 内执行状态恢复快照（`_updateSnapshotAndStateRestorationWithAction:`），
+    /// 若使用 `nonisolated ... async` 签名，Swift 运行时会在后台协作线程触发 `completionHandler()` 导致 `SIGABRT`。
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        let userInfo = response.notification.request.content.userInfo
-        guard let url = Self.extractDeepLinkURL(from: userInfo) else { return }
-        await MainActor.run {
-            APNsBridge.shared.receiveDeepLinkURL(url)
+        _: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let url = Self.extractDeepLinkURL(from: response.notification.request.content.userInfo)
+        Self.logger.info(
+            "didReceive notification response (hasDeepLink: \(url != nil, privacy: .public), mainThread: \(Thread.isMainThread, privacy: .public))"
+        )
+        if Thread.isMainThread {
+            if let url {
+                MainActor.assumeIsolated {
+                    APNsBridge.shared.receiveDeepLinkURL(url)
+                }
+            }
+            completionHandler()
+        } else {
+            let box = MainThreadCallbackBox(completionHandler)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let url {
+                        APNsBridge.shared.receiveDeepLinkURL(url)
+                    }
+                    box.invoke()
+                }
+            }
         }
     }
 

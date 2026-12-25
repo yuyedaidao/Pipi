@@ -9,26 +9,37 @@ private actor ReviewMockTransport: RemoteTransport {
     nonisolated let events: AsyncStream<TransportEvent>
     private let continuation: AsyncStream<TransportEvent>.Continuation
     private var onSendHook: (@Sendable (InnerEnvelope) async -> Void)?
+    private var mockState: TransportConnectionState = .connected
     private(set) var sentEnvelopes: [InnerEnvelope] = []
 
-    init() {
+    init(initialState: TransportConnectionState = .connected) {
         let pair = AsyncStream.makeStream(of: TransportEvent.self)
         events = pair.stream
         continuation = pair.continuation
+        mockState = initialState
     }
 
     func setOnSend(_ hook: (@Sendable (InnerEnvelope) async -> Void)?) {
         onSendHook = hook
     }
 
+    func setState(_ newState: TransportConnectionState) {
+        mockState = newState
+    }
+
     func start() async {}
     func stop() async {}
     func reconnectNow() async {}
-    func trackActiveSession(sessionId: String, lastSeq: UInt64) async {}
-    func untrackActiveSession(sessionId: String) async {}
-    func currentState() async -> TransportConnectionState { .connected }
+    func trackActiveSession(sessionId _: String, lastSeq _: UInt64) async {}
+    func untrackActiveSession(sessionId _: String) async {}
+    func currentState() async -> TransportConnectionState {
+        mockState
+    }
 
     func send(_ envelope: InnerEnvelope) async throws {
+        guard case .connected = mockState else {
+            throw PipiNetworkError.transportDisconnected
+        }
         sentEnvelopes.append(envelope)
         if let hook = onSendHook {
             await hook(envelope)
@@ -150,5 +161,66 @@ struct ReviewCoordinatorTests {
         let snap = await coordinator.snapshot()
         #expect(snap.lastClosedReview?.hostId == hostId)
         #expect(snap.lastClosedReview?.reviewId == "pn-stale")
+    }
+
+    @Test("冷启动/切前台重连期间调用 fetchReview 会等待握手就绪后成功拉取计划")
+    func fetchReviewWaitsForHandshakeThenSucceeds() async throws {
+        let coordinator = WorkspaceCoordinator(draftStore: DraftStore.inMemory(), requestTimeout: .seconds(5))
+        let transport = ReviewMockTransport(initialState: .connecting)
+        let hostId = "host-cold-start"
+        await coordinator.registerTransport(transport, for: hostId, hostName: "MacBook-Pro")
+        await coordinator.handleTransportEvent(.stateChanged(.connecting), for: hostId)
+
+        await transport.setOnSend { envelope in
+            if envelope.type == .reviewFetch {
+                let detail = ReviewDetailPayload(
+                    replyTo: envelope.id,
+                    reviewId: "pn-cold-1",
+                    mode: .plan,
+                    title: "冷启动推送直达计划",
+                    target: "/Users/wyq/project/plan.md",
+                    markdown: "# Cold Start Plan\n\n握手完成后自动拉取成功。",
+                    canApprove: true,
+                    existingAnnotations: []
+                )
+                if let reply = try? InnerEnvelope.make(type: .reviewDetail, payload: detail) {
+                    await coordinator.handleTransportEvent(.innerMessage(reply), for: hostId)
+                }
+            }
+        }
+
+        let fetchTask = Task {
+            try await coordinator.fetchReview(hostId: hostId, reviewId: "pn-cold-1")
+        }
+
+        // 模拟 60ms 后 WSS 握手完成进入 connected
+        try await Task.sleep(for: .milliseconds(60))
+        await transport.setState(.connected)
+        await coordinator.handleTransportEvent(.stateChanged(.connected), for: hostId)
+
+        let detail = try await fetchTask.value
+        #expect(detail.reviewId == "pn-cold-1")
+        #expect(detail.markdown.contains("握手完成后自动拉取成功"))
+    }
+
+    @Test("等待建连期间确认 hostOffline 时立即终止等待并抛出 hostDisconnected")
+    func fetchReviewFailsFastOnHostOfflineDuringWait() async throws {
+        let coordinator = WorkspaceCoordinator(draftStore: DraftStore.inMemory(), requestTimeout: .seconds(5))
+        let transport = ReviewMockTransport(initialState: .connecting)
+        let hostId = "host-offline-fast"
+        await coordinator.registerTransport(transport, for: hostId, hostName: "MacBook-Pro")
+        await coordinator.handleTransportEvent(.stateChanged(.connecting), for: hostId)
+
+        let fetchTask = Task {
+            try await coordinator.fetchReview(hostId: hostId, reviewId: "pn-offline-1")
+        }
+
+        try await Task.sleep(for: .milliseconds(40))
+        await transport.setState(.hostOffline(lastSeenAt: 1_700_000_000_000))
+        await coordinator.handleTransportEvent(.stateChanged(.hostOffline(lastSeenAt: 1_700_000_000_000)), for: hostId)
+
+        await #expect(throws: WorkspaceCoordinatorError.hostDisconnected(hostId: hostId)) {
+            _ = try await fetchTask.value
+        }
     }
 }

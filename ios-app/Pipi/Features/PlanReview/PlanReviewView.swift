@@ -67,6 +67,18 @@ struct PlanReviewView: View {
                 await viewModel.load(using: appStore, preserveEdits: false)
             }
         }
+        .onChange(of: isHostOnline) { _, online in
+            // 主机从重连或离线恢复上线时，自动补拉尚未加载成功的计划正文，避免用户停留在离线错误态
+            guard online,
+                  viewModel.detail == nil,
+                  !viewModel.isLoading,
+                  viewModel.errorMessage != nil,
+                  viewModel.completedOutcome == nil
+            else { return }
+            Task {
+                await viewModel.load(using: appStore, preserveEdits: false)
+            }
+        }
         .onChange(of: appStore.workspace.lastClosedReview) { _, closed in
             guard let closed,
                   closed.hostId == viewModel.target.hostId,

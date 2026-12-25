@@ -6,9 +6,9 @@
 
 ## 1. Current Snapshot
 
-- **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-10`**（新增 `PipiMarkdown` Local SPM 模块并在模块内隔离封装 `swiftlang/swift-markdown` 0.9.0，对外暴露 `Sendable` 分块模型、稳定 `blockId` 与 `:::question` 单/多选解析；补齐 `WorkspaceCoordinator` 的 `review.fetch`/`review.detail`/`review.approve`/`review.deny` 与 `PipiNetwork/PushClient`；落地纯原生 `PlanReviewView`（段落轻点批注、3pt 琥珀竖条与内联批注气泡、`:::question` 卡片、底部 `GlassEffectContainer` 双操作栏、Settings 防误触二次确认联动、`REVIEW_STALE` 保留未提交批注自动刷新、提交/远端关闭触觉反馈自动返回）并替换 Home/Chat 过渡弹窗；配置 `Pipi.entitlements`（`aps-environment`）、`PipiAppDelegate`、`AppStore+Push`（`/v1/push/register` + Settings 第 3 分组实时状态与重新注册）及 `DeepLinkRouter`（冷/热启动 `pipi://review/...` 与 `pipi://session/...` 含离线重试）；`make verify` 全绿，36 项 Swift Testing 全通过，iOS Simulator 零错误构建）
-- **Next Recommended Task**: **`M1-10` 真机签名与 5G 闭环验收 → `M2-01`**（需在 Xcode → Settings → Accounts 重新登录 Apple ID `wyqpadding@gmail.com` 以自动签发含 `aps-environment` Push Notifications 能力的 `com.wyq.pipi` Provisioning Profile，随后在真机 WYQ 安装并完成 5G 锁屏推送闭环验收）
+- **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环已真机跑通 🎯）
+- **Last Completed Task**: **`M1-10`**（`PipiMarkdown` + 纯原生 `PlanReviewView` + APNs 推送与 `DeepLinkRouter` 已在真机 **WYQ** 完成签名与端到端推送审批闭环验收；同步修复 `PipiAppDelegate` 通知点击主线程回调崩溃及 `WorkspaceCoordinator.fetchReview` 冷启动/切前台重连握手等待竞态，`make verify` 38 项 Swift Testing 全绿）
+- **Next Recommended Task**: **`M2-01`**（跨平台交叉编译、macOS `launchd` / Linux `systemd --user` 常驻保活模板与设备吊销打磨，让宿主机开机自动无感在线）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -30,8 +30,8 @@
 | `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | `810db01` | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
 | `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | `fb348b8` | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | `1431996` | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
-| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[x]` | — | `PipiRuntime` 33ms 合帧 + 完整 `Home`/`Chat`/`UIRequestSheet` + `DraftStore`，`make verify` 全绿并已真机部署 |
-| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[~]` | — | 代码与 `make verify` 全绿；待 Xcode 重登 Apple ID 签发 Push Profile 后真机安装验收 |
+| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[x]` | `9db86ac` | `PipiRuntime` 33ms 合帧 + 完整 `Home`/`Chat`/`UIRequestSheet` + `DraftStore`，`make verify` 全绿并已真机部署 |
+| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[x]` | — | 真机 WYQ 签名（`aps-environment=development`）与真实 Plannotator APNs 推送 → 原生审阅 → 批准回传闭环验收全绿 |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 工位终端 `pi` 离席完整接管 |
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[ ]` | — | 保留精华，复用 `M1-05` 已有 `follow_up` 后端 |
@@ -40,6 +40,18 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-25 — `M1-10` 真机 WYQ APNs 推送审批闭环验收与两处真机竞态修复
+
+- **Completed**:
+  - **真机签名与本地 `pipid` 同步**：为真机 **WYQ（iPhone 16 Plus, `00008140-0016798C2682801C`）** 成功构建并安装带 `aps-environment = development` 的 `com.wyq.pipi` Debug 包；以当前源码（Go `1.27.5`）重编更新 `/Users/wyq/.local/bin/pipid` 并启动连接公网 `pipi-relay`。
+  - **修复点击通知崩溃（`PipiAppDelegate.swift`）**：解析真机崩溃日志 `Pipi-2026-12-25-144642.ips`，定位根因为 `nonisolated func userNotificationCenter(_:didReceive:) async` 生成的 ObjC thunk 在后台协作线程池调用系统 `completionHandler()`，触发 UIKit 状态恢复主线程断言 `SIGABRT`。改为原生同步 `withCompletionHandler` 委托签名并确保 `APNsBridge` 投递与 `completionHandler()` 严格在主线程执行。
+  - **修复冷启动/切前台点击推送误报“主机离线”（`WorkspaceCoordinator+Review.swift` / `+Events.swift` / `PlanReviewView.swift`）**：`fetchReview` 在传输层处于 `.connecting`/`.reconnecting` 握手窗口时自动等待握手就绪（上限 8 秒，遇 `hostOffline`/`unauthorized` 快速失败）并在窗口期瞬断时自动重试一次；同时 `PlanReviewView` 监听 `isHostOnline` 上线后自动补拉。新增 2 项 `ReviewCoordinatorTests` 回归测试。
+- **Verification**:
+  - `make verify` 100% 全绿（含 `swiftlint` 新增/改动 0 警告、38 项 `Swift Testing` 全通过、iOS Simulator `Build Succeeded`）。
+  - 真机 **WYQ** 端到端实测通过：本地拉起 `plannotator annotate --gate --json --require-approval` → `pipid` 自动发现并经公网 `pipi-relay` 下发脱敏 APNs → 手机点击通知直达 `PlanReviewView` 拉取 1150B 加密 Markdown → 点击批准执行 → 本地 Plannotator 收到 `{"decision":"approved"}` 正常退出。
+- **Next Session Notes**:
+  - M1 全部 10 个原子任务已达成闭环，可直接进入 **`M2-01`**（跨平台交叉编译、macOS `launchd` / Linux `systemd --user` 常驻保活模板与设备吊销打磨）。
 
 ### 2026-12-25 — 纯原生 `PlanReviewView`、`PipiMarkdown`、APNs 推送注册与 `DeepLinkRouter`（`M1-10`）
 
