@@ -80,6 +80,21 @@ struct SettingsView: View {
                     Text(state.displayName).tag(state)
                 }
             }
+
+            Toggle(isOn: defaultPlanOnlyBinding) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("新建任务默认 Plan-Only")
+                    Text("外出派活防误改代码，仅读取分析并输出计划")
+                        .font(PipiTypography.caption)
+                        .foregroundStyle(PipiColor.textSecondary)
+                }
+            }
+
+            Picker("运行中默认发送", selection: runningSendModeBinding) {
+                ForEach(RunningSendMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
         }
     }
 
@@ -291,6 +306,20 @@ struct SettingsView: View {
         Binding(
             get: { appStore.preferences.toolCardDefaultState },
             set: { value in appStore.updatePreferences { $0.toolCardDefaultState = value } }
+        )
+    }
+
+    private var defaultPlanOnlyBinding: Binding<Bool> {
+        Binding(
+            get: { appStore.preferences.defaultPlanOnly },
+            set: { value in appStore.updatePreferences { $0.defaultPlanOnly = value } }
+        )
+    }
+
+    private var runningSendModeBinding: Binding<RunningSendMode> {
+        Binding(
+            get: { appStore.preferences.runningSendMode },
+            set: { value in appStore.updatePreferences { $0.runningSendMode = value } }
         )
     }
 

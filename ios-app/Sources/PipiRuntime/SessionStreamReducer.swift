@@ -46,6 +46,12 @@ public enum SessionStreamReducer {
             state.messages[index].appendText(batch.textDelta)
         }
         state.messages[index].timestampMs = batch.timestampMs
+        if state.earliestLoadedSeq == 0 {
+            state.earliestLoadedSeq = batch.firstSeq
+            if batch.firstSeq > 1 {
+                state.hasMoreHistory = true
+            }
+        }
         state.lastAppliedSeq = batch.lastSeq
         state.hasSeqGap = false
         return .applied(lastSeq: state.lastAppliedSeq)
@@ -68,12 +74,18 @@ public enum SessionStreamReducer {
 
         let dict = payload.data.objectValue ?? [:]
         reduceEventKind(payload: payload, dict: dict, timestampMs: timestampMs, to: &state)
+        if state.earliestLoadedSeq == 0 {
+            state.earliestLoadedSeq = payload.seq
+            if payload.seq > 1 {
+                state.hasMoreHistory = true
+            }
+        }
         state.lastAppliedSeq = payload.seq
         state.hasSeqGap = false
         return .applied(lastSeq: state.lastAppliedSeq)
     }
 
-    private static func reduceEventKind(
+    static func reduceEventKind(
         payload: SessionEventPayload,
         dict: [String: JSONValue],
         timestampMs: Int64,
@@ -173,6 +185,9 @@ public enum SessionStreamReducer {
             let alignedCursor = earliestSeq - 1
             if alignedCursor > state.lastAppliedSeq {
                 state.lastAppliedSeq = alignedCursor
+            }
+            if earliestSeq > 1 {
+                state.hasMoreHistory = true
             }
             state.snapshotNotice = "断线时间较长，已跳过更早缓冲并从序号 #\(earliestSeq) 继续同步。"
         } else {

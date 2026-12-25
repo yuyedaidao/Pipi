@@ -14,6 +14,7 @@ struct CreateSessionSheet: View {
     @State private var selectedHostId = ""
     @State private var selectedRoot = ""
     @State private var titleDraft = ""
+    @State private var isPlanOnly = true
     @State private var isCreating = false
     @State private var errorMessage: String?
 
@@ -149,6 +150,20 @@ struct CreateSessionSheet: View {
                     .disabled(isCreating)
             }
 
+            Section {
+                Toggle(isOn: $isPlanOnly) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Plan-Only 安全模式")
+                        Text("仅只读分析代码并输出计划，禁止改文件与执行命令")
+                            .font(PipiTypography.caption)
+                            .foregroundStyle(PipiColor.textSecondary)
+                    }
+                }
+                .disabled(isCreating)
+            } footer: {
+                Text("默认值跟随「设置 → 审批与交互习惯」。")
+            }
+
             if let errorMessage {
                 Section {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
@@ -186,6 +201,7 @@ struct CreateSessionSheet: View {
         } else if let first = onlineHosts.first {
             selectedHostId = first.hostId
         }
+        isPlanOnly = appStore.preferences.defaultPlanOnly
         syncRootSelectionForSelectedHost()
     }
 
@@ -210,7 +226,8 @@ struct CreateSessionSheet: View {
                 let key = try await appStore.createSession(
                     hostId: targetHostId,
                     cwd: targetRoot,
-                    title: title.isEmpty ? nil : title
+                    title: title.isEmpty ? nil : title,
+                    mode: isPlanOnly ? .planOnly : .normal
                 )
                 isCreating = false
                 onCreated(key)

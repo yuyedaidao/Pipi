@@ -313,6 +313,8 @@ func (h *Hub) HandleMessage(ctx context.Context, deviceID string, msg protocol.I
 		return h.handleSessionAttach(ctx, deviceID, msg), nil
 	case protocol.TypeSessionDetach:
 		return h.handleSessionDetach(deviceID, msg), nil
+	case protocol.TypeSessionGetEvents:
+		return h.handleSessionGetEvents(ctx, msg), nil
 	case protocol.TypeSessionPrompt:
 		return h.handleSessionPrompt(ctx, deviceID, msg), nil
 	case protocol.TypeSessionSteer:
@@ -538,26 +540,103 @@ func (h *Hub) handleSessionAttach(ctx context.Context, deviceID string, msg prot
 	}
 
 	if h.store != nil {
-		events, err := h.store.ListSessionEventsAfter(ctx, sessionID, req.LastSeq, defaultAttachReplayLimit)
-		if err != nil {
-			h.logger.Warn("replay session events failed", "sessionId", sessionID, "err", err)
-		} else {
-			if len(events) > 0 && req.LastSeq > 0 && events[0].Seq > req.LastSeq+1 {
-				out = append(out, h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSnapshotRequired, "missed events exceed local hot buffer", map[string]any{
-					"earliestSeq": events[0].Seq,
-				}))
+		if req.LastSeq == 0 {
+			// 首次进入会话时回放最新一页事件，避免长会话卡在旧窗口并支持向上分页。
+			events, _, err := h.store.ListSessionEventsBefore(ctx, sessionID, 0, defaultAttachReplayLimit)
+			if err != nil {
+				h.logger.Warn("replay latest session events failed", "sessionId", sessionID, "err", err)
+			} else {
+				for _, ev := range events {
+					out = append(out, h.mustEnvelope(protocol.TypeSessionEvent, &sessionID, protocol.SessionEventPayload{
+						Seq:    ev.Seq,
+						Kind:   ev.Kind,
+						TurnID: ev.TurnID,
+						TS:     ev.TS,
+						Data:   json.RawMessage(ev.DataJSON),
+					}))
+				}
 			}
-			for _, ev := range events {
-				out = append(out, h.mustEnvelope(protocol.TypeSessionEvent, &sessionID, protocol.SessionEventPayload{
-					Seq:    ev.Seq,
-					Kind:   ev.Kind,
-					TurnID: ev.TurnID,
-					Data:   json.RawMessage(ev.DataJSON),
-				}))
+		} else {
+			events, err := h.store.ListSessionEventsAfter(ctx, sessionID, req.LastSeq, defaultAttachReplayLimit)
+			if err != nil {
+				h.logger.Warn("replay session events failed", "sessionId", sessionID, "err", err)
+			} else {
+				if len(events) > 0 && events[0].Seq > req.LastSeq+1 {
+					out = append(out, h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSnapshotRequired, "missed events exceed local hot buffer", map[string]any{
+						"earliestSeq": events[0].Seq,
+					}))
+				}
+				for _, ev := range events {
+					out = append(out, h.mustEnvelope(protocol.TypeSessionEvent, &sessionID, protocol.SessionEventPayload{
+						Seq:    ev.Seq,
+						Kind:   ev.Kind,
+						TurnID: ev.TurnID,
+						TS:     ev.TS,
+						Data:   json.RawMessage(ev.DataJSON),
+					}))
+				}
 			}
 		}
 	}
 	return out
+}
+
+func (h *Hub) handleSessionGetEvents(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, ok := requireSessionID(msg)
+	if !ok {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrSessionNotFound, "sessionId is required", nil)}
+	}
+	var req protocol.SessionGetEventsPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+
+	h.mu.RLock()
+	_, inMemory := h.sessions[sessionID]
+	h.mu.RUnlock()
+
+	if !inMemory {
+		if h.store == nil {
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
+		}
+		if _, err := h.store.GetSessionByID(ctx, sessionID); err != nil {
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
+		}
+	}
+
+	events := make([]protocol.SessionEventPayload, 0)
+	var hasMore bool
+	if h.store != nil {
+		records, more, err := h.store.ListSessionEventsBefore(ctx, sessionID, req.BeforeSeq, req.Limit)
+		if err != nil {
+			h.logger.Warn("list session events before failed", "sessionId", sessionID, "beforeSeq", req.BeforeSeq, "err", err)
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrPiStartFailed, err.Error(), nil)}
+		}
+		hasMore = more
+		events = make([]protocol.SessionEventPayload, 0, len(records))
+		for _, r := range records {
+			events = append(events, protocol.SessionEventPayload{
+				Seq:    r.Seq,
+				Kind:   r.Kind,
+				TurnID: r.TurnID,
+				TS:     r.TS,
+				Data:   json.RawMessage(r.DataJSON),
+			})
+		}
+	}
+
+	var earliestSeq uint64
+	if len(events) > 0 {
+		earliestSeq = events[0].Seq
+	}
+	return []protocol.InnerEnvelope{
+		h.mustEnvelope(protocol.TypeSessionEventsPage, &sessionID, protocol.SessionEventsPagePayload{
+			ReplyTo:     msg.ID,
+			Events:      events,
+			HasMore:     hasMore,
+			EarliestSeq: earliestSeq,
+		}),
+	}
 }
 
 func (h *Hub) handleSessionDetach(deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {

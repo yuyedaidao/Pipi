@@ -211,7 +211,8 @@ public actor WorkspaceCoordinator {
     public func createSession(
         hostId: String,
         cwd: String,
-        title: String? = nil
+        title: String? = nil,
+        mode: SessionMode = .normal
     ) async throws -> SessionKey {
         guard let transport = transportsByHostId[hostId] else {
             throw WorkspaceCoordinatorError.hostDisconnected(hostId: hostId)
@@ -235,7 +236,7 @@ public actor WorkspaceCoordinator {
         let payload = SessionCreatePayload(
             cwd: trimmedCwd,
             title: cleanedTitle,
-            mode: .normal,
+            mode: mode,
             worktree: WorktreeSpec(enabled: false, branch: nil),
             resumeSessionPath: nil,
             forceConcurrent: false
@@ -310,46 +311,6 @@ public actor WorkspaceCoordinator {
             try await transport.send(envelope)
         } catch {
             Self.logger.debug("session.detach skipped while disconnected for \(key.sessionId, privacy: .private)")
-        }
-    }
-
-    /// 向指定会话发送指令：空闲时走 `session.prompt`，运行中走 `session.steer`；
-    /// 确认成功后清理本地草稿，失败时立刻落盘保留草稿并抛错。
-    public func sendMessage(for key: SessionKey, text: String) async throws {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw WorkspaceCoordinatorError.emptyMessage
-        }
-
-        let draftKey = DraftKey(hostId: key.hostId, sessionId: key.sessionId)
-        let currentState = sessionsByKey[key]?.state ?? .idle
-        let shouldSteer = currentState == .running || currentState == .waitingReview || currentState == .waitingUI
-
-        let envelope: InnerEnvelope
-        if shouldSteer {
-            envelope = try InnerEnvelope.make(
-                type: .sessionSteer,
-                sessionId: key.sessionId,
-                payload: SessionSteerPayload(text: trimmed)
-            )
-        } else {
-            envelope = try InnerEnvelope.make(
-                type: .sessionPrompt,
-                sessionId: key.sessionId,
-                payload: SessionPromptPayload(text: trimmed)
-            )
-        }
-
-        do {
-            _ = try await sendAndAwaitReply(
-                hostId: key.hostId,
-                envelope: envelope,
-                action: shouldSteer ? "插话发送" : "发送指令"
-            )
-            _ = await draftStore.remove(key: draftKey)
-        } catch {
-            _ = await draftStore.saveNow(key: draftKey, text: text)
-            throw error
         }
     }
 

@@ -331,6 +331,9 @@ struct SessionRowCard: View {
                     if item.summary.source == .terminal {
                         badge("终端同步", color: PipiColor.accent)
                     }
+                    if item.summary.mode == .planOnly {
+                        badge("Plan-Only", color: PipiColor.semanticSuccess)
+                    }
                     if item.hasPendingReview {
                         badge("待审", color: PipiColor.semanticPending)
                     }

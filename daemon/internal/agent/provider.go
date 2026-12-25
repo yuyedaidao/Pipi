@@ -15,9 +15,10 @@ var (
 	ErrSessionBusy      = errors.New("agent: session is currently running")
 	ErrSessionNotFound  = errors.New("agent: session not found")
 	ErrUIRequestExpired = errors.New("agent: extension ui request expired or already handled")
-	ErrPiStartFailed    = errors.New("agent: failed to start pi rpc process")
-	ErrLineTooLong      = errors.New("agent: jsonl record exceeds maximum allowed bytes")
-	ErrSessionClosed    = errors.New("agent: session is closed")
+	ErrPiStartFailed      = errors.New("agent: failed to start pi rpc process")
+	ErrLineTooLong        = errors.New("agent: jsonl record exceeds maximum allowed bytes")
+	ErrSessionClosed      = errors.New("agent: session is closed")
+	ErrInvalidSessionMode = errors.New("agent: unsupported session mode")
 )
 
 // Attachment 表示发送给 Agent 的附件引用（V1 预留，M3 启用图片上下文）。

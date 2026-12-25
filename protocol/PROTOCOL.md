@@ -136,7 +136,7 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 | `review.fetch` | M1 | 拉取指定 Plannotator 计划全文与元信息（含关联会话与独立跨 Agent 审批） | `{"reviewId":"pn-abc123"}` |
 | `review.approve` | M1 | 批准指定 Plannotator 评审（可附可选指导备注） | `{"reviewId":"pn-abc123","note":null}` |
 | `review.deny` | M1 | 退回修改并提交段落 Comment、总评与 `:::question` 答案 | `{"reviewId":"pn-abc123","summary":"请调整第 3 步","comments":[...],"answers":[...]}` |
-| `session.get_events` | M2 | 分页拉取当前会话历史标准化事件（避免大历史打爆 WS） | `{"beforeSeq":120,"limit":50}` |
+| `session.get_events` | M2 | 分页拉取当前会话历史标准化事件（避免大历史打爆 WS；`beforeSeq > 0` 返回 `seq < beforeSeq` 的最近 `limit` 条，`beforeSeq == 0` 返回最新 `limit` 条，`limit` 默认 `50`、上限 `200`，结果统一按 `seq ASC` 返回） | `{"beforeSeq":120,"limit":50}` |
 | `session.follow_up` | M2 | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
 | `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与原生 Diff Review | `{"target":"working_tree"}` |
 | `session.history` | 预留 | [已裁剪/协议预留] 拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
@@ -161,7 +161,7 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 | `host.status` | 主机在线状态、白名单目录与能力摘要 | `{"hostId":"...","hostName":"...","allowedRoots":[...],"providers":["pi-rpc"],"plannotatorAvailable":true,"sleepPrevented":false}` |
 | `session.snapshot` | `session.list` 返回全量状态对齐 | `{"sessions":[SessionSummary],"reviews":[PlannotatorSession]}` |
 | `session.history_page` | `session.history` 返回的 Pi 历史会话树列表（M2） | `{"items":[HistorySessionItem],"nextCursor":"..."}` |
-| `session.events_page` | `session.get_events` 返回的分页事件数组（M2） | `{"events":[SessionEventPayload],"hasMore":true,"earliestSeq":71}` |
+| `session.events_page` | `session.get_events` 返回的分页事件数组（M2） | `{"replyTo":"msg_...","events":[SessionEventPayload],"hasMore":true,"earliestSeq":71}`（`replyTo` 可选用于请求关联，`events` 恒为按 `seq ASC` 排序的数组，空页时 `earliestSeq` 为 `0`） |
 | `session.updated` | 单个会话状态/用量/模型变更 | `SessionSummary` |
 | `review.detail` | `review.fetch` 返回的完整 Plan 原文与结构化元信息 | 见 §4.1 |
 
@@ -206,10 +206,13 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
     "seq": 129,
     "kind": "text_delta",
     "turnId": "turn_01",
+    "ts": 1797600123456,
     "data": { "delta": "接下来我们分析..." }
   }
 }
 ```
+
+> `payload.ts` 为可选毫秒级 Unix 时间戳：实时 `session.event` 可省略（由外层 `InnerEnvelope.ts` 承载），`session.events_page` 历史分页条目携带原始 `ts` 以保留消息时间。
 
 `payload.kind` 枚举定义：
 - `user_message`：`{"text": "...", "delivery": "prompt" | "steer" | "follow_up"}`

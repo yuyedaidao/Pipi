@@ -26,6 +26,7 @@ const (
 	// ProviderKindPiBridge 为终端 pi-extension 桥接 Provider 的协议标识。
 	ProviderKindPiBridge = "pi-bridge"
 	// BridgeSecretHeader 为本机回环 Bridge 鉴权请求头（值来自 ~/.config/pipi/bridge.secret）。
+	// #nosec G101 -- 请求头名称常量，非硬编码密钥
 	BridgeSecretHeader = "X-Pipi-Bridge-Secret"
 	// BridgeWSPath 为本机终端扩展连接 pipid 的 WebSocket 路径。
 	BridgeWSPath = "/v1/bridge/ws"
@@ -199,7 +200,9 @@ func (p *PiBridgeProvider) serve(ctx context.Context, ln net.Listener) error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		_ = ln.Close()
+		if closeErr := ln.Close(); closeErr != nil {
+			p.logger.Debug("close bridge listener on already-closed provider", "err", closeErr)
+		}
 		return nil
 	}
 	p.server = srv
@@ -217,8 +220,12 @@ func (p *PiBridgeProvider) serve(ctx context.Context, ln net.Listener) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = p.Close(shutdownCtx)
-		<-errCh
+		if closeErr := p.Close(shutdownCtx); closeErr != nil {
+			p.logger.Debug("close bridge provider on ctx cancel", "err", closeErr)
+		}
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			p.logger.Debug("bridge serve exited on ctx cancel", "err", serveErr)
+		}
 		return ctx.Err()
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -354,7 +361,9 @@ func (p *PiBridgeProvider) authorizeRequest(r *http.Request) bool {
 
 func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.Conn) {
 	defer func() {
-		_ = conn.Close(websocket.StatusNormalClosure, "")
+		if closeErr := conn.Close(websocket.StatusNormalClosure, ""); closeErr != nil {
+			p.logger.Debug("close bridge ws connection", "err", closeErr)
+		}
 	}()
 
 	var (
@@ -379,11 +388,13 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 
 		var frame bridgeInboundFrame
 		if err := json.Unmarshal(data, &frame); err != nil {
-			_ = writeWSJSON(ctx, conn, bridgeErrorFrame{
+			if writeErr := writeWSJSON(ctx, conn, bridgeErrorFrame{
 				Type:    "bridge.error",
 				Code:    "INVALID_JSON",
 				Message: "invalid bridge json frame",
-			})
+			}); writeErr != nil {
+				p.logger.Debug("write invalid json bridge error", "err", writeErr)
+			}
 			continue
 		}
 
@@ -391,11 +402,13 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 		case "bridge.register":
 			registeredSess, reused, regErr := p.registerOrReuse(ctx, conn, frame)
 			if regErr != nil {
-				_ = writeWSJSON(ctx, conn, bridgeErrorFrame{
+				if writeErr := writeWSJSON(ctx, conn, bridgeErrorFrame{
 					Type:    "bridge.error",
 					Code:    "REGISTER_FAILED",
 					Message: regErr.Error(),
-				})
+				}); writeErr != nil {
+					p.logger.Debug("write register failed bridge error", "err", writeErr)
+				}
 				return
 			}
 			sess = registeredSess
@@ -411,11 +424,13 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 
 		case "bridge.event":
 			if sess == nil {
-				_ = writeWSJSON(ctx, conn, bridgeErrorFrame{
+				if writeErr := writeWSJSON(ctx, conn, bridgeErrorFrame{
 					Type:    "bridge.error",
 					Code:    "NOT_REGISTERED",
 					Message: "bridge.register must be sent before bridge.event",
-				})
+				}); writeErr != nil {
+					p.logger.Debug("write not registered bridge error", "err", writeErr)
+				}
 				continue
 			}
 			sess.handleInboundEvent(frame)
@@ -429,9 +444,13 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 
 		case "bridge.ping":
 			if sess != nil {
-				_ = sess.sendJSON(ctx, map[string]string{"type": "bridge.pong"})
+				if pongErr := sess.sendJSON(ctx, map[string]string{"type": "bridge.pong"}); pongErr != nil {
+					p.logger.Debug("write bridge pong via session", "err", pongErr)
+				}
 			} else {
-				_ = writeWSJSON(ctx, conn, map[string]string{"type": "bridge.pong"})
+				if pongErr := writeWSJSON(ctx, conn, map[string]string{"type": "bridge.pong"}); pongErr != nil {
+					p.logger.Debug("write bridge pong", "err", pongErr)
+				}
 			}
 		}
 	}
@@ -639,7 +658,9 @@ func (s *piBridgeSession) rebindConnection(
 	s.writeMu.Unlock()
 
 	if oldConn != nil && oldConn != newConn {
-		_ = oldConn.CloseNow()
+		if closeErr := oldConn.CloseNow(); closeErr != nil {
+			s.provider.logger.Debug("close previous bridge conn on rebind", "sessionId", s.id, "err", closeErr)
+		}
 	}
 
 	s.stateMu.Lock()
@@ -1096,7 +1117,9 @@ func (s *piBridgeSession) markClosedAndRemove(reason string) {
 	s.conn = nil
 	s.writeMu.Unlock()
 	if conn != nil {
-		_ = conn.CloseNow()
+		if closeErr := conn.CloseNow(); closeErr != nil {
+			s.provider.logger.Debug("close bridge conn on session close", "sessionId", s.id, "err", closeErr)
+		}
 	}
 
 	s.emitSummary(summaryCopy, nowMs)

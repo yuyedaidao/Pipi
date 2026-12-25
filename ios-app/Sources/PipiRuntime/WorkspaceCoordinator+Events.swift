@@ -53,6 +53,8 @@ extension WorkspaceCoordinator {
             handleSessionUpdated(inner, for: hostId)
         case .sessionEvent:
             await handleSessionEvent(inner, for: hostId)
+        case .sessionEventsPage:
+            handleSessionEventsPage(inner, for: hostId)
         case .sessionUIRequest:
             handleUIRequest(inner, for: hostId)
         default:
@@ -164,7 +166,27 @@ extension WorkspaceCoordinator {
             return
         }
         let key = SessionKey(hostId: hostId, sessionId: sessionId)
-        await coalescer.push(key: key, payload: payload, timestampMs: inner.timestampMs)
+        let timestampMs = payload.timestampMs ?? inner.timestampMs
+        await coalescer.push(key: key, payload: payload, timestampMs: timestampMs)
+    }
+
+    private func handleSessionEventsPage(_ inner: InnerEnvelope, for hostId: String) {
+        guard let page = try? inner.decodePayload(SessionEventsPagePayload.self) else {
+            Self.logger.warning("failed to decode session.events_page payload")
+            return
+        }
+        if let replyTo = page.replyTo, !replyTo.isEmpty {
+            resolvePendingReply(messageId: replyTo, envelope: inner)
+            return
+        }
+        guard let sessionId = inner.sessionId, !sessionId.isEmpty else {
+            return
+        }
+        let key = SessionKey(hostId: hostId, sessionId: sessionId)
+        var state = streamsByKey[key] ?? SessionStreamState(key: key, isAttached: attachedSessionKey == key)
+        SessionStreamReducer.prependHistoryPage(page, fallbackTimestampMs: inner.timestampMs, to: &state)
+        streamsByKey[key] = state
+        publishSnapshot()
     }
 
     private func handleUIRequest(_ inner: InnerEnvelope, for hostId: String) {

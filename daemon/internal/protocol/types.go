@@ -465,7 +465,16 @@ type SessionEventPayload struct {
 	Seq    uint64          `json:"seq"`
 	Kind   string          `json:"kind"`
 	TurnID string          `json:"turnId,omitempty"`
+	TS     int64           `json:"ts,omitempty"`
 	Data   json.RawMessage `json:"data"`
+}
+
+// SessionEventsPagePayload 表示 session.get_events 的历史分页响应（按 seq 升序返回）。
+type SessionEventsPagePayload struct {
+	ReplyTo     string                `json:"replyTo,omitempty"`
+	Events      []SessionEventPayload `json:"events"`
+	HasMore     bool                  `json:"hasMore"`
+	EarliestSeq uint64                `json:"earliestSeq"`
 }
 
 // --- 纯原生 Plannotator 审阅与批注 Payload（PROTOCOL.md §3.3 D & §4） ---

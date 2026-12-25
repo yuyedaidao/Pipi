@@ -175,8 +175,8 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 	if gotByKey.SessionID != "sess_br_01" || gotByKey.LatestSeq != 7 || gotByKey.Source != "terminal" {
 		t.Fatalf("unexpected terminal session lookup: %+v", gotByKey)
 	}
-	if _, err := st.GetSessionByClientKey(ctx, "nonexistent-key"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expected ErrNotFound for unknown client key, got %v", err)
+	if _, lookupErr := st.GetSessionByClientKey(ctx, "nonexistent-key"); !errors.Is(lookupErr, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown client key, got %v", lookupErr)
 	}
 
 	// 4. 验证 push_dedup 去重窗口。
@@ -207,4 +207,95 @@ func TestStoreAllTablesAndCryptoEpochIntegration(t *testing.T) {
 	if err != nil || len(logs) != 1 || logs[0].Action != "device_revoke" {
 		t.Fatalf("unexpected audit logs: %+v err=%v", logs, err)
 	}
+}
+
+func TestListSessionEventsBeforePaginationAndGetSessionByID(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	if _, lookupErr := st.GetSessionByID(ctx, "missing"); !errors.Is(lookupErr, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing session, got %v", lookupErr)
+	}
+
+	if err = st.UpsertSession(ctx, SessionRecord{
+		SessionID:   "sess_page",
+		Provider:    "pi-rpc",
+		Source:      "rpc",
+		Mode:        "plan_only",
+		Cwd:         "/tmp/page",
+		ProjectName: "PageProj",
+		Title:       "Pagination",
+		State:       "idle",
+		CreatedAt:   1000,
+		UpdatedAt:   1000,
+	}); err != nil {
+		t.Fatalf("upsert session: %v", err)
+	}
+
+	gotSess, err := st.GetSessionByID(ctx, "sess_page")
+	if err != nil || gotSess.Mode != "plan_only" {
+		t.Fatalf("GetSessionByID mismatch: %+v err=%v", gotSess, err)
+	}
+
+	// 空会话返回空切片与 hasMore=false。
+	emptyEvents, emptyMore, err := st.ListSessionEventsBefore(ctx, "sess_page", 0, 50)
+	if err != nil || len(emptyEvents) != 0 || emptyMore {
+		t.Fatalf("expected empty page, got len=%d hasMore=%v err=%v", len(emptyEvents), emptyMore, err)
+	}
+
+	// 写入 12 条事件（seq 1..12）。
+	for seq := uint64(1); seq <= 12; seq++ {
+		if err = st.AppendSessionEvent(ctx, SessionEventRecord{
+			SessionID: "sess_page",
+			Seq:       seq,
+			Kind:      "text_delta",
+			DataJSON:  `{"delta":"x"}`,
+			TS:        2000 + int64(seq),
+		}); err != nil {
+			t.Fatalf("append event %d: %v", seq, err)
+		}
+	}
+
+	// 第 1 页：beforeSeq=0, limit=5 -> [8..12], hasMore=true。
+	p1, more1, err := st.ListSessionEventsBefore(ctx, "sess_page", 0, 5)
+	if err != nil || !more1 || len(p1) != 5 || p1[0].Seq != 8 || p1[4].Seq != 12 {
+		t.Fatalf("unexpected page 1: len=%d more=%v first=%d last=%d err=%v", len(p1), more1, seqAt(p1, 0), seqAt(p1, len(p1)-1), err)
+	}
+
+	// 第 2 页：beforeSeq=8, limit=5 -> [3..7], hasMore=true。
+	p2, more2, err := st.ListSessionEventsBefore(ctx, "sess_page", p1[0].Seq, 5)
+	if err != nil || !more2 || len(p2) != 5 || p2[0].Seq != 3 || p2[4].Seq != 7 {
+		t.Fatalf("unexpected page 2: len=%d more=%v first=%d last=%d err=%v", len(p2), more2, seqAt(p2, 0), seqAt(p2, len(p2)-1), err)
+	}
+
+	// 第 3 页：beforeSeq=3, limit=5 -> [1..2], hasMore=false。
+	p3, more3, err := st.ListSessionEventsBefore(ctx, "sess_page", p2[0].Seq, 5)
+	if err != nil || more3 || len(p3) != 2 || p3[0].Seq != 1 || p3[1].Seq != 2 {
+		t.Fatalf("unexpected page 3: len=%d more=%v first=%d last=%d err=%v", len(p3), more3, seqAt(p3, 0), seqAt(p3, len(p3)-1), err)
+	}
+
+	// limit<=0 自动回落默认 50，limit>200 封顶 200。
+	allEvents, allMore, err := st.ListSessionEventsBefore(ctx, "sess_page", 0, 0)
+	if err != nil || allMore || len(allEvents) != 12 {
+		t.Fatalf("expected default limit=50 to return all 12 events, got len=%d more=%v err=%v", len(allEvents), allMore, err)
+	}
+	clampedEvents, clampedMore, err := st.ListSessionEventsBefore(ctx, "sess_page", 0, 999)
+	if err != nil || clampedMore || len(clampedEvents) != 12 {
+		t.Fatalf("expected clamped limit=200 to return all 12 events, got len=%d more=%v err=%v", len(clampedEvents), clampedMore, err)
+	}
+}
+
+func seqAt(list []SessionEventRecord, idx int) uint64 {
+	if idx < 0 || idx >= len(list) {
+		return 0
+	}
+	return list[idx].Seq
 }

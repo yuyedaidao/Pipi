@@ -17,6 +17,7 @@ struct ChatView: View {
     let sessionKey: SessionKey
 
     @State private var draftText = ""
+    @State private var runningSendMode: RunningSendMode = .steer
     @State private var hasLoadedDraft = false
     @State private var isSending = false
     @State private var isAborting = false
@@ -43,12 +44,21 @@ struct ChatView: View {
                 MessageListView(
                     messages: streamState.messages,
                     sessionState: sessionSummary?.state ?? .idle,
+                    runningSendMode: runningSendMode,
+                    hasMoreHistory: streamState.hasMoreHistory,
+                    isLoadingHistory: streamState.isLoadingHistory,
+                    historyError: streamState.historyError,
                     snapshotNotice: streamState.snapshotNotice,
                     hasSeqGap: streamState.hasSeqGap,
                     wrapCodeLines: appStore.preferences.wrapCodeLines,
                     toolCardDefaultState: appStore.preferences.toolCardDefaultState,
                     isNearBottom: $isNearBottom,
-                    scrollToBottomSignal: scrollToBottomSignal
+                    scrollToBottomSignal: scrollToBottomSignal,
+                    onLoadOlder: {
+                        Task {
+                            await appStore.loadOlderEvents(for: sessionKey)
+                        }
+                    }
                 )
             }
 
@@ -61,6 +71,7 @@ struct ChatView: View {
 
                 ComposerBar(
                     text: $draftText,
+                    runningSendMode: $runningSendMode,
                     isRunning: isSessionRunning,
                     isHostOffline: !isHostOnline,
                     hasSavedDraft: hasNonEmptyDraft,
@@ -127,6 +138,9 @@ struct ChatView: View {
         }
         .onChange(of: activePendingUIRequest?.id) { _, _ in
             presentPendingUIRequestIfNeeded()
+        }
+        .onChange(of: appStore.preferences.runningSendMode) { _, newMode in
+            runningSendMode = newMode
         }
         .sheet(item: $presentedUIRequest) { item in
             UIRequestSheet(
@@ -214,10 +228,16 @@ struct ChatView: View {
     }
 
     private var headerSubtitle: String {
-        if let percent = sessionSummary?.usage?.percent, percent > 0 {
-            return "\(hostName) · 上下文 \(Int(percent.rounded()))%"
+        var parts = [hostName]
+        if sessionSummary?.mode == .planOnly {
+            parts.append("Plan-Only")
         }
-        return isHostOnline ? hostName : "\(hostName) · 离线"
+        if let percent = sessionSummary?.usage?.percent, percent > 0 {
+            parts.append("上下文 \(Int(percent.rounded()))%")
+        } else if !isHostOnline {
+            parts.append("离线")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func pendingPlanBanner(_ review: PendingReviewItem) -> some View {
@@ -264,6 +284,7 @@ struct ChatView: View {
     private func loadDraftAndAttach() async {
         hasLoadedDraft = false
         sendErrorMessage = nil
+        runningSendMode = appStore.preferences.runningSendMode
         draftText = await appStore.loadDraft(for: sessionKey)
         hasLoadedDraft = true
         await appStore.attachSession(sessionKey)
@@ -301,9 +322,14 @@ struct ChatView: View {
             sendFeedbackTrigger += 1
         }
 
+        let delivery: ChatDeliveryMode = runningSendMode == .followUp ? .followUp : .steer
         Task {
             do {
-                try await appStore.sendMessage(for: sessionKey, text: textToSend)
+                try await appStore.sendMessage(
+                    for: sessionKey,
+                    text: textToSend,
+                    runningDelivery: delivery
+                )
                 draftText = ""
                 isSending = false
                 scrollToBottomSignal += 1

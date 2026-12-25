@@ -371,12 +371,42 @@ public struct SessionEventPayload: Sendable, Codable, Equatable {
     public let seq: UInt64
     public let kind: String
     public let turnId: String?
+    public let timestampMs: Int64?
     public let data: JSONValue
 
-    public init(seq: UInt64, kind: String, turnId: String? = nil, data: JSONValue) {
+    public init(seq: UInt64, kind: String, turnId: String? = nil, timestampMs: Int64? = nil, data: JSONValue) {
         self.seq = seq
         self.kind = kind
         self.turnId = turnId
+        self.timestampMs = timestampMs
         self.data = data
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case seq
+        case kind
+        case turnId
+        case timestampMs = "ts"
+        case data
+    }
+}
+
+/// `session.get_events` 返回的历史分页响应（按 `seq` 升序排列）。
+public struct SessionEventsPagePayload: Sendable, Codable, Equatable {
+    public let replyTo: String?
+    public let events: [SessionEventPayload]
+    public let hasMore: Bool
+    public let earliestSeq: UInt64
+
+    public init(
+        replyTo: String? = nil,
+        events: [SessionEventPayload],
+        hasMore: Bool,
+        earliestSeq: UInt64
+    ) {
+        self.replyTo = replyTo
+        self.events = events
+        self.hasMore = hasMore
+        self.earliestSeq = earliestSeq
     }
 }

@@ -466,6 +466,57 @@ func (s *Store) UpsertSession(ctx context.Context, rec SessionRecord) error {
 	return nil
 }
 
+// GetSessionByID 按 session_id 查找已持久化的会话记录。
+func (s *Store) GetSessionByID(ctx context.Context, sessionID string) (*SessionRecord, error) {
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: sessionId is required", ErrInvalidInput)
+	}
+	var (
+		rec                SessionRecord
+		worktreePath       sql.NullString
+		pendingReviewID    sql.NullString
+		pendingUIRequestID sql.NullString
+		clientKey          sql.NullString
+	)
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT session_id, provider, source, mode, cwd, worktree_path, project_name, title,
+		        state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
+		        client_session_key, created_at, updated_at
+		   FROM sessions
+		  WHERE session_id = ?`,
+		sessionID,
+	).Scan(
+		&rec.SessionID, &rec.Provider, &rec.Source, &rec.Mode, &rec.Cwd, &worktreePath,
+		&rec.ProjectName, &rec.Title, &rec.State, &rec.Model, &rec.ThinkingLevel,
+		&rec.LatestSeq, &pendingReviewID, &pendingUIRequestID, &clientKey,
+		&rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get session by id: %w", err)
+	}
+	if worktreePath.Valid {
+		v := worktreePath.String
+		rec.WorktreePath = &v
+	}
+	if pendingReviewID.Valid {
+		v := pendingReviewID.String
+		rec.PendingReviewID = &v
+	}
+	if pendingUIRequestID.Valid {
+		v := pendingUIRequestID.String
+		rec.PendingUIRequestID = &v
+	}
+	if clientKey.Valid {
+		v := clientKey.String
+		rec.ClientSessionKey = &v
+	}
+	return &rec, nil
+}
+
 // GetSessionByClientKey 按终端扩展上报的稳定 clientSessionKey 查找已持久化的会话记录（用于 M2-02 幂等复用 sessionId 与 latest_seq）。
 func (s *Store) GetSessionByClientKey(ctx context.Context, clientSessionKey string) (*SessionRecord, error) {
 	if clientSessionKey == "" {
@@ -585,6 +636,73 @@ func (s *Store) ListSessionEventsAfter(ctx context.Context, sessionID string, af
 		return nil, fmt.Errorf("iterate session events: %w", iterErr)
 	}
 	return out, nil
+}
+
+const (
+	defaultEventsPageLimit = 50
+	maxEventsPageLimit     = 200
+)
+
+// ListSessionEventsBefore 按 seq 升序分页返回 beforeSeq 之前的历史事件（用于 M2-03 session.get_events 向上分页）。
+// 当 beforeSeq == 0 时返回最新的一页事件；limit 默认 50，上限 200。
+func (s *Store) ListSessionEventsBefore(ctx context.Context, sessionID string, beforeSeq uint64, limit int) (out []SessionEventRecord, hasMore bool, err error) {
+	if limit <= 0 {
+		limit = defaultEventsPageLimit
+	} else if limit > maxEventsPageLimit {
+		limit = maxEventsPageLimit
+	}
+
+	var rows *sql.Rows
+	if beforeSeq > 0 {
+		rows, err = s.db.QueryContext(
+			ctx,
+			`SELECT session_id, seq, kind, turn_id, data_json, ts
+			   FROM session_events
+			  WHERE session_id = ? AND seq < ?
+			  ORDER BY seq DESC
+			  LIMIT ?`,
+			sessionID, beforeSeq, limit+1,
+		)
+	} else {
+		rows, err = s.db.QueryContext(
+			ctx,
+			`SELECT session_id, seq, kind, turn_id, data_json, ts
+			   FROM session_events
+			  WHERE session_id = ?
+			  ORDER BY seq DESC
+			  LIMIT ?`,
+			sessionID, limit+1,
+		)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("query session events before: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close session events before rows: %w", closeErr)
+		}
+	}()
+
+	for rows.Next() {
+		var r SessionEventRecord
+		if scanErr := rows.Scan(&r.SessionID, &r.Seq, &r.Kind, &r.TurnID, &r.DataJSON, &r.TS); scanErr != nil {
+			return nil, false, fmt.Errorf("scan session event before: %w", scanErr)
+		}
+		out = append(out, r)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, false, fmt.Errorf("iterate session events before: %w", iterErr)
+	}
+
+	if len(out) > limit {
+		hasMore = true
+		out = out[:limit]
+	}
+	// SQL 按 DESC 取最新窗口，返回前反转为 seq ASC。
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, hasMore, nil
 }
 
 // CheckAndRecordPushDedup 检查某推送去重键是否仍在有效期内；若已过期或不存在则写入并返回 true。

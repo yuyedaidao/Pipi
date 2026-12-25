@@ -8,12 +8,20 @@ import UIKit
 struct MessageListView: View {
     let messages: [ChatMessageItem]
     let sessionState: SessionState
+    let runningSendMode: RunningSendMode
+    let hasMoreHistory: Bool
+    let isLoadingHistory: Bool
+    let historyError: String?
     let snapshotNotice: String?
     let hasSeqGap: Bool
     let wrapCodeLines: Bool
     let toolCardDefaultState: ToolCardDefaultState
     @Binding var isNearBottom: Bool
     let scrollToBottomSignal: Int
+    let onLoadOlder: () -> Void
+
+    @State private var isNearTop = false
+    @State private var pendingAnchorMessageId: String?
 
     private static let bottomAnchorId = "pipi_chat_bottom_anchor"
 
@@ -21,6 +29,13 @@ struct MessageListView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: PipiSpacing.large) {
+                    ChatHistoryHeaderView(
+                        hasMoreHistory: hasMoreHistory,
+                        isLoadingHistory: isLoadingHistory,
+                        historyError: historyError,
+                        onLoadOlder: triggerLoadOlder
+                    )
+
                     if let snapshotNotice {
                         noticeStrip(text: snapshotNotice, icon: "arrow.triangle.2.circlepath", color: PipiColor.semanticPending)
                     }
@@ -56,15 +71,28 @@ struct MessageListView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
+            .onScrollGeometryChange(for: ScrollEdgeState.self) { geometry in
                 let distanceFromBottom = geometry.contentSize.height
                     - geometry.contentOffset.y
                     - geometry.containerSize.height
-                return distanceFromBottom < 80
-            } action: { _, nearBottom in
-                if isNearBottom != nearBottom {
-                    isNearBottom = nearBottom
+                let nearBottom = distanceFromBottom < 80
+                let scrollable = geometry.contentSize.height > geometry.containerSize.height + 120
+                let nearTop = !nearBottom && scrollable && geometry.contentOffset.y < 80
+                return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
+            } action: { _, edge in
+                if isNearBottom != edge.nearBottom {
+                    isNearBottom = edge.nearBottom
                 }
+                let enteredTop = !isNearTop && edge.nearTop
+                isNearTop = edge.nearTop
+                if enteredTop, hasMoreHistory, !isLoadingHistory, historyError == nil {
+                    triggerLoadOlder()
+                }
+            }
+            .onChange(of: messages.first?.id) { _, _ in
+                guard let anchorId = pendingAnchorMessageId else { return }
+                pendingAnchorMessageId = nil
+                proxy.scrollTo(anchorId, anchor: .top)
             }
             .onChange(of: tailAutoScrollToken) { _, _ in
                 guard isNearBottom else { return }
@@ -77,6 +105,17 @@ struct MessageListView: View {
                 }
             }
         }
+    }
+
+    private struct ScrollEdgeState: Equatable {
+        let nearBottom: Bool
+        let nearTop: Bool
+    }
+
+    private func triggerLoadOlder() {
+        guard hasMoreHistory || historyError != nil, !isLoadingHistory else { return }
+        pendingAnchorMessageId = messages.first?.id
+        onLoadOlder()
     }
 
     private var tailAutoScrollToken: String {
@@ -113,11 +152,11 @@ struct MessageListView: View {
     private var footerStatusText: String {
         switch sessionState {
         case .waitingReview:
-            return "等待 Plannotator 计划审批，期间支持立即插话 (steer)…"
+            return "等待 Plannotator 计划审批，期间支持\(runningSendMode.displayName)…"
         case .waitingUI:
             return "等待回复阻塞确认弹窗…"
         default:
-            return "Pi 正在执行，期间支持立即插话 (steer)…"
+            return "Pi 正在执行，期间支持\(runningSendMode.displayName)…"
         }
     }
 
@@ -159,12 +198,13 @@ struct MessageRowView: View {
     private func userBubble(delivery: ChatDeliveryMode) -> some View {
         VStack(alignment: .trailing, spacing: PipiSpacing.xSmall) {
             if let badge = delivery.badgeLabel {
+                let badgeColor = delivery == .followUp ? PipiColor.accent : PipiColor.semanticPending
                 Text(badge)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticPending)
+                    .foregroundStyle(badgeColor)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(PipiColor.semanticPending.opacity(0.14), in: Capsule())
+                    .background(badgeColor.opacity(0.14), in: Capsule())
             }
 
             Text(message.text)

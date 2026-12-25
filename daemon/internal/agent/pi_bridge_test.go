@@ -71,7 +71,9 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-serveDone
+		if serveErr := <-serveDone; serveErr != nil && !errors.Is(serveErr, context.Canceled) {
+			t.Logf("bridge serve exited: %v", serveErr)
+		}
 	}()
 
 	wsURL := "ws://" + provider.Addr() + BridgeWSPath
@@ -96,7 +98,11 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial valid bridge ws: %v", err)
 	}
-	defer func() { _ = conn1.Close(websocket.StatusNormalClosure, "") }()
+	defer func() {
+		if closeErr := conn1.Close(websocket.StatusNormalClosure, ""); closeErr != nil {
+			t.Logf("close conn1: %v", closeErr)
+		}
+	}()
 
 	clientKey := "sha256-session-file-abc123"
 	reg1 := dialRegister(t, ctx, conn1, clientKey, "/tmp/demo-repo", "Demo Terminal")
@@ -167,7 +173,7 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 	}
 
 	// 反向发送 RespondUI、Steer、FollowUp、Abort 并校验扩展侧收到对应 bridge.command。
-	if err := handle.RespondUI(ctx, UIResponse{RequestID: "ui-confirm-1", Cancelled: false, Value: true}); err != nil {
+	if err = handle.RespondUI(ctx, UIResponse{RequestID: "ui-confirm-1", Cancelled: false, Value: true}); err != nil {
 		t.Fatalf("RespondUI: %v", err)
 	}
 	cmdUI := readTestCommand(t, ctx, conn1)
@@ -175,7 +181,7 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 		t.Fatalf("unexpected ui_response command: %+v", cmdUI)
 	}
 
-	if err := handle.Steer(ctx, "focus on tests"); err != nil {
+	if err = handle.Steer(ctx, "focus on tests"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
 	cmdSteer := readTestCommand(t, ctx, conn1)
@@ -183,7 +189,7 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 		t.Fatalf("unexpected steer command: %+v", cmdSteer)
 	}
 
-	if err := handle.FollowUp(ctx, "also update docs"); err != nil {
+	if err = handle.FollowUp(ctx, "also update docs"); err != nil {
 		t.Fatalf("FollowUp: %v", err)
 	}
 	cmdFollow := readTestCommand(t, ctx, conn1)
@@ -191,7 +197,7 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 		t.Fatalf("unexpected follow_up command: %+v", cmdFollow)
 	}
 
-	if err := handle.Abort(ctx); err != nil {
+	if err = handle.Abort(ctx); err != nil {
 		t.Fatalf("Abort: %v", err)
 	}
 	cmdAbort := readTestCommand(t, ctx, conn1)
@@ -231,7 +237,11 @@ func TestPiBridgeProviderAuthAndIdempotentTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial second bridge ws: %v", err)
 	}
-	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "") }()
+	defer func() {
+		if closeErr := conn2.Close(websocket.StatusNormalClosure, ""); closeErr != nil {
+			t.Logf("close conn2: %v", closeErr)
+		}
+	}()
 
 	reg2 := dialRegister(t, ctx, conn2, clientKey, "/tmp/demo-repo", "Demo Terminal Updated")
 	if !reg2.Reused || reg2.SessionID != reg1.SessionID {
@@ -282,7 +292,9 @@ func TestPiBridgeProviderRestartPersistenceReuse(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-serveDone
+		if serveErr := <-serveDone; serveErr != nil && !errors.Is(serveErr, context.Canceled) {
+			t.Logf("bridge serve exited: %v", serveErr)
+		}
 	}()
 
 	headers := http.Header{BridgeSecretHeader: []string{secret}}
@@ -290,7 +302,11 @@ func TestPiBridgeProviderRestartPersistenceReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial bridge ws: %v", err)
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+	defer func() {
+		if closeErr := conn.Close(websocket.StatusNormalClosure, ""); closeErr != nil {
+			t.Logf("close conn: %v", closeErr)
+		}
+	}()
 
 	reg := dialRegister(t, ctx, conn, clientKey, "/tmp/demo-repo", "Restarted Session")
 	if !reg.Reused || reg.SessionID != persistedID || reg.LatestSeq != 12 {
@@ -309,7 +325,9 @@ func TestPiBridgeProviderRestartPersistenceReuse(t *testing.T) {
 	}, "latestSeq advanced to 13 after restart")
 
 	// 模拟异常断连（无 unregister）超时后自动回收。
-	_ = conn.Close(websocket.StatusAbnormalClosure, "crash")
+	if closeErr := conn.Close(websocket.StatusAbnormalClosure, "crash"); closeErr != nil {
+		t.Logf("close conn abnormal: %v", closeErr)
+	}
 	waitUntil(t, 2*time.Second, func() bool {
 		return len(provider.ListActive()) == 0
 	}, "session closed after disconnect grace timeout")

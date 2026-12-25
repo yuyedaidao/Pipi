@@ -185,6 +185,10 @@ public struct SessionStreamState: Sendable, Equatable {
     public let key: SessionKey
     public var messages: [ChatMessageItem]
     public var lastAppliedSeq: UInt64
+    public var earliestLoadedSeq: UInt64
+    public var hasMoreHistory: Bool
+    public var isLoadingHistory: Bool
+    public var historyError: String?
     public var hasSeqGap: Bool
     public var snapshotNotice: String?
     public var isAttached: Bool
@@ -193,6 +197,10 @@ public struct SessionStreamState: Sendable, Equatable {
         key: SessionKey,
         messages: [ChatMessageItem] = [],
         lastAppliedSeq: UInt64 = 0,
+        earliestLoadedSeq: UInt64 = 0,
+        hasMoreHistory: Bool = false,
+        isLoadingHistory: Bool = false,
+        historyError: String? = nil,
         hasSeqGap: Bool = false,
         snapshotNotice: String? = nil,
         isAttached: Bool = false
@@ -200,6 +208,10 @@ public struct SessionStreamState: Sendable, Equatable {
         self.key = key
         self.messages = messages
         self.lastAppliedSeq = lastAppliedSeq
+        self.earliestLoadedSeq = earliestLoadedSeq
+        self.hasMoreHistory = hasMoreHistory
+        self.isLoadingHistory = isLoadingHistory
+        self.historyError = historyError
         self.hasSeqGap = hasSeqGap
         self.snapshotNotice = snapshotNotice
         self.isAttached = isAttached

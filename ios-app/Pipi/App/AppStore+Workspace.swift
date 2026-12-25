@@ -58,9 +58,19 @@ extension AppStore {
 
     // MARK: - 会话生命周期操作
 
-    func createSession(hostId: String, cwd: String, title: String?) async throws -> SessionKey {
-        let key = try await workspaceCoordinator.createSession(hostId: hostId, cwd: cwd, title: title)
-        appendDiagnosticLog("已创建新会话，准备进入对话流")
+    func createSession(
+        hostId: String,
+        cwd: String,
+        title: String?,
+        mode: SessionMode = .normal
+    ) async throws -> SessionKey {
+        let key = try await workspaceCoordinator.createSession(
+            hostId: hostId,
+            cwd: cwd,
+            title: title,
+            mode: mode
+        )
+        appendDiagnosticLog("已创建新会话（\(mode == .planOnly ? "Plan-Only" : "标准模式")），准备进入对话流")
         return key
     }
 
@@ -73,13 +83,29 @@ extension AppStore {
         draftSummary = await draftStore.summary()
     }
 
-    func sendMessage(for key: SessionKey, text: String) async throws {
+    func sendMessage(
+        for key: SessionKey,
+        text: String,
+        runningDelivery: ChatDeliveryMode = .steer
+    ) async throws {
         do {
-            try await workspaceCoordinator.sendMessage(for: key, text: text)
+            try await workspaceCoordinator.sendMessage(
+                for: key,
+                text: text,
+                runningDelivery: runningDelivery
+            )
             draftSummary = await draftStore.summary()
         } catch {
             draftSummary = await draftStore.summary()
             throw error
+        }
+    }
+
+    func loadOlderEvents(for key: SessionKey, limit: Int = 50) async {
+        do {
+            try await workspaceCoordinator.loadOlderEvents(for: key, limit: limit)
+        } catch {
+            appendDiagnosticLog("加载历史消息失败：\(error.localizedDescription)")
         }
     }
 

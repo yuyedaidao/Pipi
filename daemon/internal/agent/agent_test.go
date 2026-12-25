@@ -332,3 +332,113 @@ loop:
 		t.Fatalf("expected 0 active sessions after Close, got %d", len(provider.ListActive()))
 	}
 }
+
+func TestPiRPCProviderPlanOnlyModeAndFollowUp(t *testing.T) {
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+
+	argsFile := filepath.Join(tmp, "args.txt")
+	envFile := filepath.Join(tmp, "env.txt")
+	fakePi := filepath.Join(tmp, "fake-pi-plan.sh")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + argsFile + `"
+printf 'PIPI_SESSION_MODE=%s\nPLANNOTATOR_BROWSER=%s\n' "$PIPI_SESSION_MODE" "$PLANNOTATOR_BROWSER" > "` + envFile + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"follow_up"'*)
+      echo '{"type":"text_delta","delta":"followup received"}'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake-pi-plan.sh: %v", err)
+	}
+
+	provider := NewPiRPCProvider(PiRPCOptions{
+		PiBinary:      fakePi,
+		AllowedRoots:  []string{tmp},
+		ShutdownGrace: 150 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 非法 mode 必须拒绝。
+	if _, err := provider.Start(ctx, SessionSpec{Cwd: workDir, Mode: "unsafe_mode"}); !errors.Is(err, ErrInvalidSessionMode) {
+		t.Fatalf("expected ErrInvalidSessionMode, got %v", err)
+	}
+
+	handle, err := provider.Start(ctx, SessionSpec{
+		Cwd:   workDir,
+		Title: "Read Only Plan",
+		Mode:  protocol.SessionModePlanOnly,
+	})
+	if err != nil {
+		t.Fatalf("Start plan_only pi rpc: %v", err)
+	}
+	defer func() {
+		if closeErr := handle.Close(context.Background()); closeErr != nil {
+			t.Errorf("close plan_only handle: %v", closeErr)
+		}
+	}()
+
+	if handle.Summary().Mode != protocol.SessionModePlanOnly {
+		t.Fatalf("expected summary mode plan_only, got %q", handle.Summary().Mode)
+	}
+
+	// 等待子进程写入 args.txt 与 env.txt。
+	deadline := time.Now().Add(2 * time.Second)
+	var argsText, envText string
+	for time.Now().Before(deadline) {
+		if b, rErr := os.ReadFile(argsFile); rErr == nil && len(b) > 0 {
+			argsText = string(b)
+		}
+		if b, rErr := os.ReadFile(envFile); rErr == nil && len(b) > 0 {
+			envText = string(b)
+		}
+		if argsText != "" && envText != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	for _, want := range []string{"--tools\n+grep,+find,+ls", "--exclude-tools\nbash,powershell,edit,write", "--append-system-prompt\nPipi Plan-Only safety mode is active."} {
+		if !strings.Contains(argsText, want) {
+			t.Fatalf("expected args to contain %q, got:\n%s", want, argsText)
+		}
+	}
+	if !strings.Contains(envText, "PIPI_SESSION_MODE=plan_only") || !strings.Contains(envText, "PLANNOTATOR_BROWSER=none") {
+		t.Fatalf("unexpected env vars:\n%s", envText)
+	}
+
+	// 验证 FollowUp 写入 stdin 并产生 delivery=follow_up 的 user_message 事件。
+	if err := handle.FollowUp(ctx, "after this, run tests"); err != nil {
+		t.Fatalf("FollowUp: %v", err)
+	}
+	var gotFollowUpEvent, gotFollowUpReply bool
+	timeout := time.After(2 * time.Second)
+loop:
+	for !gotFollowUpEvent || !gotFollowUpReply {
+		select {
+		case ev, ok := <-handle.Events():
+			if !ok {
+				break loop
+			}
+			if ev.Kind == EventKindSessionEvent && ev.SessionEvent != nil {
+				data := string(ev.SessionEvent.Data)
+				if ev.SessionEvent.Kind == "user_message" && strings.Contains(data, `"delivery":"follow_up"`) {
+					gotFollowUpEvent = true
+				}
+				if ev.SessionEvent.Kind == "text_delta" && strings.Contains(data, "followup received") {
+					gotFollowUpReply = true
+				}
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for follow_up events (userMsg=%v reply=%v)", gotFollowUpEvent, gotFollowUpReply)
+		}
+	}
+}

@@ -123,13 +123,32 @@ struct PipiStorageTests {
         #expect(prefs.appearance.displayName == "跟随系统")
         #expect(prefs.confirmBeforeApprove)
         #expect(prefs.toolCardDefaultState == .collapsed)
+        #expect(prefs.defaultPlanOnly)
+        #expect(prefs.runningSendMode == .steer)
+        #expect(prefs.runningSendMode.shortLabel == "插话")
+        #expect(RunningSendMode.followUp.shortLabel == "排队")
 
         prefs.appearance = .dark
         prefs.wrapCodeLines = true
+        prefs.defaultPlanOnly = false
+        prefs.runningSendMode = .followUp
         await store.save(prefs)
         let reloaded = await store.load()
         #expect(reloaded.appearance == .dark)
         #expect(reloaded.wrapCodeLines)
+        #expect(!reloaded.defaultPlanOnly)
+        #expect(reloaded.runningSendMode == .followUp)
+
+        // 旧版 JSON 缺少 M2-03 新增字段时应向后兼容回落默认值
+        let legacyJSON = Data("""
+        {"appearance":"light","wrapCodeLines":true,"hapticsEnabled":false}
+        """.utf8)
+        let legacy = try? JSONDecoder().decode(AppPreferences.self, from: legacyJSON)
+        #expect(legacy?.appearance == .light)
+        #expect(legacy?.wrapCodeLines == true)
+        #expect(legacy?.hapticsEnabled == false)
+        #expect(legacy?.defaultPlanOnly == true)
+        #expect(legacy?.runningSendMode == .steer)
     }
 
     @Test("DraftStore 按 (hostId, sessionId) 隔离、防抖合并写入、重启恢复与清空")

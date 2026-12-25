@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -403,7 +404,11 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	defer func() { _ = st.Close() }()
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
 
 	const (
 		bridgeSecret = "hub-bridge-secret-0123456789"
@@ -450,9 +455,15 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		go func() { done <- bridge.Serve(instCtx) }()
 		cleanup := func() {
 			instCancel()
-			_ = bridge.Close(context.Background())
-			<-done
-			_ = hInst.Close(context.Background())
+			if closeErr := bridge.Close(context.Background()); closeErr != nil {
+				t.Logf("close bridge: %v", closeErr)
+			}
+			if serveErr := <-done; serveErr != nil && !errors.Is(serveErr, context.Canceled) {
+				t.Logf("bridge serve exited: %v", serveErr)
+			}
+			if closeErr := hInst.Close(context.Background()); closeErr != nil {
+				t.Logf("close hub: %v", closeErr)
+			}
 		}
 		return hInst, bridge, cleanup
 	}
@@ -462,7 +473,7 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 	headers := http.Header{agent.BridgeSecretHeader: []string{bridgeSecret}}
 
 	// host.hello 应声明支持 pi-bridge。
-	helloEnv, _ := protocol.NewInnerEnvelope("m_hello", protocol.TypeHostHello, nil, 1000, protocol.HostHelloPayload{
+	helloEnv := mustNewEnvelope(t, "m_hello", protocol.TypeHostHello, nil, 1000, protocol.HostHelloPayload{
 		DeviceID: "ios-1",
 	})
 	helloResps, err := h1.HandleMessage(ctx, "ios-1", helloEnv)
@@ -470,8 +481,8 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		t.Fatalf("handle host.hello: %v len=%d", err, len(helloResps))
 	}
 	var hostStatus protocol.HostStatusPayload
-	if err := helloResps[0].DecodePayload(&hostStatus); err != nil {
-		t.Fatalf("decode host.status: %v", err)
+	if decErr := helloResps[0].DecodePayload(&hostStatus); decErr != nil {
+		t.Fatalf("decode host.status: %v", decErr)
 	}
 	if !slices.Contains(hostStatus.Providers, agent.ProviderKindPiBridge) {
 		t.Fatalf("expected pi-bridge in host.status providers, got %v", hostStatus.Providers)
@@ -482,7 +493,7 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial b1: %v", err)
 	}
-	regPayload, _ := json.Marshal(map[string]any{
+	regPayload := mustMarshalJSON(map[string]any{
 		"type":             "bridge.register",
 		"clientSessionKey": clientKey,
 		"pid":              4321,
@@ -490,8 +501,8 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		"title":            "Fix Auth Race",
 		"state":            "idle",
 	})
-	if err := conn1.Write(ctx, websocket.MessageText, regPayload); err != nil {
-		t.Fatalf("write register: %v", err)
+	if writeErr := conn1.Write(ctx, websocket.MessageText, regPayload); writeErr != nil {
+		t.Fatalf("write register: %v", writeErr)
 	}
 	_, regRaw1, err := conn1.Read(ctx)
 	if err != nil {
@@ -501,19 +512,19 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		SessionID string `json:"sessionId"`
 		Reused    bool   `json:"reused"`
 	}
-	if err := json.Unmarshal(regRaw1, &regResp1); err != nil || regResp1.SessionID == "" {
-		t.Fatalf("unexpected registered1: %s err=%v", string(regRaw1), err)
+	if unmarshalErr := json.Unmarshal(regRaw1, &regResp1); unmarshalErr != nil || regResp1.SessionID == "" {
+		t.Fatalf("unexpected registered1: %s err=%v", string(regRaw1), unmarshalErr)
 	}
 
 	// session.list 应返回 1 条 source == "terminal" 会话。
-	listEnv, _ := protocol.NewInnerEnvelope("m_list1", protocol.TypeSessionList, nil, 1001, map[string]any{})
+	listEnv := mustNewEnvelope(t, "m_list1", protocol.TypeSessionList, nil, 1001, map[string]any{})
 	listResps1, err := h1.HandleMessage(ctx, "ios-1", listEnv)
 	if err != nil || len(listResps1) != 1 {
 		t.Fatalf("session.list 1: %v", err)
 	}
 	var snap1 protocol.SessionSnapshotPayload
-	if err := listResps1[0].DecodePayload(&snap1); err != nil {
-		t.Fatalf("decode snapshot1: %v", err)
+	if decErr := listResps1[0].DecodePayload(&snap1); decErr != nil {
+		t.Fatalf("decode snapshot1: %v", decErr)
 	}
 	if len(snap1.Sessions) != 1 || snap1.Sessions[0].Source != protocol.SessionSourceTerminal || snap1.Sessions[0].SessionID != regResp1.SessionID {
 		t.Fatalf("unexpected snapshot1 sessions: %+v", snap1.Sessions)
@@ -521,10 +532,10 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 
 	// 模拟手机端发送 prompt，扩展端应收到 bridge.command。
 	sid := regResp1.SessionID
-	promptEnv, _ := protocol.NewInnerEnvelope("m_prompt", protocol.TypeSessionPrompt, &sid, 1002, protocol.SessionPromptPayload{
+	promptEnv := mustNewEnvelope(t, "m_prompt", protocol.TypeSessionPrompt, &sid, 1002, protocol.SessionPromptPayload{
 		Text: "run unit tests",
 	})
-	if _, err := h1.HandleMessage(ctx, "ios-1", promptEnv); err != nil {
+	if _, err = h1.HandleMessage(ctx, "ios-1", promptEnv); err != nil {
 		t.Fatalf("session.prompt: %v", err)
 	}
 	_, cmdRaw, err := conn1.Read(ctx)
@@ -536,8 +547,8 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		Action string `json:"action"`
 		Text   string `json:"text"`
 	}
-	if err := json.Unmarshal(cmdRaw, &cmdMsg); err != nil || cmdMsg.Action != "prompt" || cmdMsg.Text != "run unit tests" {
-		t.Fatalf("unexpected bridge.command: %s err=%v", string(cmdRaw), err)
+	if unmarshalErr := json.Unmarshal(cmdRaw, &cmdMsg); unmarshalErr != nil || cmdMsg.Action != "prompt" || cmdMsg.Text != "run unit tests" {
+		t.Fatalf("unexpected bridge.command: %s err=%v", string(cmdRaw), unmarshalErr)
 	}
 
 	// 等待异步事件消费协程将 seq=1 的 user_message 落盘至 SQLite，再模拟宿主机重启。
@@ -546,7 +557,9 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		return gErr == nil && rec.LatestSeq >= 1
 	}, "terminal session latestSeq persisted before restart")
 
-	_ = conn1.Close(websocket.StatusNormalClosure, "")
+	if closeErr := conn1.Close(websocket.StatusNormalClosure, ""); closeErr != nil {
+		t.Logf("close conn1: %v", closeErr)
+	}
 	stop1()
 
 	// 第 2 次启动 pipid（模拟宿主机守护进程重启）：同一 clientSessionKey 重连必须复用同一 sessionId 且无重复项。
@@ -557,9 +570,13 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial b2: %v", err)
 	}
-	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "") }()
-	if err := conn2.Write(ctx, websocket.MessageText, regPayload); err != nil {
-		t.Fatalf("write register2: %v", err)
+	defer func() {
+		if closeErr := conn2.Close(websocket.StatusNormalClosure, ""); closeErr != nil {
+			t.Logf("close conn2: %v", closeErr)
+		}
+	}()
+	if writeErr := conn2.Write(ctx, websocket.MessageText, regPayload); writeErr != nil {
+		t.Fatalf("write register2: %v", writeErr)
 	}
 	_, regRaw2, err := conn2.Read(ctx)
 	if err != nil {
@@ -570,8 +587,8 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		Reused    bool   `json:"reused"`
 		LatestSeq uint64 `json:"latestSeq"`
 	}
-	if err := json.Unmarshal(regRaw2, &regResp2); err != nil {
-		t.Fatalf("unmarshal registered2: %v", err)
+	if unmarshalErr := json.Unmarshal(regRaw2, &regResp2); unmarshalErr != nil {
+		t.Fatalf("unmarshal registered2: %v", unmarshalErr)
 	}
 	if !regResp2.Reused || regResp2.SessionID != regResp1.SessionID || regResp2.LatestSeq < 1 {
 		t.Fatalf("expected reused sessionId=%q with latestSeq>=1, got %+v", regResp1.SessionID, regResp2)
@@ -582,8 +599,8 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		t.Fatalf("session.list 2: %v", err)
 	}
 	var snap2 protocol.SessionSnapshotPayload
-	if err := listResps2[0].DecodePayload(&snap2); err != nil {
-		t.Fatalf("decode snapshot2: %v", err)
+	if decErr := listResps2[0].DecodePayload(&snap2); decErr != nil {
+		t.Fatalf("decode snapshot2: %v", decErr)
 	}
 	if len(snap2.Sessions) != 1 || snap2.Sessions[0].SessionID != regResp1.SessionID {
 		t.Fatalf("expected single reused terminal session after restart, got %+v", snap2.Sessions)
@@ -591,7 +608,7 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 
 	// 验证活跃阻塞 UI 请求在手机重连/下拉刷新（session.list）与进入会话（session.attach）时均会自动补发，
 	// 且终端侧发送 uiRequestResolved 后不再补发。
-	uiEvPayload, _ := json.Marshal(map[string]any{
+	uiEvPayload := mustMarshalJSON(map[string]any{
 		"type": "bridge.event",
 		"uiRequest": map[string]any{
 			"requestId": "ui_perm_replay_1",
@@ -604,15 +621,15 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 			},
 		},
 	})
-	if err := conn2.Write(ctx, websocket.MessageText, uiEvPayload); err != nil {
-		t.Fatalf("write uiRequest: %v", err)
+	if writeErr := conn2.Write(ctx, websocket.MessageText, uiEvPayload); writeErr != nil {
+		t.Fatalf("write uiRequest: %v", writeErr)
 	}
 	waitUntil(t, func() bool {
 		resps, lErr := h2.HandleMessage(ctx, "ios-1", listEnv)
 		return lErr == nil && len(resps) == 2 && resps[1].Type == protocol.TypeSessionUIRequest
 	}, "session.list replays active pending ui_request")
 
-	attachEnv, _ := protocol.NewInnerEnvelope("m_attach", protocol.TypeSessionAttach, &sid, 1005, protocol.SessionAttachPayload{LastSeq: 0})
+	attachEnv := mustNewEnvelope(t, "m_attach", protocol.TypeSessionAttach, &sid, 1005, protocol.SessionAttachPayload{LastSeq: 0})
 	attachResps, err := h2.HandleMessage(ctx, "ios-1", attachEnv)
 	if err != nil {
 		t.Fatalf("session.attach: %v", err)
@@ -628,12 +645,12 @@ func TestHubBridgeSessionTakeoverAndRestartIdempotency(t *testing.T) {
 		t.Fatalf("expected session.attach to replay active session.ui_request, got %d envelopes", len(attachResps))
 	}
 
-	resolvedPayload, _ := json.Marshal(map[string]any{
+	resolvedPayload := mustMarshalJSON(map[string]any{
 		"type":              "bridge.event",
 		"uiRequestResolved": "ui_perm_replay_1",
 	})
-	if err := conn2.Write(ctx, websocket.MessageText, resolvedPayload); err != nil {
-		t.Fatalf("write uiRequestResolved: %v", err)
+	if writeErr := conn2.Write(ctx, websocket.MessageText, resolvedPayload); writeErr != nil {
+		t.Fatalf("write uiRequestResolved: %v", writeErr)
 	}
 	waitUntil(t, func() bool {
 		resps, lErr := h2.HandleMessage(ctx, "ios-1", listEnv)
@@ -664,11 +681,19 @@ type noopAssertion struct{}
 func (noopAssertion) Release() error { return nil }
 
 type fakeProvider struct {
-	handle *fakeSessionHandle
+	handle   *fakeSessionHandle
+	lastSpec agent.SessionSpec
 }
 
 func (p *fakeProvider) Kind() string { return "pi-rpc" }
-func (p *fakeProvider) Start(_ context.Context, _ agent.SessionSpec) (agent.SessionHandle, error) {
+func (p *fakeProvider) Start(_ context.Context, spec agent.SessionSpec) (agent.SessionHandle, error) {
+	p.lastSpec = spec
+	if spec.Mode != "" {
+		p.handle.summary.Mode = spec.Mode
+	}
+	if spec.SessionID != "" {
+		p.handle.summary.SessionID = spec.SessionID
+	}
 	return p.handle, nil
 }
 func (p *fakeProvider) ListActive() []protocol.SessionSummary {
@@ -676,9 +701,11 @@ func (p *fakeProvider) ListActive() []protocol.SessionSummary {
 }
 
 type fakeSessionHandle struct {
-	summary protocol.SessionSummary
-	events  chan agent.NormalizedEvent
-	closed  atomic.Bool
+	summary   protocol.SessionSummary
+	events    chan agent.NormalizedEvent
+	closed    atomic.Bool
+	mu        sync.Mutex
+	followUps []string
 }
 
 func newFakeSessionHandle(id, cwd, project string) *fakeSessionHandle {
@@ -702,7 +729,12 @@ func (h *fakeSessionHandle) ID() string                                         
 func (h *fakeSessionHandle) Summary() protocol.SessionSummary                    { return h.summary }
 func (h *fakeSessionHandle) Prompt(context.Context, string, []agent.Attachment) error { return nil }
 func (h *fakeSessionHandle) Steer(context.Context, string) error                 { return nil }
-func (h *fakeSessionHandle) FollowUp(context.Context, string) error              { return nil }
+func (h *fakeSessionHandle) FollowUp(_ context.Context, text string) error {
+	h.mu.Lock()
+	h.followUps = append(h.followUps, text)
+	h.mu.Unlock()
+	return nil
+}
 func (h *fakeSessionHandle) Abort(context.Context) error                         { return nil }
 func (h *fakeSessionHandle) RespondUI(context.Context, agent.UIResponse) error   { return nil }
 func (h *fakeSessionHandle) SetModel(context.Context, string, string) error      { return nil }
@@ -735,4 +767,141 @@ func mustNewEnvelope(t *testing.T, id string, msgType protocol.MessageType, sess
 		t.Fatalf("NewInnerEnvelope(%s): %v", msgType, err)
 	}
 	return env
+}
+
+func TestHubPlanOnlyFollowUpAndGetEventsPagination(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	fh := newFakeSessionHandle("sess_placeholder", "/tmp/work", "Pipi")
+	fp := &fakeProvider{handle: fh}
+	h := New(Options{
+		HostID:       "host-m203",
+		HostName:     "Mac",
+		AllowedRoots: []string{"/tmp/work"},
+		Store:        st,
+		Provider:     fp,
+	})
+	defer func() {
+		if closeErr := h.Close(context.Background()); closeErr != nil {
+			t.Errorf("close hub: %v", closeErr)
+		}
+	}()
+
+	// 1. session.create(mode="plan_only") 透传到 Provider、SessionSummary 与 SQLite。
+	createEnv := mustNewEnvelope(t, "m_create_po", protocol.TypeSessionCreate, nil, 1000, protocol.SessionCreatePayload{
+		Cwd:   "/tmp/work",
+		Title: "Audit only",
+		Mode:  protocol.SessionModePlanOnly,
+	})
+	createResps, err := h.HandleMessage(ctx, "ios-1", createEnv)
+	if err != nil || len(createResps) != 2 {
+		t.Fatalf("session.create plan_only failed: err=%v len=%d", err, len(createResps))
+	}
+	if fp.lastSpec.Mode != protocol.SessionModePlanOnly {
+		t.Fatalf("expected provider spec mode plan_only, got %q", fp.lastSpec.Mode)
+	}
+	sid := *createResps[0].SessionID
+	rec, err := st.GetSessionByID(ctx, sid)
+	if err != nil || rec.Mode != protocol.SessionModePlanOnly {
+		t.Fatalf("expected persisted mode plan_only, got %+v err=%v", rec, err)
+	}
+
+	// 2. session.follow_up 路由到 handle.FollowUp 并返回 ack(replyTo)。
+	followEnv := mustNewEnvelope(t, "m_followup_1", protocol.TypeSessionFollowUp, &sid, 1001, protocol.SessionFollowUpPayload{
+		Text: "then run make verify",
+	})
+	followResps, err := h.HandleMessage(ctx, "ios-1", followEnv)
+	if err != nil || len(followResps) != 1 || followResps[0].Type != protocol.TypeAck {
+		t.Fatalf("session.follow_up failed: err=%v resps=%+v", err, followResps)
+	}
+	fh.mu.Lock()
+	gotFollowUps := append([]string(nil), fh.followUps...)
+	fh.mu.Unlock()
+	if len(gotFollowUps) != 1 || gotFollowUps[0] != "then run make verify" {
+		t.Fatalf("unexpected follow_up texts: %v", gotFollowUps)
+	}
+
+	// 3. 写入 210 条事件，验证 attach(lastSeq:0) 回放最新 200 条（seq 11..210）。
+	for seq := uint64(1); seq <= 210; seq++ {
+		if appendErr := st.AppendSessionEvent(ctx, store.SessionEventRecord{
+			SessionID: sid,
+			Seq:       seq,
+			Kind:      "text_delta",
+			DataJSON:  `{"delta":"d"}`,
+			TS:        5000 + int64(seq),
+		}); appendErr != nil {
+			t.Fatalf("append event %d: %v", seq, appendErr)
+		}
+	}
+
+	attachEnv := mustNewEnvelope(t, "m_attach_0", protocol.TypeSessionAttach, &sid, 1002, protocol.SessionAttachPayload{LastSeq: 0})
+	attachResps, err := h.HandleMessage(ctx, "ios-1", attachEnv)
+	if err != nil {
+		t.Fatalf("session.attach(0): %v", err)
+	}
+	var replayed []protocol.SessionEventPayload
+	for _, r := range attachResps {
+		if r.Type == protocol.TypeSessionEvent {
+			var ev protocol.SessionEventPayload
+			if decErr := r.DecodePayload(&ev); decErr != nil {
+				t.Fatalf("decode replayed event: %v", decErr)
+			}
+			replayed = append(replayed, ev)
+		}
+	}
+	if len(replayed) != defaultAttachReplayLimit || replayed[0].Seq != 11 || replayed[len(replayed)-1].Seq != 210 {
+		t.Fatalf("expected latest 200 events (11..210), got len=%d first=%d last=%d", len(replayed), replayed[0].Seq, replayed[len(replayed)-1].Seq)
+	}
+	if replayed[0].TS != 5011 {
+		t.Fatalf("expected original ts 5011 on replayed event, got %d", replayed[0].TS)
+	}
+
+	// 4. session.get_events(beforeSeq:11, limit:5) 返回 [6..10], hasMore=true, earliestSeq=6。
+	getEnv1 := mustNewEnvelope(t, "m_get_1", protocol.TypeSessionGetEvents, &sid, 1003, protocol.SessionGetEventsPayload{BeforeSeq: 11, Limit: 5})
+	getResps1, err := h.HandleMessage(ctx, "ios-1", getEnv1)
+	if err != nil || len(getResps1) != 1 || getResps1[0].Type != protocol.TypeSessionEventsPage {
+		t.Fatalf("session.get_events page 1 failed: err=%v resps=%+v", err, getResps1)
+	}
+	var page1 protocol.SessionEventsPagePayload
+	if decErr := getResps1[0].DecodePayload(&page1); decErr != nil {
+		t.Fatalf("decode page1: %v", decErr)
+	}
+	if page1.ReplyTo != "m_get_1" || !page1.HasMore || page1.EarliestSeq != 6 || len(page1.Events) != 5 || page1.Events[0].Seq != 6 || page1.Events[4].Seq != 10 || page1.Events[0].TS != 5006 {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+
+	// 5. session.get_events(beforeSeq:6, limit:10) 返回 [1..5], hasMore=false, earliestSeq=1。
+	getEnv2 := mustNewEnvelope(t, "m_get_2", protocol.TypeSessionGetEvents, &sid, 1004, protocol.SessionGetEventsPayload{BeforeSeq: 6, Limit: 10})
+	getResps2, err := h.HandleMessage(ctx, "ios-1", getEnv2)
+	if err != nil || len(getResps2) != 1 {
+		t.Fatalf("session.get_events page 2 failed: err=%v", err)
+	}
+	var page2 protocol.SessionEventsPagePayload
+	if decErr := getResps2[0].DecodePayload(&page2); decErr != nil {
+		t.Fatalf("decode page2: %v", decErr)
+	}
+	if page2.HasMore || page2.EarliestSeq != 1 || len(page2.Events) != 5 || page2.Events[0].Seq != 1 {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+
+	// 6. 不存在的 sessionId 返回 SESSION_NOT_FOUND。
+	missingSID := "sess_does_not_exist"
+	missingEnv := mustNewEnvelope(t, "m_get_missing", protocol.TypeSessionGetEvents, &missingSID, 1005, protocol.SessionGetEventsPayload{BeforeSeq: 10, Limit: 5})
+	missingResps, err := h.HandleMessage(ctx, "ios-1", missingEnv)
+	if err != nil || len(missingResps) != 1 || missingResps[0].Type != protocol.TypeError {
+		t.Fatalf("expected error for missing session, got err=%v resps=%+v", err, missingResps)
+	}
+	var errPayload protocol.ErrorPayload
+	if decErr := missingResps[0].DecodePayload(&errPayload); decErr != nil || errPayload.Code != protocol.ErrSessionNotFound {
+		t.Fatalf("expected SESSION_NOT_FOUND, got %+v err=%v", errPayload, decErr)
+	}
 }

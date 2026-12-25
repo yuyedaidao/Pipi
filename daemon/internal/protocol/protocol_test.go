@@ -167,6 +167,14 @@ func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
 		var p SessionFollowUpPayload
 		mustDecode(t, env, &p)
 		return p
+	case TypeSessionGetEvents:
+		var p SessionGetEventsPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionEventsPage:
+		var p SessionEventsPagePayload
+		mustDecode(t, env, &p)
+		return p
 	case TypeSessionUIRequest:
 		var p SessionUIRequestPayload
 		mustDecode(t, env, &p)

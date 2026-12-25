@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环已真机跑通 🎯）
-- **Last Completed Task**: **`M2-02`**（终端双模式无缝接管：`PiBridgeProvider` 仅监听 `127.0.0.1` + `0600` `bridge.secret` 按 `clientSessionKey` 幂等复用 `sessionId`、零运行时依赖 TS `pi-extension/` 静默退避重连、iOS 首页「终端同步」徽标对齐原型与回归测试，`make verify` 100% 全绿）
-- **Next Recommended Task**: **`M2-03`**（轻量交互体验补齐：`Plan-Only` 安全模式 + `follow_up` 追问 + 当前会话向上分页）
+- **Last Completed Task**: **`M2-03`**（轻量交互体验补齐：`Plan-Only` 安全模式 + `follow_up` 排队追问切换 + 基于 SQLite `session_events` 的 `session.get_events` 当前会话向上分页，`make verify` 100% 全绿）
+- **Next Recommended Task**: **`M2-04`**（轻量 Git 状态条与原生 Diff Review：补齐 Plan → Diff 审批闭环）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -34,12 +34,40 @@
 | `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[x]` | — | 真机 WYQ 签名（`aps-environment=development`）与真实 Plannotator APNs 推送 → 原生审阅 → 批准回传闭环验收全绿 |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[x]` | — | 6 平台静态产物 + `deploy/` `launchd`/`systemd` 模板 + 吊销实时通知/幂等补同步 + 本机 `launchd` 实测常驻在线 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[x]` | — | `127.0.0.1` + `0600` `bridge.secret` + `clientSessionKey` 幂等复用 + TS 零噪音扩展 + iOS「终端同步」徽标 |
-| `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[ ]` | — | 保留精华，复用 `M1-05` 已有 `follow_up` 后端 |
+| `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[x]` | — | `plan_only` 只读工具集约束 + `steer`/`follow_up` 切换 + `session.get_events` 分页与锚点稳定 |
 | `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[ ]` | — | 第二核心护城河：补齐 Plan → Diff 审批闭环 |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-25 — 轻量交互体验补齐：`Plan-Only` 安全模式 + `follow_up` 排队追问 + 当前会话向上分页（`M2-03`）
+
+- **Completed**:
+  - **协议单一事实源（`protocol/`）**：
+    - 更新 [PROTOCOL.md](../protocol/PROTOCOL.md) §3.2 / §3.3 A / §3.3 B，明确 `session.get_events(beforeSeq, limit)` 分页语义（默认 `50`、上限 `200`、按 `seq ASC` 返回）、`session.events_page` 完整载荷（含 `replyTo`、`events`、`hasMore`、`earliestSeq`）及 `SessionEventPayload` 可选 `ts`。
+    - 在 `protocol/test-vectors/protocol_frames.json` 新增 `session_get_events` 与 `session_events_page` 黄金向量，同步对齐 Go 与 Swift 编解码单测。
+  - **Go 守护进程（`daemon/`）**：
+    - `daemon/internal/protocol/types.go`：新增 `SessionEventsPagePayload` 与 `SessionEventPayload.TS`。
+    - `daemon/internal/store/store.go`：新增 `GetSessionByID` 与 `ListSessionEventsBefore`（`DESC LIMIT limit+1` 取窗后反转 `seq ASC` 并返回 `hasMore`）。
+    - `daemon/internal/agent/provider.go` & `pi_rpc.go`：新增 `ErrInvalidSessionMode` 并严格校验 `normal`/`plan_only`；`plan_only` 下向 `pi --mode rpc` 注入经实测验证的只读工具参数（`--tools +grep,+find,+ls --exclude-tools bash,powershell,edit,write --append-system-prompt ...`）与 `PIPI_SESSION_MODE=plan_only` 环境变量。
+    - `daemon/internal/hub/hub.go`：接入 `session.get_events` → `session.events_page`（含内存与 SQLite 会话校验、空切片不序列化为 `null`）；修复 `session.attach(lastSeq: 0)` 为回放最新 `defaultAttachReplayLimit` 条事件（附带原始 `ts`），打通长会话向上分页。
+    - 补充 `store_test.go`、`agent_test.go`、`hub_test.go` 单测覆盖分页、`plan_only` 参数/环境、`follow_up` 写入与 `attach(0)` 尾窗回放。
+  - **iOS Core SPM 与 UI（`ios-app/`，对照 [docs/ios-design.md](ios-design.md) 与[交互原型 v3](pipi-ios-design-prototype.html)）**：
+    - `PipiProtocol` & `PipiStorage`：补齐 `SessionEventsPagePayload` 与 `SessionEventPayload.timestampMs`；新增 `RunningSendMode`（`.steer` / `.followUp`）并向后兼容扩展 `AppPreferences`（`defaultPlanOnly = true`、`runningSendMode = .steer`）。
+    - `PipiRuntime`：在 `SessionStreamState` 跟踪 `earliestLoadedSeq`/`hasMoreHistory`/`isLoadingHistory`/`historyError`；新增 `SessionStreamReducer+Pagination.swift` 实现 `prependHistoryPage`（支持跨页边界未闭合 assistant 消息合并并保留既有首条消息 `id` 稳定锚点）；新增 `WorkspaceCoordinator+Pagination.swift` 实现 `sendMessage(..., runningDelivery:)` 与 `loadOlderEvents`（并发防重入 + `await` 后重读最新流状态）；`createSession` 透传 `mode`。
+    - `SettingsView`：第 2 分组「审批与交互习惯」新增「新建任务默认 Plan-Only」开关与「运行中默认发送（`steer`/`follow_up`）」选择器。
+    - `CreateSessionSheet` & `HomeWorkspaceComponents`：新建任务支持切换 `Plan-Only` 安全模式（默认跟随设置页），首页会话卡片显示绿色 `Plan-Only` 徽标。
+    - `ChatView`、`ComposerBar` & `MessageListView`（拆出 `ChatHistoryHeaderView`）：顶栏副标题展示 `Plan-Only`；运行态输入胶囊上方提供「立即插话 / 排队追问」一键切换胶囊（琥珀 / 主题蓝区分 placeholder、按钮文案与用户消息角标）；消息列表顶部提供「加载更早消息 / 加载态 / 重试」与近顶自动拉取，前置历史时按既有首条 `id` 恢复滚动锚点避免跳动。
+    - 新增 `M2InteractionAndPaginationTests.swift` 覆盖 `plan_only` 创建、`follow_up`/`steer` 分发与草稿保护、跨页合并与 `loadOlderEvents` 多页/错误恢复。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` **100% 全绿**：
+    - `[base]`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+    - `[go]`：`relay/` 与 `daemon/` 全部包 `go vet`、`go test -race ./...` 与 `golangci-lint`（`2.16.0`）全部 **`0 issues`** 全绿。
+    - `[ts]`：`pi-extension/` `tsc --noEmit` 0 错误、`node --test` 7/7 通过。
+    - `[ios]`：`swiftlint` 73 文件 **0 error、3 条旧基线 warning（本次改动 0 新增 warning）**、`swift test` **42 项 Swift Testing 全部通过**、`xcodebuild`（iOS Simulator 26.0+）`BUILD SUCCEEDED`。
+- **Next Session Notes**:
+  - 认领 **`M2-04`**：实现轻量 Git 状态条与原生 Diff Review（对话页改动文件数/增删行摘要 + 原生 Diff 列表与行级评论），补齐「审 Plan → 写代码 → 审 Diff」闭环。
 
 ### 2026-12-25 — 终端双模式无缝接管：`PiBridgeProvider` + TS `pi-extension` + iOS「终端同步」徽标（`M2-02`）
 

@@ -157,6 +157,16 @@ struct PipiProtocolTests {
             #expect(typed.mode == .planOnly)
         case .sessionFollowUp:
             try assertRoundTrip(env, as: SessionFollowUpPayload.self)
+        case .sessionGetEvents:
+            let typed = try assertRoundTrip(env, as: SessionGetEventsPayload.self)
+            #expect(typed.beforeSeq == 120)
+            #expect(typed.limit == 50)
+        case .sessionEventsPage:
+            let typed = try assertRoundTrip(env, as: SessionEventsPagePayload.self)
+            #expect(typed.replyTo == "msg_get_events_01")
+            #expect(typed.hasMore)
+            #expect(typed.earliestSeq == 71)
+            #expect(typed.events.first?.timestampMs == 1_797_599_900_000)
         case .sessionUIRequest:
             let typed = try assertRoundTrip(env, as: SessionUIRequestPayload.self)
             #expect(typed.requestId == "ui_01")

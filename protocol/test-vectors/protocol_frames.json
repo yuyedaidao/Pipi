@@ -61,6 +61,47 @@
       }
     },
     {
+      "name": "session_get_events",
+      "message": {
+        "v": 1,
+        "id": "msg_get_events_01",
+        "type": "session.get_events",
+        "sessionId": "sess_abc123",
+        "ts": 1797600002100,
+        "payload": {
+          "beforeSeq": 120,
+          "limit": 50
+        }
+      }
+    },
+    {
+      "name": "session_events_page",
+      "message": {
+        "v": 1,
+        "id": "evt_events_page_01",
+        "type": "session.events_page",
+        "sessionId": "sess_abc123",
+        "ts": 1797600002200,
+        "payload": {
+          "replyTo": "msg_get_events_01",
+          "events": [
+            {
+              "seq": 71,
+              "kind": "user_message",
+              "turnId": "turn_01",
+              "ts": 1797599900000,
+              "data": {
+                "text": "先分析风险",
+                "delivery": "prompt"
+              }
+            }
+          ],
+          "hasMore": true,
+          "earliestSeq": 71
+        }
+      }
+    },
+    {
       "name": "session_ui_request_confirm",
       "message": {
         "v": 1,

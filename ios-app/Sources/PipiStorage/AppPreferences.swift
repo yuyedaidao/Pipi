@@ -37,6 +37,30 @@ public enum ToolCardDefaultState: String, Sendable, Codable, CaseIterable, Ident
     }
 }
 
+/// 会话运行中默认发送行为（`steer` 立即插话 / `follow_up` 排队追问，M2-03）。
+public enum RunningSendMode: String, Sendable, Codable, CaseIterable, Identifiable {
+    case steer
+    case followUp = "follow_up"
+
+    public var id: String {
+        rawValue
+    }
+
+    public var displayName: String {
+        switch self {
+        case .steer: return "立即插话 (steer)"
+        case .followUp: return "排队追问 (follow_up)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .steer: return "插话"
+        case .followUp: return "排队"
+        }
+    }
+}
+
 /// 全局应用设置快照（对应独立 `Settings` 页面 6 大分组中的持久化项）。
 public struct AppPreferences: Sendable, Codable, Equatable {
     public var appearance: AppearancePreference
@@ -44,6 +68,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
     public var hapticsEnabled: Bool
     public var confirmBeforeApprove: Bool
     public var toolCardDefaultState: ToolCardDefaultState
+    public var defaultPlanOnly: Bool
+    public var runningSendMode: RunningSendMode
     public var deviceName: String
     public var appLockEnabled: Bool
     public var notifyPlanReview: Bool
@@ -56,6 +82,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         hapticsEnabled: Bool = true,
         confirmBeforeApprove: Bool = true,
         toolCardDefaultState: ToolCardDefaultState = .collapsed,
+        defaultPlanOnly: Bool = true,
+        runningSendMode: RunningSendMode = .steer,
         deviceName: String = "我的 iPhone",
         appLockEnabled: Bool = false,
         notifyPlanReview: Bool = true,
@@ -67,6 +95,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         self.hapticsEnabled = hapticsEnabled
         self.confirmBeforeApprove = confirmBeforeApprove
         self.toolCardDefaultState = toolCardDefaultState
+        self.defaultPlanOnly = defaultPlanOnly
+        self.runningSendMode = runningSendMode
         self.deviceName = deviceName
         self.appLockEnabled = appLockEnabled
         self.notifyPlanReview = notifyPlanReview
@@ -80,6 +110,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         case hapticsEnabled
         case confirmBeforeApprove
         case toolCardDefaultState
+        case defaultPlanOnly
+        case runningSendMode
         case deviceName
         case appLockEnabled
         case notifyPlanReview
@@ -97,6 +129,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
             ToolCardDefaultState.self,
             forKey: .toolCardDefaultState
         ) ?? .collapsed
+        defaultPlanOnly = try container.decodeIfPresent(Bool.self, forKey: .defaultPlanOnly) ?? true
+        runningSendMode = try container.decodeIfPresent(RunningSendMode.self, forKey: .runningSendMode) ?? .steer
         deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName) ?? "我的 iPhone"
         appLockEnabled = try container.decodeIfPresent(Bool.self, forKey: .appLockEnabled) ?? false
         notifyPlanReview = try container.decodeIfPresent(Bool.self, forKey: .notifyPlanReview) ?? true

@@ -67,7 +67,7 @@ func TestLoadOrInitAndStrict0600Permissions(t *testing.T) {
 	if err = os.Chmod(cfg1.Relay.TokenPath, 0o644); err != nil {
 		t.Fatalf("chmod token 0644: %v", err)
 	}
-	if _, err := LoadRelayToken(cfg1.Relay.TokenPath); err == nil {
+	if _, loadErr := LoadRelayToken(cfg1.Relay.TokenPath); loadErr == nil {
 		t.Fatal("expected error for 0644 relay.token")
 	}
 

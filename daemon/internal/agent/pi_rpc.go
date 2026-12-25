@@ -28,6 +28,7 @@ const (
 	defaultEventChanCapacity  = 256
 	defaultMaxToolOutputBytes = 16 * 1024
 	defaultUITimeoutMs        = 300000
+	planOnlySystemPrompt      = "Pipi Plan-Only safety mode is active. Do NOT modify files, create files, or run shell commands. Only read and inspect the repository, analyze risks, and produce a structured implementation plan for user approval."
 )
 
 // PiRPCOptions 配置 PiRPCProvider 的可执行路径、目录白名单、超时及防休眠联动回调。
@@ -161,9 +162,12 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		}
 	}
 
-	mode := spec.Mode
+	mode := strings.TrimSpace(spec.Mode)
 	if mode == "" {
 		mode = protocol.SessionModeNormal
+	}
+	if mode != protocol.SessionModeNormal && mode != protocol.SessionModePlanOnly {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidSessionMode, mode)
 	}
 	projectName := filepath.Base(canonicalCwd)
 	title := strings.TrimSpace(spec.Title)
@@ -171,8 +175,16 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		title = projectName
 	}
 
-	args := make([]string, 0, 4+len(p.extraArgs))
+	args := make([]string, 0, 10+len(p.extraArgs))
 	args = append(args, "--mode", "rpc")
+	if mode == protocol.SessionModePlanOnly {
+		// 启用只读工具并禁用 bash/powershell/edit/write，同时保留扩展（如 plannotator）。
+		args = append(args,
+			"--tools", "+grep,+find,+ls",
+			"--exclude-tools", "bash,powershell,edit,write",
+			"--append-system-prompt", planOnlySystemPrompt,
+		)
+	}
 	args = append(args, p.extraArgs...)
 	if canonicalResume != "" {
 		args = append(args, "--session", canonicalResume)
@@ -181,7 +193,7 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 	// #nosec G204 -- piBinary 来自受控配置 paths.pi_binary，参数为固定标志与白名单校验后的路径
 	cmd := exec.Command(p.piBinary, args...)
 	cmd.Dir = canonicalCwd
-	cmd.Env = buildPiEnv(os.Environ())
+	cmd.Env = buildPiEnv(os.Environ(), mode)
 	// 独立进程组（Setpgid=true），确保 Close 时 SIGINT -> SIGKILL 完整回收子进程树。
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -233,6 +245,7 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 	p.logger.Info("started pi rpc session",
 		"sessionId", sessionID,
 		"cwd", canonicalCwd,
+		"mode", mode,
 		"pid", cmd.Process.Pid,
 	)
 
@@ -936,17 +949,23 @@ func (s *piRPCSession) tryEmit(ev NormalizedEvent) {
 	}
 }
 
-func buildPiEnv(base []string) []string {
-	out := make([]string, 0, len(base)+3)
+func buildPiEnv(base []string, mode string) []string {
+	out := make([]string, 0, len(base)+4)
 	for _, kv := range base {
 		if strings.HasPrefix(kv, "PLANNOTATOR_BROWSER=") ||
 			strings.HasPrefix(kv, "PLANNOTATOR_ORIGIN=") ||
-			strings.HasPrefix(kv, "PIPI_BRIDGE_DISABLED=") {
+			strings.HasPrefix(kv, "PIPI_BRIDGE_DISABLED=") ||
+			strings.HasPrefix(kv, "PIPI_SESSION_MODE=") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "PLANNOTATOR_BROWSER=none", "PLANNOTATOR_ORIGIN=pi", "PIPI_BRIDGE_DISABLED=1")
+	out = append(out,
+		"PLANNOTATOR_BROWSER=none",
+		"PLANNOTATOR_ORIGIN=pi",
+		"PIPI_BRIDGE_DISABLED=1",
+		"PIPI_SESSION_MODE="+mode,
+	)
 	return out
 }
 
