@@ -3,7 +3,9 @@ import OSLog
 import PipiCrypto
 import PipiNetwork
 import PipiProtocol
+import PipiRuntime
 import PipiStorage
+import UserNotifications
 
 /// 单台宿主机的运行时连接与 E2EE 代际诊断快照。
 struct HostRuntimeStatus: Sendable, Equatable {
@@ -37,10 +39,12 @@ struct HostRuntimeStatus: Sendable, Equatable {
     }
 }
 
-/// 导航目标路由（2 层扁平信息架构：`Home` -> `Hosts` / `Settings`）。
+/// 导航目标路由（2 层扁平信息架构：`Home` -> `Chat` / `PlanReview` / `Hosts` / `Settings`）。
 enum AppRoute: Hashable {
     case hosts
     case settings
+    case chat(SessionKey)
+    case planReview(PlanReviewTarget)
 }
 
 /// Pipi iOS 应用级全局状态中枢（`@Observable` + `@MainActor`，严格遵守 Swift 6 隔离）。
@@ -51,16 +55,27 @@ final class AppStore {
 
     var hosts: [PairedHostRecord] = []
     var runtimeByHostId: [String: HostRuntimeStatus] = [:]
+    var workspace: WorkspaceSnapshot = .empty
+    var draftSummary: DraftStorageSummary = .empty
+    var selectedHostFilterId: String?
     var preferences: AppPreferences = .init()
     var deviceId: String = ""
     var isBootstrapped = false
 
     /// DeepLink / 扫码待确认配对载荷。
     var pendingPairing: PairingRequest?
-    /// 冷/热启动收到的会话或审阅 DeepLink（待 M1-09/M1-10 消费直达页面）。
-    var pendingDeepLink: PipiDeepLink?
+    /// 冷/热启动 DeepLink 统一路由器（`pipi://review/...` 与 `pipi://session/...`）。
+    let deepLinkRouter = DeepLinkRouter()
+    /// 进入 Chat 时需要自动弹出的阻塞型 UI 请求 ID。
+    var pendingAutoPresentUIRequestId: String?
     /// 全局脱敏错误提示文案。
     var lastAlertMessage: String?
+
+    /// APNs 推送注册状态与权限快照（严禁将 `apnsDeviceTokenHex` 写入日志或 UserDefaults）。
+    var apnsState: APNsRegistrationState = .idle
+    var apnsAuthorizationStatus: UNAuthorizationStatus = .notDetermined
+    var apnsLastSyncedAt: Date?
+    var apnsDeviceTokenHex: String?
 
     /// 设置页 iOS Doctor `/healthz` 最近一次探测结果。
     var latestHealthCheck: RelayHealthCheckResult?
@@ -70,76 +85,42 @@ final class AppStore {
 
     let hostStore: HostStore
     let preferencesStore: any PreferencesStore
+    let draftStore: DraftStore
+    let workspaceCoordinator: WorkspaceCoordinator
     let pairClient: PairClient
+    let pushClient: PushClient
     let diagnosticsClient: RelayDiagnosticsClient
     let dialer: any WebSocketDialer
 
     var transports: [String: RelayWSTransport] = [:]
     var eventTasks: [String: Task<Void, Never>] = [:]
+    var workspaceUpdatesTask: Task<Void, Never>?
 
     init(
         hostStore: HostStore = HostStore(),
         preferencesStore: any PreferencesStore = UserDefaultsPreferencesStore(),
+        draftStore: DraftStore = DraftStore(),
         pairClient: PairClient = PairClient(),
+        pushClient: PushClient = PushClient(),
         diagnosticsClient: RelayDiagnosticsClient = RelayDiagnosticsClient(),
         dialer: any WebSocketDialer = URLSessionWebSocketDialer()
     ) {
         self.hostStore = hostStore
         self.preferencesStore = preferencesStore
+        self.draftStore = draftStore
+        workspaceCoordinator = WorkspaceCoordinator(draftStore: draftStore)
         self.pairClient = pairClient
+        self.pushClient = pushClient
         self.diagnosticsClient = diagnosticsClient
         self.dialer = dialer
     }
 
-    /// 供 `#Preview` 使用的无 Keychain 依赖预览状态。
-    static func preview(withSampleHosts: Bool = false) -> AppStore {
-        let store = AppStore(
-            hostStore: HostStore(secureStore: InMemorySecureStore()),
-            preferencesStore: InMemoryPreferencesStore()
-        )
-        store.deviceId = "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff"
-        store.isBootstrapped = true
-        if withSampleHosts {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            let mac = PairedHostRecord(
-                hostId: "9a1f2b3c-1111-4222-8333-444455556666",
-                hostName: "MacBook-Pro",
-                hostOS: .darwin,
-                relayUrl: "https://relay.pipi.example.com",
-                directUrl: nil,
-                hostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
-                pairedAt: nowMs - 86_400_000,
-                lastSeenAt: nowMs
-            )
-            let linux = PairedHostRecord(
-                hostId: "3c4d5e6f-2222-4333-8444-555566667777",
-                hostName: "Dev-Workstation",
-                hostOS: .linux,
-                relayUrl: "https://relay.pipi.example.com",
-                directUrl: nil,
-                hostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
-                pairedAt: nowMs - 172_800_000,
-                lastSeenAt: nowMs - 720_000
-            )
-            store.hosts = [mac, linux]
-            store.runtimeByHostId[mac.hostId] = HostRuntimeStatus(
-                connectionState: .connected,
-                sendEpoch: 4,
-                recvEpoch: 3,
-                lastSeenAt: nowMs
-            )
-            store.runtimeByHostId[linux.hostId] = HostRuntimeStatus(
-                connectionState: .hostOffline(lastSeenAt: nowMs - 720_000),
-                sendEpoch: 2,
-                recvEpoch: 2,
-                lastSeenAt: nowMs - 720_000
-            )
-        }
-        return store
+    var onlineHosts: [PairedHostRecord] {
+        hosts.filter { runtimeByHostId[$0.hostId]?.isOnline == true }
     }
 
     var onlineHostCount: Int {
-        hosts.filter { runtimeByHostId[$0.hostId]?.isOnline == true }.count
+        onlineHosts.count
     }
 
     var offlineHosts: [PairedHostRecord] {
@@ -152,14 +133,20 @@ final class AppStore {
         }
     }
 
+    var isMultiHost: Bool {
+        hosts.count >= 2
+    }
+
     var primaryRelayURL: String? {
         hosts.compactMap(\.relayUrl).first { !$0.isEmpty }
     }
 
-    /// 冷启动引导：加载偏好、设备标识与已配对主机，并自动建立 E2EE 长连接。
+    /// 冷启动引导：加载偏好、离线草稿摘要、设备标识与已配对主机，并自动建立 E2EE 长连接。
     func bootstrap() async {
         guard !isBootstrapped else { return }
+        startWorkspaceObserver()
         preferences = await preferencesStore.load()
+        draftSummary = await draftStore.bootstrap()
         do {
             deviceId = try await hostStore.loadOrCreateDeviceId()
             hosts = try await hostStore.listHosts()
@@ -172,6 +159,7 @@ final class AppStore {
             appendDiagnosticLog("初始化失败：\(error.localizedDescription)")
         }
         isBootstrapped = true
+        setupAPNsAndDeepLinkBridge()
     }
 
     /// 更新并持久化偏好设置。
@@ -185,19 +173,7 @@ final class AppStore {
 
     /// 处理外部 `pipi://` DeepLink（扫码配对或锁屏通知直达）。
     func handleIncomingURL(_ url: URL) {
-        do {
-            let link = try PipiDeepLink.parse(url: url)
-            switch link {
-            case .pair(let payload):
-                pendingPairing = PairingRequest(payload: payload, source: .externalLink)
-                appendDiagnosticLog("收到外部配对链接")
-            case .review, .session:
-                pendingDeepLink = link
-                appendDiagnosticLog("已缓存 DeepLink 路由，待进入对应视图")
-            }
-        } catch {
-            lastAlertMessage = error.localizedDescription
-        }
+        deepLinkRouter.enqueue(url: url, appStore: self)
     }
 
     /// 完成扫码配对握手、持久化 Keychain 并立即建立该主机的 E2EE 长连接。
@@ -210,23 +186,34 @@ final class AppStore {
         hosts = try await hostStore.listHosts()
         appendDiagnosticLog("完成配对主机：\(record.hostName)")
         await startTransport(for: record)
+        if let tokenHex = apnsDeviceTokenHex {
+            await uploadAPNsTokenToPairedHosts(tokenHex)
+        } else {
+            await refreshAPNsAuthorizationStatus(requestIfNeeded: true)
+        }
         return record
     }
 
     /// 重命名已配对主机。
     func renameHost(hostId: String, newName: String) async {
         do {
-            _ = try await hostStore.renameHost(hostId: hostId, newName: newName)
+            let updated = try await hostStore.renameHost(hostId: hostId, newName: newName)
             hosts = try await hostStore.listHosts()
+            await workspaceCoordinator.updateHostName(updated.hostName, for: hostId)
             appendDiagnosticLog("已重命名主机")
         } catch {
             lastAlertMessage = error.localizedDescription
         }
     }
 
-    /// 解绑主机并清理 Keychain 与运行中长连接。
+    /// 解绑主机并清理 Keychain、运行中长连接与工作台状态。
     func deleteHost(hostId: String) async {
         await stopTransport(for: hostId)
+        await workspaceCoordinator.unregisterHost(hostId)
+        draftSummary = await draftStore.summary()
+        if selectedHostFilterId == hostId {
+            selectedHostFilterId = nil
+        }
         do {
             try await hostStore.deleteHost(hostId: hostId)
             hosts = try await hostStore.listHosts()
@@ -277,10 +264,13 @@ final class AppStore {
             "App: \(appVersion) (\(buildNumber)) · Bundle: \(PipiProtocolConstants.bundleID)",
             "Device: \(preferences.deviceName) (\(shortDevice)...)",
             "Hosts: \(hosts.count) total, \(onlineHostCount) online",
+            "APNs: \(apnsState.statusLabel) (\(Self.currentAPNsEnvironmentDisplayName))",
+            "Sessions: \(workspace.sortedSessions().count), Pending: \(workspace.allPendingActions.count), Drafts: \(draftSummary.count)",
         ]
         if let health = latestHealthCheck {
             lines.append(
-                "Relay /healthz: ok=\(health.health.isOK), rtt=\(health.rttMs)ms, apns=\(health.health.apnsEnabled)")
+                "Relay /healthz: ok=\(health.health.isOK), rtt=\(health.rttMs)ms, apns=\(health.health.apnsEnabled)"
+            )
         }
         for (index, host) in hosts.enumerated() {
             if let status = runtimeByHostId[host.hostId], let code = status.lastRejectedFrameCode {

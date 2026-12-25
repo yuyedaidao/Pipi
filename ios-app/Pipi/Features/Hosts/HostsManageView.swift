@@ -9,6 +9,7 @@ import SwiftUI
 /// 持久化 `epoch` 状态、手动重连探测、左滑重命名/解绑及扫码配对入口。
 struct HostsManageView: View {
     @Environment(AppStore.self) private var appStore
+    @Environment(\.dismiss) private var dismiss
 
     let onScan: () -> Void
     @State private var hostPendingRename: PairedHostRecord?
@@ -41,6 +42,11 @@ struct HostsManageView: View {
                         HostRowView(
                             host: host,
                             runtime: appStore.runtimeByHostId[host.hostId] ?? HostRuntimeStatus(),
+                            showSessionsAction: appStore.isMultiHost,
+                            onViewSessions: {
+                                appStore.selectedHostFilterId = host.hostId
+                                dismiss()
+                            },
                             onReconnect: {
                                 Task { await appStore.reconnectHost(hostId: host.hostId) }
                             }
@@ -162,6 +168,8 @@ struct HostsManageView: View {
 struct HostRowView: View {
     let host: PairedHostRecord
     let runtime: HostRuntimeStatus
+    var showSessionsAction = false
+    var onViewSessions: (() -> Void)?
     let onReconnect: () -> Void
 
     var body: some View {
@@ -186,7 +194,12 @@ struct HostRowView: View {
 
                 Spacer()
 
-                if !runtime.isOnline {
+                if runtime.isOnline, showSessionsAction, let onViewSessions {
+                    Button("看会话", action: onViewSessions)
+                        .font(PipiTypography.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(PipiColor.accent)
+                } else if !runtime.isOnline {
                     Button("重试", action: onReconnect)
                         .font(PipiTypography.caption.weight(.semibold))
                         .buttonStyle(.bordered)

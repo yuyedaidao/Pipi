@@ -20,6 +20,11 @@ let package = Package(
         .library(name: "PipiCrypto", targets: ["PipiCrypto"]),
         .library(name: "PipiStorage", targets: ["PipiStorage"]),
         .library(name: "PipiNetwork", targets: ["PipiNetwork"]),
+        .library(name: "PipiMarkdown", targets: ["PipiMarkdown"]),
+        .library(name: "PipiRuntime", targets: ["PipiRuntime"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.7.0"),
     ],
     targets: [
         // 1. 协议层（零外部依赖）
@@ -49,6 +54,24 @@ let package = Package(
             ],
             swiftSettings: swiftSettings
         ),
+        // 5. Plan Markdown 分块解析器（内部封装 swift-markdown，对外仅暴露 Sendable 模型）
+        .target(
+            name: "PipiMarkdown",
+            dependencies: [
+                .product(name: "Markdown", package: "swift-markdown"),
+            ],
+            swiftSettings: swiftSettings
+        ),
+        // 6. 运行时编排层（33ms DeltaCoalescer + 会话流状态机 + 跨主机协调器）
+        .target(
+            name: "PipiRuntime",
+            dependencies: [
+                "PipiProtocol",
+                "PipiStorage",
+                "PipiNetwork",
+            ],
+            swiftSettings: swiftSettings
+        ),
 
         // --- Swift Testing 单元测试套件 ---
         .testTarget(
@@ -71,6 +94,21 @@ let package = Package(
             dependencies: [
                 "PipiNetwork",
                 "PipiCrypto",
+                "PipiStorage",
+                "PipiProtocol",
+            ],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "PipiMarkdownTests",
+            dependencies: ["PipiMarkdown"],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "PipiRuntimeTests",
+            dependencies: [
+                "PipiRuntime",
+                "PipiNetwork",
                 "PipiStorage",
                 "PipiProtocol",
             ],

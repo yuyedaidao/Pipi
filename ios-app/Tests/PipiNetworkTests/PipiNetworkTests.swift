@@ -345,6 +345,60 @@ struct PipiNetworkTests {
         #expect(frames.allSatisfy { $0.epoch == 1 })
     }
 
+    @Test("未跟踪会话的迟到事件不会重新登记重连补帧，且跳号不会越过缺口")
+    func untrackedAndGappedEventsDoNotCorruptReattachSeq() async throws {
+        let keys = try E2EESessionKeys(keyC2H: Data(repeating: 0x3A, count: 32), keyH2C: Data(repeating: 0x4B, count: 32))
+        let clientSession = try E2EESession(role: .client, localId: "dev-1", peerId: "host-1", keys: keys)
+        let hostSession = try E2EESession(role: .host, localId: "host-1", peerId: "dev-1", keys: keys)
+        _ = try await hostSession.advanceSendEpoch()
+
+        let conn1 = MockWebSocketConnection()
+        let conn2 = MockWebSocketConnection()
+        let dialer = MockWebSocketDialer(connections: [conn1, conn2])
+        let transport = RelayWSTransport(
+            hostId: "host-1", deviceId: "dev-1", relayUrl: "https://relay.example.com",
+            relayDeviceToken: "tok", e2eeSession: clientSession, dialer: dialer,
+            config: RelayWSTransportConfiguration(initialBackoff: .milliseconds(10), jitterRatio: 0)
+        )
+
+        await transport.trackActiveSession(sessionId: "sess_tracked", lastSeq: 5)
+        await transport.start()
+        try await waitUntil { await conn1.sentTexts.count >= 2 }
+
+        // 1. 连续事件 seq=6 推进到 6；跳号事件 seq=9 不越过缺口
+        let ev6 = try InnerEnvelope.make(
+            type: .sessionEvent, sessionId: "sess_tracked",
+            payload: SessionEventPayload(seq: 6, kind: "text_delta", data: .object(["delta": .string("ok")]))
+        )
+        let ev9 = try InnerEnvelope.make(
+            type: .sessionEvent, sessionId: "sess_tracked",
+            payload: SessionEventPayload(seq: 9, kind: "text_delta", data: .object(["delta": .string("gap")]))
+        )
+        // 2. 已退订/未跟踪会话的迟到事件不应被重新加入 activeSessions
+        let evUntracked = try InnerEnvelope.make(
+            type: .sessionEvent, sessionId: "sess_detached",
+            payload: SessionEventPayload(seq: 1, kind: "text_delta", data: .object(["delta": .string("late")]))
+        )
+        for env in [ev6, ev9, evUntracked] {
+            let outer = try await hostSession.sealInner(env)
+            let json = try String(decoding: JSONEncoder().encode(outer), as: UTF8.self)
+            await conn1.pushIncoming(json)
+        }
+        try await Task.sleep(for: .milliseconds(40))
+
+        // 触发重连：应仅对 sess_tracked 补发 lastSeq=6，且不包含 sess_detached
+        await transport.reconnectNow()
+        try await waitUntil { await conn2.sentTexts.count >= 2 }
+        let sent2 = await conn2.sentTexts
+        #expect(sent2.count == 2)
+        let outerAttach = try JSONDecoder().decode(OuterE2EEEnvelope.self, from: Data(sent2[1].utf8))
+        let innerAttach = try await hostSession.openInner(outerAttach)
+        #expect(innerAttach.sessionId == "sess_tracked")
+        #expect(try innerAttach.decodePayload(SessionAttachPayload.self).lastSeq == 6)
+
+        await transport.stop()
+    }
+
     @Test("中继端点拒绝明文 URL 以及会干扰固定路径的凭据、查询与片段", arguments: [
         "http://relay.example.com", "ws://relay.example.com", "https://user@relay.example.com",
         "https://relay.example.com?unexpected=1", "https://relay.example.com#unexpected",

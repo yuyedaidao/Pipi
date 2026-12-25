@@ -46,6 +46,9 @@ public struct AppPreferences: Sendable, Codable, Equatable {
     public var toolCardDefaultState: ToolCardDefaultState
     public var deviceName: String
     public var appLockEnabled: Bool
+    public var notifyPlanReview: Bool
+    public var notifyUIRequest: Bool
+    public var notifyTaskDone: Bool
 
     public init(
         appearance: AppearancePreference = .system,
@@ -54,7 +57,10 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         confirmBeforeApprove: Bool = true,
         toolCardDefaultState: ToolCardDefaultState = .collapsed,
         deviceName: String = "我的 iPhone",
-        appLockEnabled: Bool = false
+        appLockEnabled: Bool = false,
+        notifyPlanReview: Bool = true,
+        notifyUIRequest: Bool = true,
+        notifyTaskDone: Bool = true
     ) {
         self.appearance = appearance
         self.wrapCodeLines = wrapCodeLines
@@ -63,6 +69,39 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         self.toolCardDefaultState = toolCardDefaultState
         self.deviceName = deviceName
         self.appLockEnabled = appLockEnabled
+        self.notifyPlanReview = notifyPlanReview
+        self.notifyUIRequest = notifyUIRequest
+        self.notifyTaskDone = notifyTaskDone
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case appearance
+        case wrapCodeLines
+        case hapticsEnabled
+        case confirmBeforeApprove
+        case toolCardDefaultState
+        case deviceName
+        case appLockEnabled
+        case notifyPlanReview
+        case notifyUIRequest
+        case notifyTaskDone
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        appearance = try container.decodeIfPresent(AppearancePreference.self, forKey: .appearance) ?? .system
+        wrapCodeLines = try container.decodeIfPresent(Bool.self, forKey: .wrapCodeLines) ?? false
+        hapticsEnabled = try container.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
+        confirmBeforeApprove = try container.decodeIfPresent(Bool.self, forKey: .confirmBeforeApprove) ?? true
+        toolCardDefaultState = try container.decodeIfPresent(
+            ToolCardDefaultState.self,
+            forKey: .toolCardDefaultState
+        ) ?? .collapsed
+        deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName) ?? "我的 iPhone"
+        appLockEnabled = try container.decodeIfPresent(Bool.self, forKey: .appLockEnabled) ?? false
+        notifyPlanReview = try container.decodeIfPresent(Bool.self, forKey: .notifyPlanReview) ?? true
+        notifyUIRequest = try container.decodeIfPresent(Bool.self, forKey: .notifyUIRequest) ?? true
+        notifyTaskDone = try container.decodeIfPresent(Bool.self, forKey: .notifyTaskDone) ?? true
     }
 }
 

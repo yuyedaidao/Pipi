@@ -131,4 +131,65 @@ struct PipiStorageTests {
         #expect(reloaded.appearance == .dark)
         #expect(reloaded.wrapCodeLines)
     }
+
+    @Test("DraftStore 按 (hostId, sessionId) 隔离、防抖合并写入、重启恢复与清空")
+    func draftStoreIsolationDebounceAndRecovery() async throws {
+        let persistence = InMemoryDraftPersistence()
+        let store = DraftStore(persistence: persistence, debounceInterval: .milliseconds(30))
+
+        let keyA = DraftKey(hostId: "host-a", sessionId: "sess-1")
+        let keyB = DraftKey(hostId: "host-b", sessionId: "sess-1")
+
+        _ = await store.scheduleSave(key: keyA, text: "先")
+        _ = await store.scheduleSave(key: keyA, text: "先梳")
+        _ = await store.scheduleSave(key: keyA, text: "先梳理并发风险")
+        _ = await store.scheduleSave(key: keyB, text: "另一个主机的同名会话草稿")
+
+        #expect(await store.load(key: keyA) == "先梳理并发风险")
+        #expect(await store.load(key: keyB) == "另一个主机的同名会话草稿")
+
+        try await Task.sleep(for: .milliseconds(70))
+        let summaryAfterDebounce = await store.summary()
+        #expect(summaryAfterDebounce.count == 2)
+        #expect(summaryAfterDebounce.countByHostId["host-a"] == 1)
+        #expect(summaryAfterDebounce.countByHostId["host-b"] == 1)
+        #expect(await persistence.recordedSaveCount() <= 2)
+
+        _ = await store.scheduleSave(key: keyA, text: "待立刻刷盘的草稿")
+        _ = await store.flushAll()
+        #expect(await store.load(key: keyA) == "待立刻刷盘的草稿")
+
+        _ = await store.remove(key: keyA)
+        #expect(await store.load(key: keyA).isEmpty)
+        #expect(await store.load(key: keyB) == "另一个主机的同名会话草稿")
+
+        let cleared = await store.clearAll()
+        #expect(cleared.isEmpty)
+        #expect(await store.load(key: keyB).isEmpty)
+    }
+
+    @Test("FileDraftPersistence 原子写盘、设置不备份标记并支持重启后恢复")
+    func fileDraftPersistenceRestartRecovery() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "pipi-draft-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let key = DraftKey(hostId: "host-mac", sessionId: "sess-restart")
+        let writer = DraftStore(
+            persistence: FileDraftPersistence(directoryURL: tempDir),
+            debounceInterval: .milliseconds(20)
+        )
+        let savedSummary = await writer.saveNow(key: key, text: "断网离线保存的指令草稿")
+        #expect(savedSummary.count == 1)
+        #expect(savedSummary.totalBytes > 0)
+
+        let fileURL = tempDir.appending(path: "drafts_v1.json").resolvingSymlinksInPath()
+        let resourceValues = try fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(resourceValues.isExcludedFromBackup == true)
+
+        let restored = DraftStore(persistence: FileDraftPersistence(directoryURL: tempDir))
+        let bootSummary = await restored.bootstrap()
+        #expect(bootSummary.count == 1)
+        #expect(await restored.load(key: key) == "断网离线保存的指令草稿")
+    }
 }

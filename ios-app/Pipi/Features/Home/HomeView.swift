@@ -1,13 +1,9 @@
 import PipiProtocol
+import PipiRuntime
 import PipiStorage
 import SwiftUI
 
 /// 工作台首页（2 层扁平架构顶层页，`docs/ios-design.md §2.6`）。
-///
-/// M1-08 交付：
-/// - 0 台主机首次空态两步扫码引导（`EmptyOnboardingView`）；
-/// - 顶栏右上角原生 `ToolbarItemGroup` 双入口（独立 `Hosts` 主机管理 + 独立 `Settings` 应用设置，由 iOS 26 自动呈现单层 Liquid Glass）；
-/// - 已配对主机连接状态摘要、离线按需轻条与 M1-09 会话/待审工作台占位骨架。
 struct HomeView: View {
     @Environment(AppStore.self) private var appStore
 
@@ -15,6 +11,7 @@ struct HomeView: View {
     @State private var isShowingScanner = false
     @State private var scannerIsPresented = false
     @State private var scannedPairing: PairingRequest?
+    @State private var isShowingCreateSheet = false
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -24,7 +21,7 @@ struct HomeView: View {
                         showScanner()
                     }
                 } else {
-                    pairedWorkspaceSkeleton
+                    workspaceContent
                 }
             }
             .navigationTitle("Pipi")
@@ -53,8 +50,20 @@ struct HomeView: View {
                     HostsManageView(onScan: showScanner)
                 case .settings:
                     SettingsView()
+                case let .chat(sessionKey):
+                    ChatView(sessionKey: sessionKey)
+                case let .planReview(target):
+                    PlanReviewView(target: target)
                 }
             }
+        }
+        .onChange(of: appStore.isBootstrapped) { _, ready in
+            if ready {
+                appStore.deepLinkRouter.consumeIfReady(appStore: appStore, navigationPath: &navigationPath)
+            }
+        }
+        .onChange(of: appStore.deepLinkRouter.pendingLink) { _, _ in
+            appStore.deepLinkRouter.consumeIfReady(appStore: appStore, navigationPath: &navigationPath)
         }
         .sheet(
             isPresented: $isShowingScanner,
@@ -74,6 +83,42 @@ struct HomeView: View {
                 appStore.pendingPairing = nil
             }
         }
+        .sheet(isPresented: $isShowingCreateSheet) {
+            CreateSessionSheet(
+                onOpenHosts: {
+                    isShowingCreateSheet = false
+                    navigationPath.append(AppRoute.hosts)
+                },
+                onCreated: { key in
+                    isShowingCreateSheet = false
+                    navigationPath.append(AppRoute.chat(key))
+                }
+            )
+        }
+        .alert(
+            "目标主机当前离线",
+            isPresented: deepLinkOfflineBinding,
+            presenting: appStore.deepLinkRouter.offlinePrompt
+        ) { _ in
+            Button("重试连接") {
+                appStore.deepLinkRouter.retryOfflinePrompt(appStore: appStore, navigationPath: &navigationPath)
+            }
+            Button("前往主机管理") {
+                appStore.deepLinkRouter.offlinePrompt = nil
+                navigationPath.append(AppRoute.hosts)
+            }
+            Button("取消", role: .cancel) {
+                appStore.deepLinkRouter.offlinePrompt = nil
+            }
+        } message: { prompt in
+            if let lastSeenAt = prompt.lastSeenAt {
+                Text(
+                    "\(prompt.hostName) 上次在线于 \(HomeFormatters.relativeTime(timestampMs: lastSeenAt))，请确认电脑端 pipid 正在运行后重试。"
+                )
+            } else {
+                Text("\(prompt.hostName) 当前离线，请确认电脑端 pipid 正在运行后重试。")
+            }
+        }
         .alert("提示", isPresented: alertPresentedBinding) {
             Button("知道了", role: .cancel) {
                 appStore.lastAlertMessage = nil
@@ -83,132 +128,190 @@ struct HomeView: View {
         }
     }
 
-    private var hostsIndicatorColor: Color {
-        if appStore.hosts.isEmpty {
-            return PipiColor.textSecondary
-        }
-        if appStore.onlineHostCount > 0 {
-            return PipiColor.semanticSuccess
-        }
-        return PipiColor.semanticPending
-    }
+    private var workspaceContent: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: PipiSpacing.large) {
+                    workspaceSubtitleBar
 
-    private var pairedWorkspaceSkeleton: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PipiSpacing.large) {
-                workspaceSubtitleBar
+                    if !appStore.offlineHosts.isEmpty {
+                        OfflineBanner(
+                            offlineHosts: appStore.offlineHosts,
+                            runtimeByHostId: appStore.runtimeByHostId,
+                            draftCountForHost: { appStore.draftCount(for: $0) },
+                            onOpenHosts: { navigationPath.append(AppRoute.hosts) }
+                        )
+                    }
 
-                if !appStore.offlineHosts.isEmpty {
-                    offlineDiagnosticStrip
+                    if !appStore.pendingActions.isEmpty {
+                        PendingReviewsBar(
+                            actions: appStore.pendingActions,
+                            isMultiHost: appStore.isMultiHost,
+                            onSelectReview: { review in
+                                navigationPath.append(AppRoute.planReview(PlanReviewTarget(pendingItem: review)))
+                            },
+                            onSelectUIRequest: { uiItem in
+                                appStore.pendingAutoPresentUIRequestId = uiItem.request.requestId
+                                navigationPath.append(AppRoute.chat(uiItem.sessionKey))
+                            }
+                        )
+                    }
+
+                    sessionsSection
                 }
-
-                workspaceReadyCard
+                .padding(.horizontal, PipiSpacing.large)
+                .padding(.top, PipiSpacing.small)
+                .padding(.bottom, 92)
+                .frame(maxWidth: PipiSpacing.maxReadableWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, PipiSpacing.large)
-            .padding(.top, PipiSpacing.small)
-            .frame(maxWidth: PipiSpacing.maxReadableWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .refreshable {
+                await appStore.refreshAllOnlineHostSessions()
+            }
+
+            newTaskFloatingButton
+                .padding(.trailing, PipiSpacing.large)
+                .padding(.bottom, PipiSpacing.large)
         }
     }
 
     private var workspaceSubtitleBar: some View {
-        HStack(spacing: PipiSpacing.small) {
-            PipiStatusDot(color: hostsIndicatorColor, size: 8)
-            Text(subtitleSummaryText)
-                .font(PipiTypography.secondary)
-                .foregroundStyle(PipiColor.textSecondary)
-            Spacer()
-            Button("主机详情") {
-                navigationPath.append(AppRoute.hosts)
+        Button {
+            navigationPath.append(AppRoute.hosts)
+        } label: {
+            HStack(spacing: PipiSpacing.small) {
+                PipiStatusDot(color: hostsIndicatorColor, size: 8)
+                Text(subtitleSummaryText)
+                    .font(PipiTypography.secondary)
+                    .foregroundStyle(PipiColor.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(PipiColor.textSecondary)
             }
-            .font(PipiTypography.caption.weight(.medium))
-            .foregroundStyle(PipiColor.accent)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
-    private var subtitleSummaryText: String {
-        if appStore.hosts.count == 1, let single = appStore.hosts.first {
-            let status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
-            return "\(single.hostName) · \(status)"
-        }
-        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线"
-    }
-
-    /// 离线主机按需轻条（在线时零占位，`docs/ios-design.md §2.6`）。
-    private var offlineDiagnosticStrip: some View {
-        HStack(spacing: PipiSpacing.medium) {
-            Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(PipiColor.semanticPending)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(appStore.offlineHosts.count) 台主机当前离线")
-                    .font(PipiTypography.secondary.weight(.medium))
-                    .foregroundStyle(PipiColor.textPrimary)
-                Text("请确认电脑已开机且 pipid 正在运行")
+    private var sessionsSection: some View {
+        VStack(alignment: .leading, spacing: PipiSpacing.medium) {
+            HStack {
+                Text("会话列表 · \(appStore.visibleSessions.count)")
+                    .font(PipiTypography.caption.weight(.semibold))
+                    .foregroundStyle(PipiColor.textSecondary)
+                Spacer()
+                Text("按最近活跃")
                     .font(PipiTypography.caption)
                     .foregroundStyle(PipiColor.textSecondary)
             }
-            Spacer()
-            Button("查看") {
-                navigationPath.append(AppRoute.hosts)
+            .padding(.horizontal, PipiSpacing.xSmall)
+
+            if appStore.isMultiHost {
+                HostFilterChips(
+                    hosts: appStore.hosts,
+                    runtimeByHostId: appStore.runtimeByHostId,
+                    selectedHostId: appStore.selectedHostFilterId,
+                    totalCount: appStore.totalActiveSessionCount,
+                    countForHost: { appStore.activeSessionCount(for: $0) },
+                    onSelect: { appStore.selectedHostFilterId = $0 }
+                )
             }
-            .font(PipiTypography.caption.weight(.semibold))
-            .foregroundStyle(PipiColor.semanticPending)
+
+            if appStore.visibleSessions.isEmpty {
+                emptySessionsCard
+            } else {
+                LazyVStack(spacing: PipiSpacing.medium) {
+                    ForEach(appStore.visibleSessions) { item in
+                        SessionRowCard(
+                            item: item,
+                            showHostTag: appStore.isMultiHost,
+                            hasDraft: appStore.hasDraft(for: item.key),
+                            onTap: {
+                                navigationPath.append(AppRoute.chat(item.key))
+                            }
+                        )
+                    }
+                }
+            }
         }
-        .padding(PipiSpacing.medium)
-        .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
-        )
     }
 
-    private var workspaceReadyCard: some View {
+    private var emptySessionsCard: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.medium) {
             HStack(spacing: PipiSpacing.small) {
-                Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(PipiColor.semanticSuccess)
-                Text("端到端加密通道已就绪")
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .foregroundStyle(PipiColor.accent)
+                Text("暂无活跃会话")
                     .font(PipiTypography.heading3)
                     .foregroundStyle(PipiColor.textPrimary)
             }
-
-            Text("已安全接入 \(appStore.hosts.count) 台开发主机。下一步（M1-09）将在此展示跨主机聚合待审快捷栏与实时流式会话列表。")
-                .font(PipiTypography.secondary)
-                .foregroundStyle(PipiColor.textSecondary)
-                .lineSpacing(4)
-
-            HStack(spacing: PipiSpacing.medium) {
-                Button {
-                    navigationPath.append(AppRoute.hosts)
-                } label: {
-                    Label("管理主机", systemImage: "desktopcomputer")
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-
-                Button {
-                    showScanner()
-                } label: {
-                    Label("扫码添加", systemImage: "qrcode.viewfinder")
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(PipiColor.accent)
-            }
-            .padding(.top, PipiSpacing.xSmall)
+            Text(
+                appStore.onlineHostCount > 0
+                    ? "点击右下角「新建任务」在宿主机白名单目录下启动一个新的托管会话。"
+                    : "当前暂无在线主机，确认电脑端 pipid 在线后下拉刷新即可同步会话。"
+            )
+            .font(PipiTypography.secondary)
+            .foregroundStyle(PipiColor.textSecondary)
+            .lineSpacing(4)
         }
         .padding(PipiSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
+                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
         )
+    }
+
+    private var newTaskFloatingButton: some View {
+        Button {
+            isShowingCreateSheet = true
+        } label: {
+            Label("新建任务", systemImage: "plus")
+                .font(PipiTypography.secondary.weight(.semibold))
+                .foregroundStyle(PipiColor.accent)
+                .padding(.horizontal, PipiSpacing.large)
+                .frame(height: 46)
+                .pipiGlass(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("新建托管任务")
+    }
+
+    private var hostsIndicatorColor: Color {
+        if appStore.hosts.isEmpty {
+            return PipiColor.textSecondary
+        }
+        if appStore.onlineHostCount > 0 {
+            return appStore.offlineHosts.isEmpty ? PipiColor.semanticSuccess : PipiColor.semanticPending
+        }
+        return PipiColor.semanticPending
+    }
+
+    private var subtitleSummaryText: String {
+        if appStore.hosts.count == 1, let single = appStore.hosts.first {
+            let status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
+            return "\(single.hostName) · \(status) · E2EE"
+        }
+        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线 · E2EE"
     }
 
     private func showScanner() {
         scannerIsPresented = true
         isShowingScanner = true
+    }
+
+    private var deepLinkOfflineBinding: Binding<Bool> {
+        Binding(
+            get: { appStore.deepLinkRouter.offlinePrompt != nil },
+            set: {
+                if !$0 {
+                    appStore.deepLinkRouter.offlinePrompt = nil
+                }
+            }
+        )
     }
 
     private var pendingPairBinding: Binding<PairingRequest?> {
@@ -225,7 +328,7 @@ struct HomeView: View {
                 if !$0 {
                     appStore.lastAlertMessage = nil
                 }
-            },
+            }
         )
     }
 }
@@ -265,20 +368,20 @@ struct EmptyOnboardingView: View {
                 onboardingStepRow(
                     step: "1",
                     title: "在电脑终端生成一次性配对码",
-                    detail: "运行 pipid pair（5 分钟有效，中继零明文）",
+                    detail: "运行 pipid pair（5 分钟有效，中继零明文）"
                 )
                 Divider()
                 onboardingStepRow(
                     step: "2",
                     title: "手机扫码完成密钥协商",
-                    detail: "双向加密密钥在本地派生并硬件隔离存于 Keychain",
+                    detail: "双向加密密钥在本地派生并硬件隔离存于 Keychain"
                 )
             }
             .padding(PipiSpacing.large)
             .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5),
+                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
             )
             .padding(.horizontal, PipiSpacing.large)
 
@@ -296,7 +399,6 @@ struct EmptyOnboardingView: View {
             Spacer()
         }
         .frame(maxWidth: PipiSpacing.maxReadableWidth)
-        // 抬高配对内容，同时让布局保留正常的安全区约束。
         .padding(.bottom, PipiSpacing.xLarge * 2)
     }
 
@@ -326,8 +428,14 @@ struct EmptyOnboardingView: View {
         .preferredColorScheme(.light)
 }
 
-#Preview("首页 - 多机工作台（深色）") {
+#Preview("首页 - 单机极简工作台（浅色）") {
     HomeView()
-        .environment(AppStore.preview(withSampleHosts: true))
+        .environment(AppStore.preview(withSampleHosts: true, singleHost: true))
+        .preferredColorScheme(.light)
+}
+
+#Preview("首页 - 多机聚合工作台（深色）") {
+    HomeView()
+        .environment(AppStore.preview(withSampleHosts: true, singleHost: false))
         .preferredColorScheme(.dark)
 }

@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M1（极速垂直闭环 Alpha）**
-- **Last Completed Task**: **`M1-08`**（按 [docs/ios-design.md](ios-design.md) 完成 Local SPM `ios-app/Package.swift` + Xcode 27 JSON `Pipi.xcodeproj/project.xcproj`（`com.wyq.pipi`, iOS 26.0+, Swift 6 严格并发）、`PipiProtocol`/`PipiCrypto`/`PipiStorage`/`PipiNetwork` 4 个核心模块与 15 项 `Swift Testing` 测试（100% 跑通 `protocol_frames.json`、`envelope.schema.json` 与 `e2ee_v1.json` 跨语言黄金向量）、`DesignSystem`（系统动态语义色 + 原生 Liquid Glass 约束）、`Home` 空态与原生 `ToolbarItemGroup` 双入口骨架、独立 `Hosts`（含 VisionKit 扫码 + 手动粘贴兜底与配对确认）及独立 `Settings` 基础 6 分组；同步落地 CI 阶段二 `xcode-27` 与 `scripts/verify.sh` 全门禁，全量 36 个 Swift 文件 `swiftlint` 0 违规、`swift test` 与 `xcodebuild build` 100% 全绿）
-- **Next Recommended Task**: **`M1-09`**（落地 `PipiRuntime` 33ms `DeltaCoalescer` + 会话流状态机 + `DraftStore`、`Home` 完整工作台跨主机聚合待审快捷栏/活跃会话列表/白名单目录新建任务，以及极简流式 `Chat` 对话页与阻塞型 `session.ui_request` 原生弹窗）
+- **Last Completed Task**: **`M1-10`**（新增 `PipiMarkdown` Local SPM 模块并在模块内隔离封装 `swiftlang/swift-markdown` 0.9.0，对外暴露 `Sendable` 分块模型、稳定 `blockId` 与 `:::question` 单/多选解析；补齐 `WorkspaceCoordinator` 的 `review.fetch`/`review.detail`/`review.approve`/`review.deny` 与 `PipiNetwork/PushClient`；落地纯原生 `PlanReviewView`（段落轻点批注、3pt 琥珀竖条与内联批注气泡、`:::question` 卡片、底部 `GlassEffectContainer` 双操作栏、Settings 防误触二次确认联动、`REVIEW_STALE` 保留未提交批注自动刷新、提交/远端关闭触觉反馈自动返回）并替换 Home/Chat 过渡弹窗；配置 `Pipi.entitlements`（`aps-environment`）、`PipiAppDelegate`、`AppStore+Push`（`/v1/push/register` + Settings 第 3 分组实时状态与重新注册）及 `DeepLinkRouter`（冷/热启动 `pipi://review/...` 与 `pipi://session/...` 含离线重试）；`make verify` 全绿，36 项 Swift Testing 全通过，iOS Simulator 零错误构建）
+- **Next Recommended Task**: **`M1-10` 真机签名与 5G 闭环验收 → `M2-01`**（需在 Xcode → Settings → Accounts 重新登录 Apple ID `wyqpadding@gmail.com` 以自动签发含 `aps-environment` Push Notifications 能力的 `com.wyq.pipi` Provisioning Profile，随后在真机 WYQ 安装并完成 5G 锁屏推送闭环验收）
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -30,8 +30,8 @@
 | `M1-06` | Plannotator 监听、原生 JSON 适配器（含独立跨 Agent 审批）与脱敏推送触发 | `[x]` | `810db01` | 双层 `127.0.0.1` 防 SSRF、支持 `sessionId=nil` 独立审批、`plan`/`annotate` 自动路由、`409`→`REVIEW_STALE`，`-race` 与 `golangci-lint` 全绿 |
 | `M1-07` | VPS 部署 `pipi-relay` 与 M1 服务端端到端集成测试 | `[x]` | `fb348b8` | `pipid start` 接线 + 真 `pipi-relay` E2E 测试 + 公网 VPS 443 TLS & `.p8` 上线验收全绿 |
 | `M1-08` | Swift 6 Xcode 工程 + `Core/Crypto` + `RelayWSTransport` + 扫码配对 | `[x]` | `1431996` | Xcode 27 `project.xcproj` + Local SPM 4 模块 + `e2ee_v1.json` & `protocol_frames.json` 100% 全绿 + CI 阶段二 |
-| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[ ]` | — | 33ms 合帧 + 顶部独立审批快捷栏 + 离线容错 |
-| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[ ]` | — | 🎯 M1 闭环 & Dogfooding 拐点（含独立跨 Agent 审批） |
+| `M1-09` | 会话/待审列表与极简流式对话页（含双向 UI 弹窗与草稿暂存） | `[x]` | — | `PipiRuntime` 33ms 合帧 + 完整 `Home`/`Chat`/`UIRequestSheet` + `DraftStore`，`make verify` 全绿并已真机部署 |
+| `M1-10` | 纯原生 `PlanReviewView` + APNs 锁屏推送 DeepLink 直达 | `[~]` | — | 代码与 `make verify` 全绿；待 Xcode 重登 Apple ID 签发 Push Profile 后真机安装验收 |
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[ ]` | — | 原 `M3-01` 提前，M1 验收后立即落地无感常驻 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[ ]` | — | 工位终端 `pi` 离席完整接管 |
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[ ]` | — | 保留精华，复用 `M1-05` 已有 `follow_up` 后端 |
@@ -40,6 +40,50 @@
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-25 — 纯原生 `PlanReviewView`、`PipiMarkdown`、APNs 推送注册与 `DeepLinkRouter`（`M1-10`）
+
+- **Completed**:
+  - **`PipiMarkdown` Local SPM 模块（同步接入 `ios-app/Package.swift` 与 `Pipi.xcodeproj/project.xcproj`）**：
+    - 通过 SPM 引入 `swiftlang/swift-markdown`（锁定解析 `0.9.0`），严格仅在 `PipiMarkdown` 内部 `import Markdown`，对外仅暴露不可变 `Sendable` 模型（`PlanDocument`、`PlanBlock`、`PlanBlockKind`、`PlanListItem`、`PlanQuestion`、`PlanQuestionOption`）。
+    - 实现确定性 FNV-1a 64-bit `blockId` 生成器（重复内容自动追加序号后缀，保证 `REVIEW_STALE` 刷新后未修改段落的 `blockId` 稳定保留批注）与 `:::question` 单/多选卡片预解析（支持 `Recommended`/`推荐` 徽标、默认选中、副标题说明，自动忽略围栏代码块内的伪指令，空/畸形输入零崩溃容错）。
+    - 新增 `PipiMarkdownTests`（5 项 Swift Testing 全通过）。
+  - **审阅 RPC 与 APNs 注册底层能力**：
+    - `PipiRuntime/WorkspaceCoordinator+Review.swift` & `WorkspaceCoordinator+Events.swift`：新增 `fetchReview`/`approveReview`/`denyReview`，接入 `.reviewDetail` `replyTo` 关联解析与 `plannotator.closed` 的 `lastClosedReview` 事件广播；新增 `ReviewCoordinatorTests`（2 项测试）。
+    - `PipiNetwork/PushClient.swift`：实现 `POST /v1/push/register`（携带 `Authorization: Bearer <relayDeviceToken>` 与 `PushRegisterRequest`）；新增 `PushClientTests`（2 项测试）。
+    - `PipiStorage/AppPreferences.swift`：向后兼容新增 3 类推送偏好开关（`notifyPlanReview`、`notifyUIRequest`、`notifyTaskDone`）。
+  - **纯原生 `PlanReviewView`（`ios-app/Pipi/Features/PlanReview/`）**：
+    - `PlanReviewView`、`PlanReviewViewModel`、`PlanBlockView`、`QuestionCardView`、`PlanReviewSheets`：严格对齐 [docs/ios-design.md](ios-design.md) §2.6 与[交互原型 v3](pipi-ios-design-prototype.html)，支持关联会话审批与独立跨 Agent 审批（`sessionId == nil`）、轻点段落/列表/代码块添加/编辑/删除 Comment、3pt 琥珀竖条与内联批注气泡、`:::question` 原生单/多选卡片、底部 `GlassEffectContainer` 双操作栏、Settings「批准执行二次确认」开关（可附 `note`）、`REVIEW_STALE` 保留未提交批注自动刷新，以及提交成功/收到 `plannotator.closed` 触觉反馈自动返回。
+    - 彻底移除 `PendingReviewPreviewSheet.swift`，并将 `Home` 顶部待审快捷栏与 `Chat` 顶部待审横幅均改为直达 `AppRoute.planReview`。
+  - **APNs 推送与 `DeepLinkRouter`**：
+    - 配置 `ios-app/Config/Pipi.entitlements`（`aps-environment = development`）、新增 `PipiAppDelegate`（`UNUserNotificationCenterDelegate` + `APNsBridge` 冷启动令牌与通知点击缓冲，遵守 `ADR-05` 不提供锁屏免解锁盲审 Action）与 `AppStore+Push.swift`（获取 `deviceToken` 后向全部已配对主机对应 `pipi-relay` 上报 `/v1/push/register`），联动 `SettingsView` 第 3 分组展示实时 APNs 状态、`Sandbox`/`Production` 环境与「重新注册」按钮。
+    - 新增 `DeepLinkRouter`，完整打通冷/热启动的 `pipi://review/{hostId}/{reviewId}` 与 `pipi://session/{hostId}/{sessionId}` 路由，命中离线主机时弹出含上次在线时间的离线提示并支持一键重试或跳转主机管理。
+- **Verification**:
+  - `./scripts/verify.sh base`（密钥扫描、4 个协议 JSON、15 个 Markdown 链接）100% 通过。
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && ./scripts/verify.sh go`（`relay/` & `daemon/` `go vet` / `-race`）100% 通过。
+  - `./scripts/verify.sh ios`：`swiftlint` 69 个 Swift 文件 **0 error**（本次新增/修改代码 **0 warning**）、`swift test` **9 套件 36 项 `Swift Testing` 全部通过**、`xcodebuild`（iOS Simulator 26.0+ / Swift 6 严格并发）`BUILD SUCCEEDED`。
+- **Deviations & Escalations**:
+  - 真机 **WYQ（iPhone 16 Plus, `00008140-0016798C2682801C`）** `xcodebuild -allowProvisioningUpdates` 编译受阻于本地 Xcode Apple ID 登录态失效：`Unable to log in with account 'wyqpadding@gmail.com'`，导致无法自动为 `com.wyq.pipi` 签发包含 `Push Notifications` (`aps-environment`) 能力的 Provisioning Profile（现有通配符 Profile `iOS Team Provisioning Profile: *` 不含推送能力）。
+- **Next Session Notes**:
+  - 请在 Xcode → Settings → Accounts 重新登录 Apple ID `wyqpadding@gmail.com`，随后执行真机编译安装至 WYQ，并在 5G 网络下完成「手机派活审批」与「独立跨 Agent 审批」两条 APNs 锁屏 → Face ID → `PlanReviewView` 闭环验收，即可将 `M1-10` 标记为 `[x]` 并进入 `M2-01`。
+
+### 2026-12-25 — `Home` 会话/待审工作台、极简流式 `Chat`、`UIRequestSheet` 与 `DraftStore`（`M1-09`）
+
+- **Completed**:
+  - **`PipiStorage/DraftStore`**：新增按 `(hostId, sessionId)` 隔离的 `DraftStore` `actor`（默认 300ms 防抖合盘、`saveNow`/`flushAll` 立即落盘、`FileDraftPersistence` 原子写盘并标记 `isExcludedFromBackup = true`、`InMemoryDraftPersistence` 供测试与预览）；同步接入 `PipiApp` 前后台切换刷盘与 `SettingsView` 离线草稿计数/体积/清空确认。
+  - **`PipiRuntime` Local SPM 模块（同步接入 `Package.swift` 与 `Pipi.xcodeproj/project.xcproj`）**：
+    - `SessionKey.swift` / `ChatStreamModels.swift`：定义跨主机 `(hostId, sessionId)` 唯一键、`HostCapabilities`、`PendingReviewItem`（独立与关联审批）、`PendingUIRequestItem`（含本地超时检测）、`WorkspaceSessionItem`、预解析围栏代码块 `ChatContentSegment`（避免 SwiftUI `body` 做解析）与 `SessionStreamState`。
+    - `DeltaCoalescer.swift`：后台 `actor` 按 33ms 合并连续序号的 `text_delta`/`thinking_delta`，遇到非增量结构事件或跳号/换 turn 先刷出缓冲再按单一 `AsyncStream` 严格 FIFO 投递，杜绝丢字与乱序。
+    - `SessionStreamReducer.swift`：确定性纯函数状态机，严格按 `lastAppliedSeq` 去重、识别缺口并触发 `session.attach(lastSeq:)` 补帧、支持 `SNAPSHOT_REQUIRED` 对齐 `earliestSeq - 1`。
+    - `WorkspaceCoordinator.swift` / `+Events.swift`：收到 `host.status` 后自动请求 `session.list` 并对齐 `session.snapshot`；跟踪 `session.create` / `prompt` / `steer` / `abort` / `ui_response` 的 `ack.replyTo` 与错误透传；发送失败保留并落盘草稿、发送成功清理草稿；切换或退出会话自动 `session.detach` 并取消跟踪；`RelayWSTransport+Lifecycle` 同步收紧仅对已跟踪会话按连续序号推进 `activeSessions`。
+  - **完整 `Home` 工作台与 `Chat` 流式对话 UI（严格对齐 [docs/ios-design.md](ios-design.md) 与[交互原型 v3](pipi-ios-design-prototype.html)）**：
+    - `Features/Home/`：`HomeView`、`HomeWorkspaceComponents`（`OfflineBanner`、`PendingReviewsBar` 跨主机聚合独立/关联审批与阻塞弹窗、`HostFilterChips` 单机隐藏/多机浮现且仅筛选会话、`SessionRowCard`）、`PendingReviewPreviewSheet`（M1-09 审阅元数据过渡浮窗）与 `CreateSessionSheet`（在线多机切换 + `allowed_roots` 目录选择 + 失败内联提示）；`HostsManageView` 补充多机「看会话」跳转筛选。
+    - `Features/Chat/`：`ChatView`、`MessageListView`（用户右对齐气泡、Agent 左对齐通栏、`ToolCallCard` 联动设置页默认折叠态、`CodeBlockView` 联动设置页自动换行与复制、`onScrollGeometryChange` 向上阅读不抢滚动条 + 悬浮 Liquid Glass「回到底部」圆钮）、`ComposerBar`（悬浮 Liquid Glass 输入胶囊、空闲 `prompt` / 运行中 `steer`、离线与草稿提示）与 `UIRequestSheet`（完整支持 `confirm`/`select`/`input`、显式取消、稍后处理与实时倒计时超时保护）。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` **100% 全绿**：基础密钥/Schema/黄金向量/Markdown 链接校验通过，Go `relay`/`daemon` `-race` 全绿，`swiftlint` 53 个 Swift 文件 0 错误（3 条旧基线警告，本次新增代码 0 警告），`swift test` 6 套件 27 项 `Swift Testing` 全绿（新增 `DraftStore`、`DeltaCoalescer`/`SessionStreamReducer`、`WorkspaceCoordinator` 与 `RelayWSTransport` 防越界单测），iOS Simulator 编译 `Build Succeeded`（0 警告）。
+  - 真机 **WYQ（iPhone 16 Plus）** `Debug` 编译、签名、安装并拉起 `com.wyq.pipi` 成功。
+- **Next Session Notes**:
+  - 认领 **`M1-10`**：新增 `PipiMarkdown`（按 `ADR-09` & `ios-design.md §3.4` 封装 `swiftlang/swift-markdown` 隔离解析块级 AST 与 `:::question`）、落地纯原生 `PlanReviewView`（替换 `PendingReviewPreviewSheet` 入口，支持段落 Comment 批注、`review.fetch`/`approve`/`deny`、`REVIEW_STALE` 自动刷新与批准二次确认开关）、开通 APNs 注册上报并联动 `SettingsView` 与 `DeepLinkRouter`，最后完成 5G 真机两条审阅闭环验收。
 
 ### 2026-12-24 — `M1-09` 开工交接
 

@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var activeInfoSheet: SettingsInfoSheetKind?
     @State private var isEditingDeviceName = false
     @State private var deviceNameDraft = ""
+    @State private var isConfirmingClearDrafts = false
     @State private var copiedFeedback = false
 
     var body: some View {
@@ -36,6 +37,18 @@ struct SettingsView: View {
                     appStore.updatePreferences { $0.deviceName = String(trimmed.prefix(64)) }
                 }
             }
+        }
+        .confirmationDialog(
+            "清空全部本地草稿？",
+            isPresented: $isConfirmingClearDrafts,
+            titleVisibility: .visible
+        ) {
+            Button("清空 \(appStore.draftSummary.count) 条草稿", role: .destructive) {
+                Task { await appStore.clearAllDrafts() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除所有主机与会话尚未发送的本地暂存草稿，此操作不可恢复。")
         }
         .sensoryFeedback(.selection, trigger: copiedFeedback)
     }
@@ -74,12 +87,19 @@ struct SettingsView: View {
 
     private var notificationsSection: some View {
         Section {
-            LabeledContent("推送通道状态", value: "将于 M1-10 启用 APNs")
-            Text("锁屏通知仅携带主机名、项目名与事件类型，绝不经推送网关传输代码或计划正文；点击通知解锁后直达原生审阅页。")
-                .font(PipiTypography.caption)
-                .foregroundStyle(PipiColor.textSecondary)
+            APNsStatusSummaryRow(
+                state: appStore.apnsState,
+                environmentName: AppStore.currentAPNsEnvironmentDisplayName,
+                onReRegister: {
+                    Task { await appStore.reRegisterAPNs() }
+                }
+            )
+
+            Toggle("Plan 待审批（含独立审批）", isOn: notifyPlanReviewBinding)
+            Toggle("阻塞型 UI 确认弹窗", isOn: notifyUIRequestBinding)
+            Toggle("长任务完成与异常报错", isOn: notifyTaskDoneBinding)
         } header: {
-            Text("通知与锁屏提醒")
+            Text("通知与锁屏提醒（APNs）")
         }
     }
 
@@ -116,6 +136,27 @@ struct SettingsView: View {
             }
 
             Toggle("Face ID 应用锁", isOn: appLockBinding)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本地离线草稿")
+                        .foregroundStyle(PipiColor.textPrimary)
+                    Text(
+                        appStore.draftSummary.isEmpty
+                            ? "暂无未发送草稿"
+                            : "\(appStore.draftSummary.count) 条草稿 · \(appStore.draftSummary.formattedSize)"
+                    )
+                    .font(PipiTypography.caption)
+                    .foregroundStyle(PipiColor.textSecondary)
+                }
+                Spacer()
+                Button(appStore.draftSummary.isEmpty ? "已空" : "清空", role: .destructive) {
+                    isConfirmingClearDrafts = true
+                }
+                .font(PipiTypography.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .disabled(appStore.draftSummary.isEmpty)
+            }
         }
     }
 
@@ -258,6 +299,127 @@ struct SettingsView: View {
             get: { appStore.preferences.appLockEnabled },
             set: { value in appStore.updatePreferences { $0.appLockEnabled = value } }
         )
+    }
+
+    private var notifyPlanReviewBinding: Binding<Bool> {
+        Binding(
+            get: { appStore.preferences.notifyPlanReview },
+            set: { value in appStore.updatePreferences { $0.notifyPlanReview = value } }
+        )
+    }
+
+    private var notifyUIRequestBinding: Binding<Bool> {
+        Binding(
+            get: { appStore.preferences.notifyUIRequest },
+            set: { value in appStore.updatePreferences { $0.notifyUIRequest = value } }
+        )
+    }
+
+    private var notifyTaskDoneBinding: Binding<Bool> {
+        Binding(
+            get: { appStore.preferences.notifyTaskDone },
+            set: { value in appStore.updatePreferences { $0.notifyTaskDone = value } }
+        )
+    }
+}
+
+/// 设置页第 3 分组 APNs 状态与重新注册行。
+private struct APNsStatusSummaryRow: View {
+    let state: APNsRegistrationState
+    let environmentName: String
+    let onReRegister: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PipiSpacing.small) {
+            HStack {
+                Label {
+                    Text(state.statusLabel)
+                        .font(PipiTypography.secondary.weight(.semibold))
+                        .foregroundStyle(PipiColor.textPrimary)
+                } icon: {
+                    Image(systemName: statusIconName)
+                        .foregroundStyle(statusColor)
+                }
+                Spacer()
+                Text(environmentName)
+                    .font(.caption.monospaced().weight(.medium))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(statusColor.opacity(0.14), in: .rect(cornerRadius: 6, style: .continuous))
+            }
+
+            HStack {
+                Text(syncSubtitle)
+                    .font(PipiTypography.caption)
+                    .foregroundStyle(PipiColor.textSecondary)
+                Spacer()
+                if state == .permissionDenied {
+                    Button("系统设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(PipiTypography.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(PipiColor.accent)
+                } else {
+                    Button("重新注册", action: onReRegister)
+                        .font(PipiTypography.caption.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(PipiColor.accent)
+                        .disabled(isRegistering)
+                }
+            }
+
+            Text("隐私边界：锁屏推送仅含脱敏主机/项目名与事件类型，代码与 Plan 正文永不离开 E2EE。")
+                .font(PipiTypography.caption)
+                .foregroundStyle(PipiColor.textSecondary)
+                .lineSpacing(3)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var isRegistering: Bool {
+        state == .requestingPermission || state == .registeringWithRelay
+    }
+
+    private var statusIconName: String {
+        switch state {
+        case .registered:
+            return "bell.badge.fill"
+        case .permissionDenied, .failed:
+            return "bell.slash.fill"
+        case .idle, .requestingPermission, .registeringWithRelay:
+            return "bell"
+        }
+    }
+
+    private var statusColor: Color {
+        switch state {
+        case .registered:
+            return PipiColor.semanticSuccess
+        case .permissionDenied, .failed:
+            return PipiColor.semanticDanger
+        case .idle, .requestingPermission, .registeringWithRelay:
+            return PipiColor.semanticPending
+        }
+    }
+
+    private var syncSubtitle: String {
+        switch state {
+        case let .registered(hostCount, syncedAt):
+            let rel = syncedAt.formatted(.relative(presentation: .named))
+            return hostCount > 0 ? "最近上报：\(rel)（\(hostCount) 台主机）" : "已获取设备令牌，配对主机后自动上报"
+        case let .failed(message):
+            return message
+        case .permissionDenied:
+            return "请在系统设置中开启通知权限"
+        case .requestingPermission, .registeringWithRelay:
+            return "正在与 Apple / 中继同步…"
+        case .idle:
+            return "尚未同步到中继"
+        }
     }
 }
 

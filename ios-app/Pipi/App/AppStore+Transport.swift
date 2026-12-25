@@ -2,12 +2,14 @@ import Foundation
 import PipiCrypto
 import PipiNetwork
 import PipiProtocol
+import PipiRuntime
 import PipiStorage
 
 extension AppStore {
     /// 为指定已配对宿主机初始化 `E2EESession` 与 `RelayWSTransport` 并启动事件监听。
     func startTransport(for host: PairedHostRecord) async {
         await stopTransport(for: host.hostId)
+        startWorkspaceObserver()
 
         var initialStatus = HostRuntimeStatus(lastSeenAt: host.lastSeenAt)
         do {
@@ -42,6 +44,7 @@ extension AppStore {
                 config: RelayWSTransportConfiguration(appVersion: appVersion)
             )
             transports[host.hostId] = transport
+            await workspaceCoordinator.registerTransport(transport, for: host.hostId, hostName: host.hostName)
 
             let stream = transport.events
             eventTasks[host.hostId] = Task { [weak self] in
@@ -116,11 +119,27 @@ extension AppStore {
             appendDiagnosticLog("中继控制消息：\(frame.code)")
 
         case .innerMessage(let inner):
-            if inner.type == .error, let err = try? inner.decodePayload(ErrorPayload.self) {
-                status.lastErrorMessage = err.code.localizedRecoveryHint
-                runtimeByHostId[hostId] = status
-                appendDiagnosticLog("收到宿主机错误：\(err.code.rawValue)")
-            }
+            applyInnerRuntimeStatus(inner, status: &status, for: hostId)
+        }
+
+        await workspaceCoordinator.handleTransportEvent(event, for: hostId)
+    }
+
+    private func applyInnerRuntimeStatus(
+        _ inner: InnerEnvelope,
+        status: inout HostRuntimeStatus,
+        for hostId: String
+    ) {
+        if inner.type == .error, let err = try? inner.decodePayload(ErrorPayload.self) {
+            status.lastErrorMessage = err.code.localizedRecoveryHint
+            runtimeByHostId[hostId] = status
+            appendDiagnosticLog("收到宿主机错误：\(err.code.rawValue)")
+        } else if inner.type == .hostStatus {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            status.lastSeenAt = nowMs
+            status.lastErrorMessage = nil
+            runtimeByHostId[hostId] = status
+            appendDiagnosticLog("已同步宿主机状态，正在拉取会话快照")
         }
     }
 }

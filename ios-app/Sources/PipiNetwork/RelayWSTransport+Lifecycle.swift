@@ -266,8 +266,12 @@ extension RelayWSTransport {
             transitionState(.connected)
         }
 
-        if inner.type == .sessionEvent, let sessionId = inner.sessionId, let payload = try? inner.decodePayload(SessionEventPayload.self) {
-            trackActiveSession(sessionId: sessionId, lastSeq: payload.seq)
+        if inner.type == .sessionEvent,
+           let sessionId = inner.sessionId,
+           let payload = try? inner.decodePayload(SessionEventPayload.self),
+           let trackedSeq = activeSessions[sessionId],
+           trackedSeq == 0 || payload.seq == trackedSeq + 1 {
+            activeSessions[sessionId] = max(trackedSeq, payload.seq)
         }
 
         if inner.type == .error, let errPayload = try? inner.decodePayload(ErrorPayload.self), errPayload.code == .replayDetected {

@@ -1,0 +1,319 @@
+import Foundation
+import OSLog
+import PipiNetwork
+import PipiProtocol
+
+extension WorkspaceCoordinator {
+    /// 消费单台宿主机传输层发出的事件并更新工作台状态机。
+    public func handleTransportEvent(_ event: TransportEvent, for hostId: String) async {
+        start()
+        switch event {
+        case let .stateChanged(newState):
+            switch newState {
+            case .hostOffline, .disconnected, .reconnecting, .unauthorized:
+                failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
+            case .connecting, .connected:
+                break
+            }
+
+        case let .controlError(frame):
+            if frame.errorCode == .hostOffline || frame.errorCode == .unauthorized {
+                failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
+            }
+
+        case let .innerMessage(inner):
+            await handleInnerMessage(inner, for: hostId)
+
+        case .epochUpdated, .decryptRejected:
+            break
+        }
+    }
+
+    /// 强制刷出 `DeltaCoalescer` 缓冲（供测试或页面离场使用）。
+    public func flushPendingDeltas() async {
+        await coalescer.flushAll()
+    }
+
+    // MARK: - 内层业务信封路由
+
+    private func handleInnerMessage(_ inner: InnerEnvelope, for hostId: String) async {
+        switch inner.type {
+        case .hostStatus:
+            await handleHostStatus(inner, for: hostId)
+        case .sessionSnapshot:
+            handleSessionSnapshot(inner, for: hostId)
+        case .sessionUpdated:
+            handleSessionUpdated(inner, for: hostId)
+        case .sessionEvent:
+            await handleSessionEvent(inner, for: hostId)
+        case .sessionUIRequest:
+            handleUIRequest(inner, for: hostId)
+        default:
+            handleReviewOrControlMessage(inner, for: hostId)
+        }
+    }
+
+    private func handleReviewOrControlMessage(_ inner: InnerEnvelope, for hostId: String) {
+        switch inner.type {
+        case .plannotatorOpened:
+            handlePlannotatorOpened(inner, for: hostId)
+        case .plannotatorClosed:
+            handlePlannotatorClosed(inner, for: hostId)
+        case .reviewDetail:
+            handleReviewDetail(inner)
+        case .ack:
+            handleAck(inner)
+        case .error:
+            handleError(inner, for: hostId)
+        default:
+            break
+        }
+    }
+
+    private func handleHostStatus(_ inner: InnerEnvelope, for hostId: String) async {
+        guard let payload = try? inner.decodePayload(HostStatusPayload.self) else {
+            Self.logger.warning("failed to decode host.status payload")
+            return
+        }
+        capabilitiesByHostId[hostId] = HostCapabilities(payload: payload, updatedAtMs: inner.timestampMs)
+        if hostNameById[hostId] == nil || hostNameById[hostId]?.isEmpty == true {
+            hostNameById[hostId] = payload.hostName
+        }
+        publishSnapshot()
+
+        // 按交接规范：收到 host.status 后立即向该主机拉取 session.list 全量快照
+        Task { [weak self] in
+            await self?.requestSessionList(for: hostId)
+        }
+    }
+
+    private func handleSessionSnapshot(_ inner: InnerEnvelope, for hostId: String) {
+        guard let payload = try? inner.decodePayload(SessionSnapshotPayload.self) else {
+            Self.logger.warning("failed to decode session.snapshot payload")
+            return
+        }
+        let hostName = resolvedHostName(for: hostId)
+
+        // 1. 仅替换该主机的会话列表（保留各会话已加载的流状态）
+        let oldKeys = sessionsByKey.keys.filter { $0.hostId == hostId }
+        for key in oldKeys {
+            sessionsByKey.removeValue(forKey: key)
+        }
+        var activeSessionIds = Set<String>()
+        for summary in payload.sessions {
+            let key = SessionKey(hostId: hostId, sessionId: summary.sessionId)
+            sessionsByKey[key] = summary
+            activeSessionIds.insert(summary.sessionId)
+        }
+
+        // 2. 替换该主机的活跃 Plannotator 待审列表（含 sessionId == nil 独立审批）
+        reviewsByCompositeId = reviewsByCompositeId.filter { $0.value.hostId != hostId }
+        for review in payload.reviews {
+            let item = PendingReviewItem(hostId: hostId, hostName: hostName, review: review)
+            reviewsByCompositeId[item.id] = item
+        }
+
+        // 3. 清理该主机上已不存在或不再等待 UI 回复的陈旧阻塞弹窗
+        uiRequestsByCompositeId = uiRequestsByCompositeId.filter { _, item in
+            guard item.hostId == hostId else { return true }
+            guard activeSessionIds.contains(item.sessionId) else { return false }
+            let key = SessionKey(hostId: hostId, sessionId: item.sessionId)
+            if let summary = sessionsByKey[key],
+               let pendingId = summary.pendingUIRequestId {
+                return pendingId == item.request.requestId
+            }
+            return false
+        }
+
+        publishSnapshot()
+    }
+
+    private func handleSessionUpdated(_ inner: InnerEnvelope, for hostId: String) {
+        guard let summary = try? inner.decodePayload(SessionSummary.self) else {
+            Self.logger.warning("failed to decode session.updated payload")
+            return
+        }
+        let key = SessionKey(hostId: hostId, sessionId: summary.sessionId)
+        sessionsByKey[key] = summary
+
+        if summary.pendingUIRequestId == nil || summary.state == .closed {
+            uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.sessionKey != key }
+        }
+        if summary.state == .closed, attachedSessionKey == key {
+            attachedSessionKey = nil
+        }
+
+        publishSnapshot()
+    }
+
+    private func handleSessionEvent(_ inner: InnerEnvelope, for hostId: String) async {
+        guard let sessionId = inner.sessionId,
+              !sessionId.isEmpty,
+              let payload = try? inner.decodePayload(SessionEventPayload.self)
+        else {
+            Self.logger.warning("failed to decode session.event payload")
+            return
+        }
+        let key = SessionKey(hostId: hostId, sessionId: sessionId)
+        await coalescer.push(key: key, payload: payload, timestampMs: inner.timestampMs)
+    }
+
+    private func handleUIRequest(_ inner: InnerEnvelope, for hostId: String) {
+        guard let sessionId = inner.sessionId,
+              !sessionId.isEmpty,
+              let payload = try? inner.decodePayload(SessionUIRequestPayload.self)
+        else {
+            Self.logger.warning("failed to decode session.ui_request payload")
+            return
+        }
+        let key = SessionKey(hostId: hostId, sessionId: sessionId)
+        let projectName = sessionsByKey[key]?.projectName ?? sessionId
+        let item = PendingUIRequestItem(
+            hostId: hostId,
+            hostName: resolvedHostName(for: hostId),
+            sessionId: sessionId,
+            projectName: projectName,
+            request: payload,
+            receivedAtMs: inner.timestampMs > 0 ? inner.timestampMs : nowProvider()
+        )
+        uiRequestsByCompositeId[item.id] = item
+        publishSnapshot()
+    }
+
+    private func handlePlannotatorOpened(_ inner: InnerEnvelope, for hostId: String) {
+        guard let payload = try? inner.decodePayload(PlannotatorOpenedPayload.self) else {
+            Self.logger.warning("failed to decode plannotator.opened payload")
+            return
+        }
+        let item = PendingReviewItem(
+            hostId: hostId,
+            hostName: resolvedHostName(for: hostId),
+            review: payload
+        )
+        reviewsByCompositeId[item.id] = item
+        publishSnapshot()
+    }
+
+    private func handlePlannotatorClosed(_ inner: InnerEnvelope, for hostId: String) {
+        guard let payload = try? inner.decodePayload(PlannotatorClosedPayload.self) else {
+            Self.logger.warning("failed to decode plannotator.closed payload")
+            return
+        }
+        let compositeId = "\(hostId)::\(payload.reviewId)"
+        reviewsByCompositeId.removeValue(forKey: compositeId)
+        lastClosedReview = ClosedReviewEvent(
+            hostId: hostId,
+            reviewId: payload.reviewId,
+            closedAt: payload.closedAt
+        )
+        publishSnapshot()
+    }
+
+    private func handleReviewDetail(_ inner: InnerEnvelope) {
+        guard let detail = try? inner.decodePayload(ReviewDetailPayload.self) else {
+            Self.logger.warning("failed to decode review.detail payload")
+            return
+        }
+        resolvePendingReply(messageId: detail.replyTo, envelope: inner)
+    }
+
+    private func handleAck(_ inner: InnerEnvelope) {
+        guard let ack = try? inner.decodePayload(AckPayload.self) else { return }
+        resolvePendingReply(messageId: ack.replyTo, envelope: inner)
+    }
+
+    private func handleError(_ inner: InnerEnvelope, for hostId: String) {
+        guard let errorPayload = try? inner.decodePayload(ErrorPayload.self) else { return }
+
+        if errorPayload.code == .snapshotRequired, let sessionId = inner.sessionId {
+            let key = SessionKey(hostId: hostId, sessionId: sessionId)
+            var streamState = streamsByKey[key] ?? SessionStreamState(key: key)
+            let earliestSeq = errorPayload.details?["earliestSeq"]?.intValue.map(UInt64.init)
+            SessionStreamReducer.applySnapshotRequired(earliestSeq: earliestSeq, to: &streamState)
+            streamsByKey[key] = streamState
+            lastGapResyncSeqByKey.removeValue(forKey: key)
+            publishSnapshot()
+        }
+
+        if errorPayload.code == .sessionNotFound, let sessionId = inner.sessionId {
+            let key = SessionKey(hostId: hostId, sessionId: sessionId)
+            sessionsByKey.removeValue(forKey: key)
+            uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.sessionKey != key }
+            publishSnapshot()
+        }
+
+        if let replyTo = errorPayload.replyTo, !replyTo.isEmpty {
+            failPendingReply(
+                messageId: replyTo,
+                error: WorkspaceCoordinatorError.protocolError(
+                    code: errorPayload.code,
+                    message: errorPayload.message
+                )
+            )
+        }
+    }
+
+    // MARK: - DeltaCoalescer 消费与序号缺口补帧
+
+    func applyCoalescedUpdate(_ update: CoalescedSessionUpdate) async {
+        let key: SessionKey
+        let outcome: StreamReductionOutcome
+
+        switch update {
+        case let .deltaBatch(batch):
+            key = batch.key
+            var state = streamsByKey[key] ?? SessionStreamState(key: key, isAttached: attachedSessionKey == key)
+            outcome = SessionStreamReducer.applyDeltaBatch(batch, to: &state)
+            streamsByKey[key] = state
+
+        case let .event(eventKey, payload, timestampMs):
+            key = eventKey
+            var state = streamsByKey[key] ?? SessionStreamState(key: key, isAttached: attachedSessionKey == key)
+            outcome = SessionStreamReducer.applyEvent(payload, timestampMs: timestampMs, to: &state)
+            streamsByKey[key] = state
+        }
+
+        switch outcome {
+        case let .applied(lastSeq):
+            lastGapResyncSeqByKey.removeValue(forKey: key)
+            if attachedSessionKey == key, let transport = transportsByHostId[key.hostId] {
+                await transport.trackActiveSession(sessionId: key.sessionId, lastSeq: lastSeq)
+            }
+            publishSnapshot()
+
+        case .duplicate:
+            break
+
+        case let .gapDetected(_, receivedSeq):
+            let currentSeq = streamsByKey[key]?.lastAppliedSeq ?? 0
+            publishSnapshot()
+            guard lastGapResyncSeqByKey[key] != currentSeq else { return }
+            lastGapResyncSeqByKey[key] = currentSeq
+            Self.logger.info(
+                "sequence gap detected for session (expected \(currentSeq + 1), got \(receivedSeq)); requesting attach resync"
+            )
+            if let transport = transportsByHostId[key.hostId] {
+                let envelope = try? InnerEnvelope.make(
+                    type: .sessionAttach,
+                    sessionId: key.sessionId,
+                    payload: SessionAttachPayload(lastSeq: currentSeq)
+                )
+                if let envelope {
+                    Task {
+                        try? await transport.send(envelope)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resolvedHostName(for hostId: String) -> String {
+        if let name = hostNameById[hostId], !name.isEmpty {
+            return name
+        }
+        if let name = capabilitiesByHostId[hostId]?.hostName, !name.isEmpty {
+            return name
+        }
+        return hostId
+    }
+}

@@ -4,19 +4,42 @@ import SwiftUI
 /// Pipi iOS 客户端主入口（iOS 26.0+，2 层扁平工作台导航）。
 @main
 struct PipiApp: App {
+    @UIApplicationDelegateAdaptor(PipiAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var appStore = AppStore()
     @State private var wasInBackground = false
 
+    init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--ui-demo-workspace")
+            || ProcessInfo.processInfo.arguments.contains("--ui-demo-review") {
+            let demoStore = AppStore.preview(withSampleHosts: true, singleHost: false)
+            demoStore.apnsState = .registered(hostCount: 2, syncedAt: Date())
+            _appStore = State(initialValue: demoStore)
+        }
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            rootContent
                 .environment(appStore)
                 .preferredColorScheme(resolvedColorScheme)
                 .task {
+                    #if DEBUG
+                    let isDemo = ProcessInfo.processInfo.arguments.contains("--ui-demo-workspace")
+                        || ProcessInfo.processInfo.arguments.contains("--ui-demo-review")
+                    if !isDemo {
+                        await appStore.bootstrap()
+                    }
+                    #else
                     await appStore.bootstrap()
+                    #endif
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .inactive || phase == .background {
+                        Task { await appStore.flushDrafts() }
+                    }
                     if phase == .background { wasInBackground = true }
                     if phase == .active, wasInBackground {
                         wasInBackground = false
@@ -27,6 +50,21 @@ struct PipiApp: App {
                     appStore.handleIncomingURL(url)
                 }
         }
+    }
+
+    @ViewBuilder
+    private var rootContent: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--ui-demo-review") {
+            NavigationStack {
+                PlanReviewView(previewViewModel: PlanReviewViewModel.previewSample())
+            }
+        } else {
+            HomeView()
+        }
+        #else
+        HomeView()
+        #endif
     }
 
     private var resolvedColorScheme: ColorScheme? {
