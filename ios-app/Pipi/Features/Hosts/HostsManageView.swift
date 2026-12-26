@@ -78,7 +78,7 @@ struct HostsManageView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("扫码配对新主机", systemImage: "qrcode.viewfinder") {
+                Button("配对新主机", systemImage: "plus") {
                     onScan()
                 }
             }
