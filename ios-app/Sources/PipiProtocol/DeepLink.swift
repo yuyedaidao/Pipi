@@ -6,7 +6,8 @@ public enum PipiDeepLink: Sendable, Equatable {
     case review(hostId: String, reviewId: String)
     /// `pipi://session/{hostId}/{sessionId}` — 直达流式会话页。
     case session(hostId: String, sessionId: String)
-    /// `pipi://pair?data={base64url}` — 扫码或拉起宿主机配对确认页。
+    /// `pipi://p/{base64url}` — Compact Binary Pairing Link v2（默认）。
+    /// `pipi://pair?data={base64url}` — 扫码或拉起宿主机配对确认页（向后兼容）。
     case pair(QRPairingPayload)
 
     /// 解析 `pipi://` DeepLink URL。
@@ -33,29 +34,39 @@ public enum PipiDeepLink: Sendable, Equatable {
             }
             return .session(hostId: pathParts[0], sessionId: pathParts[1])
 
-        case "pair":
-            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  let encodedData = components.queryItems?.first(where: { $0.name == "data" })?.value,
-                  !encodedData.isEmpty
-            else {
-                throw PipiProtocolError.invalidDeepLink("pair 链接缺少 data 参数")
-            }
-            guard let rawJSON = Base64URL.decode(encodedData) else {
-                throw PipiProtocolError.invalidBase64URL("data")
-            }
-            let payload = try decodeAndValidateQRPayload(from: rawJSON)
+        case "p":
+            let payload = try CompactPairingCodec.decode(url.absoluteString)
             return .pair(payload)
+
+        case "pair":
+            return .pair(try parseLegacyPairURL(url))
 
         default:
             throw PipiProtocolError.invalidDeepLink("未知路由动作: \(hostAction)")
         }
     }
 
-    /// 解析终端扫码或手动粘贴的配对输入（同时兼容 `pipi://pair?data=...` 与原始 JSON 字符串）。
+    private static func parseLegacyPairURL(_ url: URL) throws -> QRPairingPayload {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let encodedData = components.queryItems?.first(where: { $0.name == "data" })?.value,
+              !encodedData.isEmpty
+        else {
+            throw PipiProtocolError.invalidDeepLink("pair 链接缺少 data 参数")
+        }
+        guard let rawJSON = Base64URL.decode(encodedData) else {
+            throw PipiProtocolError.invalidBase64URL("data")
+        }
+        return try decodeAndValidateQRPayload(from: rawJSON)
+    }
+
+    /// 解析终端扫码或手动粘贴的配对输入（同时兼容 `pipi://p/...`、`pipi://pair?data=...` 与原始 JSON 字符串）。
     public static func parsePairingInput(_ rawInput: String) throws -> QRPairingPayload {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw PipiProtocolError.invalidDeepLink("输入内容为空")
+        }
+        if trimmed.hasPrefix(CompactPairingCodec.prefix) {
+            return try CompactPairingCodec.decode(trimmed)
         }
         if trimmed.lowercased().hasPrefix("pipi://") {
             guard let url = URL(string: trimmed) else {

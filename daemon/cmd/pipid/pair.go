@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"runtime"
+	"strings"
 	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
@@ -21,6 +21,80 @@ import (
 	"github.com/yuyedaidao/Pipi/daemon/internal/transport"
 )
 
+type pairJSONEvent struct {
+	Type       string   `json:"type"`
+	Link       string   `json:"link,omitempty"`
+	QRLines    []string `json:"qrLines,omitempty"`
+	QRWidth    int      `json:"qrWidth,omitempty"`
+	QRHeight   int      `json:"qrHeight,omitempty"`
+	ExpiresAt  int64    `json:"expiresAt,omitempty"`
+	HostID     string   `json:"hostId,omitempty"`
+	HostName   string   `json:"hostName,omitempty"`
+	RelayURL   string   `json:"relayUrl,omitempty"`
+	DeviceID   string   `json:"deviceId,omitempty"`
+	DeviceName string   `json:"deviceName,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+func emitPairJSONEvent(w io.Writer, ev pairJSONEvent) error {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	_, err = w.Write(raw)
+	return err
+}
+
+func renderCompactTerminalQR(content string) ([]string, int, error) {
+	qr, err := qrcode.New(content, qrcode.Low)
+	if err != nil {
+		return nil, 0, fmt.Errorf("generate compact qr: %w", err)
+	}
+	qr.DisableBorder = true
+	bitmap := qr.Bitmap()
+	if len(bitmap) == 0 {
+		return nil, 0, errors.New("generated qr bitmap is empty")
+	}
+
+	const quiet = 1
+	modSize := len(bitmap) + quiet*2
+	isDark := func(y, x int) bool {
+		by := y - quiet
+		bx := x - quiet
+		if by < 0 || by >= len(bitmap) || bx < 0 || bx >= len(bitmap[by]) {
+			return false
+		}
+		return bitmap[by][bx]
+	}
+
+	lines := make([]string, 0, (modSize+1)/2)
+	for y := 0; y < modSize; y += 2 {
+		var b strings.Builder
+		b.WriteString("\x1b[30;47m")
+		for x := 0; x < modSize; x++ {
+			top := isDark(y, x)
+			bottom := false
+			if y+1 < modSize {
+				bottom = isDark(y+1, x)
+			}
+			switch {
+			case top && bottom:
+				b.WriteRune('█')
+			case top && !bottom:
+				b.WriteRune('▀')
+			case !top && bottom:
+				b.WriteRune('▄')
+			default:
+				b.WriteRune(' ')
+			}
+		}
+		b.WriteString("\x1b[0m")
+		lines = append(lines, b.String())
+	}
+	return lines, modSize, nil
+}
+
 func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pipid pair", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -28,29 +102,44 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var (
 		configPath string
 		relayURL   string
+		relayAlias string
 		noQR       bool
+		jsonEvents bool
 	)
 	fs.StringVar(&configPath, "config", "", "path to pipid config.toml")
 	fs.StringVar(&relayURL, "relay-url", "", "override relay.url from config")
-	fs.BoolVar(&noQR, "no-qr", false, "skip ASCII QR rendering (print pairing summary only)")
+	fs.StringVar(&relayAlias, "relay", "", "alias for --relay-url")
+	fs.BoolVar(&noQR, "no-qr", false, "skip ASCII QR rendering (print pairing link and summary only)")
+	fs.BoolVar(&jsonEvents, "json-events", false, "emit newline-delimited JSON pairing events on stdout")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
+	fail := func(msg string) int {
+		if jsonEvents {
+			if emitErr := emitPairJSONEvent(stdout, pairJSONEvent{Type: "error", Error: msg}); emitErr != nil {
+				writeErrf(stderr, "pipid pair: %s\n", msg)
+			}
+		} else {
+			writeErrf(stderr, "pipid pair: %s\n", msg)
+		}
+		return 1
+	}
+
 	cfg, kp, err := config.LoadOrInit(configPath)
 	if err != nil {
-		writeErrf(stderr, "pipid pair: load config failed: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("load config failed: %v", err))
 	}
 	if relayURL != "" {
 		cfg.Relay.URL = relayURL
+	} else if relayAlias != "" {
+		cfg.Relay.URL = relayAlias
 	}
 
 	hostToken, err := config.LoadRelayToken(cfg.Relay.TokenPath)
 	if err != nil {
-		writeErrf(stderr, "pipid pair: load relay token failed: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("load relay token failed: %v", err))
 	}
 
 	redactor := config.NewRedactingHandler(
@@ -61,8 +150,7 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	st, err := store.Open(cfg.DBPath())
 	if err != nil {
-		writeErrf(stderr, "pipid pair: open sqlite store failed: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("open sqlite store failed: %v", err))
 	}
 	defer func() {
 		if closeErr := st.Close(); closeErr != nil {
@@ -72,21 +160,18 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	client, err := transport.NewRelayClient(cfg.Relay.URL, nil)
 	if err != nil {
-		writeErrf(stderr, "pipid pair: %v\n", err)
-		return 1
+		return fail(err.Error())
 	}
 
 	pairCode, err := crypto.GeneratePairCode()
 	if err != nil {
-		writeErrf(stderr, "pipid pair: generate pair code failed: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("generate pair code failed: %v", err))
 	}
 	redactor.AddSecret(pairCode)
 
 	pairCodeHash, err := crypto.HashPairCode(pairCode)
 	if err != nil {
-		writeErrf(stderr, "pipid pair: hash pair code failed: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("hash pair code failed: %v", err))
 	}
 
 	hostOS := runtime.GOOS
@@ -103,8 +188,7 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}, hostToken)
 	if err != nil {
 		logger.Error("create pairing slot failed", "hostId", cfg.Host.ID, "err", err)
-		writeErrf(stderr, "pipid pair: failed to create pairing slot on relay: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("failed to create pairing slot on relay: %v", err))
 	}
 
 	// 宿主机首次向中继注册时持久化 0600 relayHostToken。
@@ -112,8 +196,7 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		hostToken = slotResp.RelayHostToken
 		redactor.AddSecret(hostToken)
 		if err = config.SaveRelayToken(cfg.Relay.TokenPath, hostToken); err != nil {
-			writeErrf(stderr, "pipid pair: save relay host token failed: %v\n", err)
-			return 1
+			return fail(fmt.Sprintf("save relay host token failed: %v", err))
 		}
 	}
 
@@ -130,37 +213,54 @@ func runPair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		ExpiresAt:  slotResp.ExpiresAt,
 	}
 	if err = qrPayload.Validate(); err != nil {
-		writeErrf(stderr, "pipid pair: invalid qr payload: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("invalid qr payload: %v", err))
 	}
 
-	qrJSON, err := json.Marshal(qrPayload)
+	deepLink, err := protocol.EncodeCompactPairingLink(qrPayload)
 	if err != nil {
-		writeErrf(stderr, "pipid pair: marshal qr payload failed: %v\n", err)
-		return 1
+		return fail(fmt.Sprintf("encode compact pairing link failed: %v", err))
 	}
-	deepLink := "pipi://pair?data=" + base64.RawURLEncoding.EncodeToString(qrJSON)
 
+	var qrLines []string
+	var qrWidth int
 	if !noQR {
-		qr, qrErr := qrcode.New(deepLink, qrcode.Medium)
+		var qrErr error
+		qrLines, qrWidth, qrErr = renderCompactTerminalQR(deepLink)
 		if qrErr != nil {
-			writeErrf(stderr, "pipid pair: render qr failed: %v\n", qrErr)
+			return fail(fmt.Sprintf("render qr failed: %v", qrErr))
+		}
+	}
+
+	if jsonEvents {
+		if err = emitPairJSONEvent(stdout, pairJSONEvent{
+			Type:      "ready",
+			Link:      deepLink,
+			QRLines:   qrLines,
+			QRWidth:   qrWidth,
+			QRHeight:  len(qrLines),
+			ExpiresAt: slotResp.ExpiresAt,
+			HostID:    cfg.Host.ID,
+			HostName:  cfg.Host.Name,
+			RelayURL:  cfg.Relay.URL,
+		}); err != nil {
 			return 1
 		}
-		if _, werr := fmt.Fprint(stdout, qr.ToSmallString(false)); werr != nil {
+	} else {
+		for _, line := range qrLines {
+			if _, werr := fmt.Fprintln(stdout, line); werr != nil {
+				return 1
+			}
+		}
+		expiresStr := time.UnixMilli(slotResp.ExpiresAt).Local().Format(time.RFC3339)
+		if _, werr := fmt.Fprintf(stdout,
+			"Pipi E2EE Pairing Ready\n  Host:    %s (%s)\n  Relay:   %s\n  Link:    %s\n  Expires: %s\nWaiting for iPhone scan...\n",
+			cfg.Host.Name, cfg.Host.ID, cfg.Relay.URL, deepLink, expiresStr,
+		); werr != nil {
 			return 1
 		}
 	}
 
-	expiresStr := time.UnixMilli(slotResp.ExpiresAt).Local().Format(time.RFC3339)
-	if _, werr := fmt.Fprintf(stdout,
-		"Pipi E2EE Pairing Ready\n  Host:    %s (%s)\n  Relay:   %s\n  Expires: %s\nWaiting for iPhone scan...\n",
-		cfg.Host.Name, cfg.Host.ID, cfg.Relay.URL, expiresStr,
-	); werr != nil {
-		return 1
-	}
-
-	return waitAndCompletePair(ctx, client, st, cfg, kp, pairCode, slotResp.SlotID, hostToken, logger, stdout, stderr)
+	return waitAndCompletePair(ctx, client, st, cfg, kp, pairCode, slotResp.SlotID, hostToken, logger, stdout, stderr, jsonEvents)
 }
 
 func waitAndCompletePair(
@@ -172,22 +272,32 @@ func waitAndCompletePair(
 	pairCode, slotID, hostToken string,
 	logger *slog.Logger,
 	stdout, stderr io.Writer,
+	jsonEvents ...bool,
 ) int {
+	emitJSON := len(jsonEvents) > 0 && jsonEvents[0]
+	fail := func(msg string) int {
+		if emitJSON {
+			if emitErr := emitPairJSONEvent(stdout, pairJSONEvent{Type: "error", Error: msg}); emitErr != nil {
+				writeErrf(stderr, "pipid pair: %s\n", msg)
+			}
+		} else {
+			writeErrf(stderr, "pipid pair: %s\n", msg)
+		}
+		return 1
+	}
+
 	for {
 		pollResp, err := client.PollPairSlot(ctx, slotID, hostToken)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				writeErrf(stderr, "pipid pair: cancelled\n")
-				return 1
+				return fail("cancelled")
 			}
 			var apiErr *transport.RelayAPIError
 			if errors.As(err, &apiErr) && apiErr.Code == string(protocol.ErrPairCodeInvalid) {
-				writeErrf(stderr, "pipid pair: pairing slot expired or destroyed; please run `pipid pair` again\n")
-				return 1
+				return fail("pairing slot expired or destroyed; please run `pipid pair` again")
 			}
 			logger.Error("poll pairing slot failed", "slotId", slotID, "err", err)
-			writeErrf(stderr, "pipid pair: poll failed: %v\n", err)
-			return 1
+			return fail(fmt.Sprintf("poll failed: %v", err))
 		}
 
 		if pollResp.Status != "claimed" || pollResp.Claim == nil {
@@ -217,29 +327,25 @@ func waitAndCompletePair(
 				Approved: false,
 			}, hostToken)
 			if confErr != nil {
-				writeErrf(stderr, "pipid pair: notify relay rejection failed: %v\n", confErr)
-				return 1
+				return fail(fmt.Sprintf("notify relay rejection failed: %v", confErr))
 			}
 			if confirmResp.Destroyed {
-				writeErrf(stderr, "pipid pair: pairing slot destroyed after too many invalid attempts\n")
-				return 1
+				return fail("pairing slot destroyed after too many invalid attempts")
 			}
 			continue
 		}
 
 		devicePub, err := crypto.ParsePublicKeyBase64URL(claim.DevicePubKey)
 		if err != nil {
-			writeErrf(stderr, "pipid pair: invalid device public key: %v\n", err)
-			return 1
+			return fail(fmt.Sprintf("invalid device public key: %v", err))
 		}
 		sessionKeys, err := crypto.DeriveSessionKeys(kp.PrivateKey(), devicePub, pairCode)
 		if err != nil {
-			writeErrf(stderr, "pipid pair: derive e2ee keys failed: %v\n", err)
-			return 1
+			return fail(fmt.Sprintf("derive e2ee keys failed: %v", err))
 		}
 		defer sessionKeys.Zero()
 
-		if err := st.UpsertPairedDevice(
+		if err = st.UpsertPairedDevice(
 			ctx,
 			claim.DeviceID,
 			claim.DeviceName,
@@ -248,11 +354,10 @@ func waitAndCompletePair(
 			sessionKeys,
 			nowMs,
 		); err != nil {
-			writeErrf(stderr, "pipid pair: persist paired device failed: %v\n", err)
-			return 1
+			return fail(fmt.Sprintf("persist paired device failed: %v", err))
 		}
 
-		if err := st.AppendAuditLog(ctx, store.AuditLogEntry{
+		if err = st.AppendAuditLog(ctx, store.AuditLogEntry{
 			TS:     nowMs,
 			Actor:  "cli",
 			Action: "pair_device",
@@ -263,17 +368,26 @@ func waitAndCompletePair(
 			logger.Warn("append pair audit log failed", "err", err)
 		}
 
-		if _, err := client.ConfirmPairSlot(ctx, transport.ConfirmPairRequest{
+		if _, err = client.ConfirmPairSlot(ctx, transport.ConfirmPairRequest{
 			SlotID:   slotID,
 			DeviceID: claim.DeviceID,
 			Approved: true,
 		}, hostToken); err != nil {
-			writeErrf(stderr, "pipid pair: confirm pairing on relay failed: %v\n", err)
-			return 1
+			return fail(fmt.Sprintf("confirm pairing on relay failed: %v", err))
 		}
 
-		if _, werr := fmt.Fprintf(stdout, "Paired successfully with %s (%s)\n", claim.DeviceName, claim.DeviceID); werr != nil {
-			return 1
+		if emitJSON {
+			if err = emitPairJSONEvent(stdout, pairJSONEvent{
+				Type:       "paired",
+				DeviceID:   claim.DeviceID,
+				DeviceName: claim.DeviceName,
+			}); err != nil {
+				return 1
+			}
+		} else {
+			if _, werr := fmt.Fprintf(stdout, "Paired successfully with %s (%s)\n", claim.DeviceName, claim.DeviceID); werr != nil {
+				return 1
+			}
 		}
 		return 0
 	}

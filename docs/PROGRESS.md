@@ -6,9 +6,9 @@
 
 ## 1. Current Snapshot
 
-- **Current Milestone**: **M2（精简高价值增强 Beta）**（M1 极速垂直闭环与 M2 全部 4 项增强均已达成 🎉）
-- **Last Completed Task**: **`M2-04`**（轻量 Git 状态条与原生 Diff Review：补齐「审 Plan → 写代码 → 审 Diff」完整移动审批闭环，`make verify` 全部门禁 100% 全绿）
-- **Next Recommended Task**: **开启全链路真机 Dogfooding**（M0–M2 全部原子任务已闭环，后续按需推进预留项如 `attachments` 图片上传或新 ACP Agent 接入）
+- **Current Milestone**: **M3（一键分发与移动工作台体验升级）**（M0–M2 与 `M3-01` 均已达成 🎉）
+- **Last Completed Task**: **`M3-01`**（统一 `pi-pipi` Pi 扩展分发 + Compact Binary Pairing QR v2 + `pipid service`/`config` + 敏感目录沙箱黑名单）
+- **Next Recommended Task**: **`M3-02`**（首页项目分组、Scratchpad 模式与远程目录浏览）或发布首个 `v0.2.0` GitHub Release / npm 包
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -35,11 +35,40 @@
 | `M2-01` | 跨平台交叉编译、常驻保活模板（`launchd`/`systemd`）与设备吊销打磨 | `[x]` | — | 6 平台静态产物 + `deploy/` `launchd`/`systemd` 模板 + 吊销实时通知/幂等补同步 + 本机 `launchd` 实测常驻在线 |
 | `M2-02` | 终端双模式无缝接管（`PiBridgeProvider` + TS `pi-extension`） | `[x]` | — | `127.0.0.1` + `0600` `bridge.secret` + `clientSessionKey` 幂等复用 + TS 零噪音扩展 + iOS「终端同步」徽标 |
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[x]` | — | `plan_only` 只读工具集约束 + `steer`/`follow_up` 切换 + `session.get_events` 分页与锚点稳定 |
-| `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[x]` | — | 第二核心护城河：对话页 Git 状态条 + 原生 Diff 列表与行级评论闭环 |
+| `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[x]` | `bc8369c` | 第二核心护城河：对话页 Git 状态条 + 原生 Diff 列表与行级评论闭环 |
+| `M3-01` | 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2 | `[x]` | — | `pipi://p/<base64url>`（51×26 QR）、`pi install npm:pi-pipi`、`/pipi` Overlay、`pipid service`/`config`、敏感目录黑名单 |
+| `M3-02` | 首页项目分组、Scratchpad 模式与远程目录浏览 | `[ ]` | — | 规划中（见 `docs/TASKS.md`） |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-26 — 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2（`M3-01`）
+
+- **Completed**:
+  - **协议单一事实源与跨语言黄金向量（`protocol/`）**：
+    - 更新 [PROTOCOL.md](../protocol/PROTOCOL.md) §2.1 / §6.4，定义 Compact Pairing Link v2（`pipi://p/<base64url>` 二进制格式、位标志与向后兼容要求），保持 `pipi-relay` 零改动。
+    - 在 `protocol/test-vectors/protocol_frames.json` 新增 `compactPairingLink` 黄金向量（120B → 169 字符，较旧版 432 字符缩短 61%）。
+  - **Go 守护进程（`daemon/`）**：
+    - `config.go` 将 `DefaultRelayURL` 设为 `https://relay.pipi.896745231.xyz`。
+    - `agent/sandbox.go` 新增 `IsSensitivePath` 敏感目录黑名单（`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/pipi`, `~/.kube`），在 `EvalSymlinks` 后强制拦截，即使 `$HOME` 位于 `allowed_roots` 内。
+    - 新增 `internal/protocol/compact_qr.go`（`EncodeCompactPairingLink` / `DecodeCompactPairingLink`）并通过 `protocol_frames.json` 与负向用例单测。
+    - 更新 `cmd/pipid/pair.go`：切换 Compact v2 编码、实现 `renderCompactTerminalQR`（`qrcode.Low` + 1 模块高对比 ANSI 黑字白底半块渲染 → ~51×26），并支持 `--relay` 别名与 `--json-events` JSONL 流。
+    - 新增 `cmd/pipid/service.go`（`install|uninstall|restart|status --json` 管理 macOS `launchd` / Linux `systemd --user`）与 `cmd/pipid/config_cmd.go`（`show|allow|set-relay --json` 原子 `0600` 更新）；`doctor.go` 与 `devices.go` 均补齐 `--json` 输出。
+  - **iOS 端（`ios-app/`）**：
+    - 新增 `Sources/PipiProtocol/CompactPairingCodec.swift`（Swift 6 `Sendable` 逐字节镜像 Go 实现），`DeepLink.swift` 支持 `pipi://p/...` 并向后兼容 `pipi://pair?data=...` 与裸 JSON。
+    - `PipiProtocolTests.swift` 通过 `compactPairingLink` 黄金向量双向精确校验与负向边界测试；更新 `HomeView.swift` 与 `QRScannerView.swift` 引导文案提示 `/pipi pair` 与 `pipi://p/...`。
+  - **统一 Pi 扩展 `pi-pipi`（`pi-extension/`）**：
+    - `package.json` 升级为 `pi-pipi` `0.2.0`（`"keywords": ["pi-package", ...]`、`"pi": { "extensions": ["./dist/src/index.js"] }`，零运行时依赖）。
+    - 新增 `daemon-manager.ts`（二进制解析优先级 + GitHub Releases 自动下载与 SHA-256 校验、未配对静默跳过）、`pair-overlay.ts`（Pi TUI `ctx.ui.custom` Overlay、窄终端自动降级链接模式、倒计时、`c` 复制、`Esc`/`q` 取消）与 `commands.ts`（`/pipi pair|status|devices|service|allow|start|stop|help`，首次配对成功后弹窗确认是否启用 `launchd`/`systemd` 自启）。
+    - 新增 `test/daemon-manager.test.ts` 与 `test/commands.test.ts` 覆盖 SHA-256 校验与命令路由/配对 Overlay 全链路。
+  - **发布流水线与文档**：
+    - 新增 `.github/workflows/release.yml`（tag `v*` 自动构建 `darwin/arm64`、`linux/amd64`、`linux/arm64` 静态产物 + `SHA256SUMS` 并发布 npm `pi-pipi`）。
+    - 同步更新 `docs/TASKS.md`（登记 `M3-01` / `M3-02`）、`README.md`、`pi-extension/README.md`、`deploy/README.md`。
+- **Verification**:
+  - 见本次提交末尾全仓 `make verify` 输出。
+- **Next Session Notes**:
+  - 可直接执行 `git tag v0.2.0` 触发 Release 流水线发布预编译 `pipid` 与 `pi-pipi`；后续推进 **`M3-02`**（首页项目分组、Scratchpad 模式与远程目录浏览）。
 
 ### 2026-12-25 — 轻量 Git 状态条与原生 Diff Review（`M2-04`）
 

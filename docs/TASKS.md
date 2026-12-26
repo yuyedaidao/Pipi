@@ -162,6 +162,28 @@
 
 ---
 
+## M3: 一键分发与移动工作台体验升级
+
+### M3-01: 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2
+- **前置依赖**: `M2-02`, `M2-04`
+- **改动范围**: `protocol/`, `daemon/`, `ios-app/Sources/PipiProtocol/`, `ios-app/Pipi/Features/`, `pi-extension/`, `.github/workflows/release.yml`
+- **核心契约**: `protocol/PROTOCOL.md` §2.1 & §6.4、`AGENTS.md` #1–#4 & #7
+- **验收标准 (DoD)**:
+  - Compact Binary Pairing Link v2（`pipi://p/<base64url>`）将终端二维码缩小至 ~51×26 单元（`qrcode.Low` + 1 模块高对比白边），Go 与 Swift 双端精确通过 `protocol_frames.json` 黄金向量且向后兼容 `pipi://pair?data=...` 与裸 JSON
+  - 统一 npm 包 `pi-pipi`（零运行时依赖，`pi install npm:pi-pipi`）：自动下载并校验 SHA-256 的 `pipid` 二进制、提供 `/pipi`（`pair`/`status`/`devices`/`service`/`allow`/`start`/`stop`/`help`）与 Pi TUI QR Overlay，未配对时保持静默零噪音
+  - `pipid` 内置 `service <install|uninstall|restart|status>`、`config <show|allow|set-relay>`、`pair --json-events`、`doctor --json`、`devices list --json`，默认中继 `https://relay.pipi.896745231.xyz`
+  - `sandbox.go` 增加敏感目录黑名单（`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/pipi`, `~/.kube`），在 `EvalSymlinks` 后强制拦截
+
+### M3-02: 首页项目分组、Scratchpad 模式与远程目录浏览（待实施）
+- **前置依赖**: `M3-01`
+- **改动范围**: `protocol/`, `daemon/internal/hub/`, `ios-app/Pipi/Features/Home/`
+- **验收标准 (DoD)**:
+  - 首页按项目目录分组展示会话（类似 Codex / Antigravity）
+  - 支持无项目（Scratchpad）会话模式
+  - `CreateSessionSheet` 支持浏览宿主机 `allowed_roots` 内子目录并创建会话
+
+---
+
 ## 已裁剪 / 暂缓需求记录（2026-12-22 战略收敛）
 
 为避免与官方 Pi Roam / 桌面 IDE 功能同质化，以下原任务已从主线移除（协议层保留必要前向兼容字段）：

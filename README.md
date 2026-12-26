@@ -4,6 +4,22 @@
 
 ---
 
+## 快速开始（电脑端 `pi-pipi` 扩展一键安装）
+
+```bash
+# 1. 在 Pi 中安装官方扩展（零运行时依赖，自动下载经 SHA-256 校验的 pipid）
+pi install npm:pi-pipi
+
+# 2. 在任意项目目录启动 pi 后执行配对（渲染紧凑型 51×26 二维码 Overlay）
+/pipi pair
+```
+
+常用命令：`/pipi status`、`/pipi devices`、`/pipi allow [dir]`、`/pipi service [install|uninstall|restart|status]`、`/pipi start`、`/pipi stop`。默认中继为 `https://relay.pipi.896745231.xyz`（亦支持 `--relay <url>` 覆盖）。
+
+> 也可以手动使用 CLI：`make install-pipid && pipid pair`（详见 [deploy/README.md](deploy/README.md) 与 [pi-extension/README.md](pi-extension/README.md)）。
+
+---
+
 ## 核心定位
 
 - **用户端零配置（Zero-Config）**：宿主机安装 `pipid` 后运行 `pipid pair`，iPhone 扫码即连；**无需装 Tailscale、无 iOS VPN 槽位冲突**（与 Loon / Surge / Shadowrocket / Clash 完全共存）、无需自备域名或配置 Apple `.p8` 推送密钥。

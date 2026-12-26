@@ -26,8 +26,8 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 
 ## 2. E2EE 密钥派生、配对与防重放协议
 
-### 2.1 扫码配对二维码载荷
-宿主机运行 `pipid pair` 向 `pipi-relay` 申请 5 分钟一次性配对槽位后，在终端打印以下 JSON 的二维码：
+### 2.1 扫码配对二维码载荷与 Compact Binary Token v2
+宿主机运行 `pipid pair`（或在 Pi 内运行 `/pipi pair`）向 `pipi-relay` 申请 5 分钟一次性配对槽位后，逻辑载荷为以下 JSON 结构：
 
 ```json
 {
@@ -43,6 +43,27 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 }
 ```
 > 若用户选择可选直连模式（局域网/Tailscale），`directUrl` 填充直连地址，`relayUrl` 可选为 `null`。
+
+为显著缩小终端二维码尺寸（从 93×47 降至约 **51×26** 字符单元，兼容 80 列终端与 Pi TUI Overlay），默认采用 **Compact Pairing Link v2**：
+
+```text
+pipi://p/<base64url-no-padding(binaryPayload)>
+```
+
+`binaryPayload`（大端序，典型长度约 120 字节 → 链接约 169 字符）：
+
+| 顺序 | 字段 | 编码 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 1 | `flags` | `uint8` | `bits 0..2`: 版本号（固定 `2`）；`bit 3 (0x08)`: `os`（`0`=`"darwin"`，`1`=`"linux"`）；`bit 4 (0x10)`: `hasDirectUrl`；`bit 5 (0x20)`: `hostIdIsUUID`（`1`=16B 原始 UUID，`0`=1B len + UTF-8）；`bit 6 (0x40)`: `relayStripHTTPS`（`1`=省略 `"https://"` 前缀，解码补回）；`bit 7 (0x80)`: 保留，必须为 `0` |
+| 2 | `hostId` | `16B` 或 `uint8(len)+UTF-8` | 按 `hostIdIsUUID` 编码；UUID 解码为小写标准 `8-4-4-4-12` 格式 |
+| 3 | `hostPubKey` | `32B` | X25519 公钥原始字节，解码回 43 字符无填充 Base64URL |
+| 4 | `pairCode` | `32B` | 256-bit 一次性配对码原始字节，解码回 64 字符小写 Hex |
+| 5 | `expiresAtSec` | `uint32_be` | Unix 秒级时间戳（`expiresAtMs / 1000`），解码为 `int64(expiresAtSec) * 1000` |
+| 6 | `hostName` | `uint8(len)+UTF-8` | 主机名（超长时按 UTF-8 边界截断至 `<=255B`） |
+| 7 | `relayUrl` | `uint8(len)+UTF-8` | 当 `relayStripHTTPS=1` 时省略 `"https://"` 前缀 |
+| 8 | `directUrl`（可选） | `uint8(len)+UTF-8` | 仅当 `hasDirectUrl=1` 时存在 |
+
+**向后兼容要求**：iOS 端必须同时接受 Compact Pairing Link v2（`pipi://p/<base64url>`）、旧版 `pipi://pair?data=<base64url-json>` 与原始 JSON 字符串。
 
 ### 2.2 经中继完成 E2EE 配对握手
 1. **iOS 提交配对包**：`POST {relayUrl}/v1/pair/claim`（5 分钟内单次有效，尝试失败 3 次销毁）：
@@ -490,7 +511,8 @@ Pipi 通信分为两层，确保所有业务数据始终保持**端到端加密�
 | :--- | :--- | :--- |
 | `pipi://review/{hostId}/{reviewId}` | `PlanReviewView` | 定位主机、确保 E2EE 通道就绪后拉取 `review.fetch` 并打开原生审阅页 |
 | `pipi://session/{hostId}/{sessionId}` | `SessionDetailView` | 定位主机并进入对应流式对话页（含待处理 `ui_request` 弹窗） |
-| `pipi://pair?data={base64url}` | `PairConfirmView` | 支持系统相机扫码直接拉起配对确认页 |
+| `pipi://p/{base64url}` | `PairConfirmView` | Compact Pairing Link v2（默认），支持系统相机扫码或粘贴配对 |
+| `pipi://pair?data={base64url}` | `PairConfirmView` | 旧版 JSON 配对链接（向后兼容） |
 
 ---
 

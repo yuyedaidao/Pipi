@@ -12,6 +12,7 @@
     "pairCode": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "expiresAt": 1797600300000
   },
+  "compactPairingLink": "pipi://p/YpofKzwREUIigzNERFVVZmaFIPAJiTCnVHSLfdy0PvdaDb86DSY4GvTrpKmOqptOagEjRWeJq83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vayU0LAtNYWNCb29rLVBybxZyZWxheS5waXBpLmV4YW1wbGUuY29t",
   "innerMessages": [
     {
       "name": "host_hello",

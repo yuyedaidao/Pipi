@@ -5,6 +5,7 @@ import Testing
 private struct ProtocolVectorFile: Decodable {
     let version: Int
     let qrPairing: QRPairingPayload
+    let compactPairingLink: String
     let innerMessages: [ProtocolVectorInnerItem]
     let apnsPayload: APNsPayload
 }
@@ -69,6 +70,15 @@ struct PipiProtocolTests {
         #expect(qrDecoded == vector.qrPairing)
         #expect(qrDecoded.relayUrl == "https://relay.pipi.example.com")
         #expect(qrDecoded.directUrl == nil)
+
+        // Compact Pairing Link v2 黄金向量精确字节对齐校验
+        let compactEncoded = try CompactPairingCodec.encode(vector.qrPairing)
+        #expect(compactEncoded == vector.compactPairingLink)
+        let compactDecoded = try CompactPairingCodec.decode(vector.compactPairingLink)
+        #expect(compactDecoded == vector.qrPairing)
+        #expect(try PipiDeepLink.parsePairingInput(vector.compactPairingLink) == vector.qrPairing)
+        let compactURL = try #require(URL(string: vector.compactPairingLink))
+        #expect(try PipiDeepLink.parse(url: compactURL) == .pair(vector.qrPairing))
 
         #expect(vector.innerMessages.count >= 12)
         for item in vector.innerMessages {
@@ -139,6 +149,51 @@ struct PipiProtocolTests {
             expiresAt: 100
         )
         #expect(throws: PipiProtocolError.invalidPublicKeyFormat) { try badQR.validate() }
+    }
+
+    @Test("CompactPairingCodec 变体与负向边界校验")
+    func compactPairingVariantsAndNegatives() throws {
+        let variants = [
+            QRPairingPayload(
+                hostId: "custom-host-id-01",
+                hostName: "Linux-Workstation",
+                hostOS: .linux,
+                relayUrl: "http://127.0.0.1:8787",
+                directUrl: "http://192.168.1.10:19480",
+                hostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+                pairCode: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                expiresAt: 1_797_600_300_000
+            ),
+            QRPairingPayload(
+                hostId: "9a1f2b3c-1111-4222-8333-444455556666",
+                hostName: "Mac-Mini",
+                hostOS: .darwin,
+                relayUrl: "https://relay.pipi.896745231.xyz",
+                directUrl: nil,
+                hostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+                pairCode: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                expiresAt: 1_797_600_600_000
+            )
+        ]
+
+        for variant in variants {
+            let link = try CompactPairingCodec.encode(variant)
+            let decoded = try CompactPairingCodec.decode(link)
+            #expect(decoded == variant)
+        }
+
+        let badLinks = [
+            "",
+            "pipi://pair?data=abc",
+            "pipi://p/",
+            "pipi://p/not_valid==",
+            "pipi://p/AAAA"
+        ]
+        for bad in badLinks {
+            #expect(throws: PipiProtocolError.self) {
+                _ = try CompactPairingCodec.decode(bad)
+            }
+        }
     }
 
     private func verifyTypedPayloadRoundTrip(_ env: InnerEnvelope) throws {

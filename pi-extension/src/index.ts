@@ -4,6 +4,8 @@ import {
   computeClientSessionKey,
   type PipiBridgeClientOptions,
 } from "./bridge-client.js";
+import { registerPipiCommands } from "./commands.js";
+import { DaemonManager } from "./daemon-manager.js";
 import { PiUIBridge } from "./ui-bridge.js";
 import type {
   BridgeCommandFrame,
@@ -19,6 +21,9 @@ export {
   computeClientSessionKey,
   resolveBridgeConfig,
 } from "./bridge-client.js";
+export { handlePipiCommand, registerPipiCommands } from "./commands.js";
+export { DaemonManager, parseSha256Sums } from "./daemon-manager.js";
+export { runPairWithOverlay } from "./pair-overlay.js";
 export { PiUIBridge, projectCustomComponent, stripAnsi } from "./ui-bridge.js";
 export { LoopbackWebSocket } from "./ws-client.js";
 export type * from "./types.js";
@@ -29,6 +34,7 @@ export interface PipiExtensionFactoryOptions {
   configPath?: string;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
+  daemonManager?: DaemonManager;
 }
 
 /**
@@ -46,6 +52,9 @@ export default function pipiBridgeExtension(
   if (process.env.PIPI_BRIDGE_DISABLED === "1") {
     return;
   }
+
+  const daemonManager = factoryOpts?.daemonManager ?? new DaemonManager({ configPath: factoryOpts?.configPath });
+  registerPipiCommands(pi, daemonManager);
 
   let client: PipiBridgeClient | null = null;
   let uiBridge: PiUIBridge | null = null;
@@ -94,6 +103,11 @@ export default function pipiBridgeExtension(
   };
 
   pi.on("session_start", (_event, ctx) => {
+    if (daemonManager.isPaired()) {
+      void daemonManager.ensureRunning().catch(() => {
+        // Degrade silently when offline or unavailable.
+      });
+    }
     ensureClient(ctx);
   });
 

@@ -23,7 +23,7 @@ import (
 
 const (
 	// DefaultRelayURL 为开箱零配置默认中继地址，支持用户在 config.toml 中覆盖为自托管中继。
-	DefaultRelayURL = "https://relay.pipi.example.com"
+	DefaultRelayURL = "https://relay.pipi.896745231.xyz"
 	// DefaultBridgeListen 为 M2 终端 Extension Bridge 的本机回环监听地址。
 	DefaultBridgeListen = "127.0.0.1:19480"
 	// DefaultIdleGraceSeconds 为 macOS 防休眠空闲自动释放宽限期（默认 5 分钟）。

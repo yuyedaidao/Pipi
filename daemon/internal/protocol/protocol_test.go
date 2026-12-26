@@ -10,9 +10,10 @@ import (
 )
 
 type protocolFramesVector struct {
-	Version       int             `json:"version"`
-	QRPairing     json.RawMessage `json:"qrPairing"`
-	InnerMessages []struct {
+	Version            int             `json:"version"`
+	QRPairing          json.RawMessage `json:"qrPairing"`
+	CompactPairingLink string          `json:"compactPairingLink"`
+	InnerMessages      []struct {
 		Name    string          `json:"name"`
 		Message json.RawMessage `json:"message"`
 	} `json:"innerMessages"`
@@ -112,6 +113,31 @@ func TestGoldenProtocolFramesRoundTrip(t *testing.T) {
 			t.Fatalf("marshal qrPairing: %v", err)
 		}
 		assertJSONEqual(t, "qrPairing", vec.QRPairing, reEncoded)
+	})
+
+	// 1.5 验证 compactPairingLink 黄金向量双向编解码
+	t.Run("compactPairingLink", func(t *testing.T) {
+		var qr QRPairingPayload
+		if err := json.Unmarshal(vec.QRPairing, &qr); err != nil {
+			t.Fatalf("unmarshal qrPairing: %v", err)
+		}
+		if vec.CompactPairingLink == "" {
+			t.Fatal("missing compactPairingLink golden vector")
+		}
+		encoded, err := EncodeCompactPairingLink(qr)
+		if err != nil {
+			t.Fatalf("EncodeCompactPairingLink failed: %v", err)
+		}
+		if encoded != vec.CompactPairingLink {
+			t.Fatalf("compactPairingLink encode mismatch\nwant: %s\ngot:  %s", vec.CompactPairingLink, encoded)
+		}
+		decoded, err := DecodeCompactPairingLink(vec.CompactPairingLink)
+		if err != nil {
+			t.Fatalf("DecodeCompactPairingLink failed: %v", err)
+		}
+		if !reflect.DeepEqual(decoded, qr) {
+			t.Fatalf("compactPairingLink decode mismatch\nwant: %+v\ngot:  %+v", qr, decoded)
+		}
 	})
 
 	// 2. 验证 apnsPayload 双向编解码
@@ -307,3 +333,63 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 		t.Fatal("expected unsupported OS in qrPairing to fail validation")
 	}
 }
+
+func TestCompactPairingLinkVariantsAndNegativeCases(t *testing.T) {
+	httpRelay := "http://127.0.0.1:8787"
+	directURL := "http://192.168.1.10:19480"
+	variants := []QRPairingPayload{
+		{
+			V:          ProtocolVersion,
+			HostID:     "custom-host-id-01",
+			HostName:   "Linux-Workstation",
+			OS:         "linux",
+			RelayURL:   &httpRelay,
+			DirectURL:  &directURL,
+			HostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+			PairCode:   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			ExpiresAt:  1797600300000,
+		},
+		{
+			V:          ProtocolVersion,
+			HostID:     "9a1f2b3c-1111-4222-8333-444455556666",
+			HostName:   "Mac-Mini",
+			OS:         "darwin",
+			RelayURL:   ptrStr("https://relay.pipi.896745231.xyz"),
+			DirectURL:  nil,
+			HostPubKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+			PairCode:   "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+			ExpiresAt:  1797600600000,
+		},
+	}
+
+	for _, tc := range variants {
+		link, err := EncodeCompactPairingLink(tc)
+		if err != nil {
+			t.Fatalf("encode variant %s: %v", tc.HostID, err)
+		}
+		got, err := DecodeCompactPairingLink(link)
+		if err != nil {
+			t.Fatalf("decode variant %s: %v", tc.HostID, err)
+		}
+		if !reflect.DeepEqual(got, tc) {
+			t.Fatalf("round-trip mismatch for %s:\nwant: %+v\ngot:  %+v", tc.HostID, tc, got)
+		}
+	}
+
+	negatives := []string{
+		"",
+		"pipi://pair?data=abc",
+		"pipi://p/",
+		"pipi://p/not_valid_base64==",
+		"pipi://p/AAAA",
+		// Reserved bit set / wrong version / trailing bytes
+		"pipi://p/YpofKzwREUIigzNERFVVZmaFIPAJiTCnVHSLfdy0PvdaDb86DSY4GvTrpKmOqptOagEjRWeJq83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vayU0LAtNYWNCb29rLVBybxZyZWxheS5waXBpLmV4YW1wbGUuY29tAA",
+	}
+	for _, bad := range negatives {
+		if _, err := DecodeCompactPairingLink(bad); err == nil {
+			t.Fatalf("expected error decoding %q", bad)
+		}
+	}
+}
+
+func ptrStr(s string) *string { return &s }

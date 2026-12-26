@@ -1,5 +1,7 @@
 # Pipi 跨平台构建与常驻保活部署指南
 
+> **推荐方式**：大多数用户只需安装 Pi 扩展 `pi install npm:pi-pipi` 并在 Pi 内执行 `/pipi pair`（会自动下载校验后的 `pipid` 并引导安装 `launchd`/`systemd` 自启服务）。本文档面向**从源码构建、自托管中继或手动运维 `pipid`** 的场景。
+
 本目录提供宿主机守护进程 `pipid` 与中继服务 `pipi-relay` 的开箱即用常驻保活模板。
 
 ---

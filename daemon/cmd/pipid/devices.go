@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,16 @@ import (
 	"github.com/yuyedaidao/Pipi/daemon/internal/store"
 	"github.com/yuyedaidao/Pipi/daemon/internal/transport"
 )
+
+type deviceListItem struct {
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	BundleID   string `json:"bundleId"`
+	SendEpoch  uint32 `json:"sendEpoch"`
+	RecvEpoch  uint32 `json:"recvEpoch"`
+	Revoked    bool   `json:"revoked"`
+	PairedAt   int64  `json:"pairedAt"`
+}
 
 func runDevices(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -39,9 +50,11 @@ func runDevicesList(ctx context.Context, args []string, stdout, stderr io.Writer
 	var (
 		configPath string
 		includeAll bool
+		jsonOutput bool
 	)
 	fs.StringVar(&configPath, "config", "", "path to pipid config.toml")
 	fs.BoolVar(&includeAll, "all", false, "include revoked devices")
+	fs.BoolVar(&jsonOutput, "json", false, "output structured JSON array")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -68,6 +81,30 @@ func runDevicesList(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err != nil {
 		writeErrf(stderr, "pipid devices list: query failed: %v\n", err)
 		return 1
+	}
+
+	if jsonOutput {
+		items := make([]deviceListItem, 0, len(devices))
+		for _, d := range devices {
+			items = append(items, deviceListItem{
+				DeviceID:   d.DeviceID,
+				DeviceName: d.DeviceName,
+				BundleID:   d.BundleID,
+				SendEpoch:  d.SendEpoch,
+				RecvEpoch:  d.RecvEpoch,
+				Revoked:    d.Revoked,
+				PairedAt:   d.PairedAt,
+			})
+		}
+		raw, encErr := json.Marshal(items)
+		if encErr != nil {
+			writeErrf(stderr, "pipid devices list: marshal json failed: %v\n", encErr)
+			return 1
+		}
+		if _, werr := fmt.Fprintf(stdout, "%s\n", string(raw)); werr != nil {
+			return 1
+		}
+		return 0
 	}
 
 	if len(devices) == 0 {

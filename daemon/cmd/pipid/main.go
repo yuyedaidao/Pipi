@@ -49,6 +49,10 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		return runDevices(ctx, args[1:], stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "service":
+		return runService(ctx, args[1:], stdout, stderr)
+	case "config":
+		return runConfig(args[1:], stdout, stderr)
 	case "start":
 		return runStart(ctx, args[1:], stdout, stderr)
 	default:
@@ -69,6 +73,8 @@ Commands:
   start     Start the Pipi host daemon
   pair      Generate a one-time E2EE pairing QR code
   devices   List or revoke paired mobile devices
+  service   Manage launchd/systemd background daemon service
+  config    View or update host configuration (allowed roots, relay URL)
   doctor    Run local environment and connectivity diagnostics
   version   Print pipid version
 `

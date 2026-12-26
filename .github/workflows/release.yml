@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-pipid:
+    name: Build pipid (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: daemon/go.sum
+
+      - name: Build static pipid binary
+        working-directory: daemon
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" \
+            -o "../dist/pipid-${GOOS}-${GOARCH}" ./cmd/pipid
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pipid-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/pipid-${{ matrix.goos }}-${{ matrix.goarch }}
+
+  publish-release:
+    name: Publish GitHub Release & npm
+    needs: build-pipid
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: sha256sum pipid-*-* > SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/pipid-*
+            dist/SHA256SUMS
+          generate_release_notes: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Build and verify pi-pipi package
+        working-directory: pi-extension
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Publish pi-pipi to npm
+        if: ${{ env.NODE_AUTH_TOKEN != '' }}
+        working-directory: pi-extension
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public

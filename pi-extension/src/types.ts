@@ -54,6 +54,7 @@ export interface PiUIContextLike {
   editor?: (title: string, prefill?: string) => Promise<string | undefined>;
   custom?: <T>(factory: PiCustomFactory<T>, options?: PiCustomOptions) => Promise<T>;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
+  setStatus?: (key: string, text: string | undefined) => void;
 }
 
 export interface PiExtensionContext {
@@ -72,12 +73,22 @@ export interface PiSendUserMessageOptions {
   deliverAs?: "steer" | "followUp";
 }
 
+export interface PiCommandContext extends PiExtensionContext {
+  waitForIdle?: () => Promise<void>;
+}
+
+export interface PiCommandDefinition {
+  description: string;
+  handler: (args: string, ctx: PiCommandContext) => Promise<void> | void;
+}
+
 export interface PiExtensionAPI {
   on(event: string, handler: (event: Record<string, unknown>, ctx: PiExtensionContext) => void | Promise<void>): void;
   sendUserMessage?: (
     content: string,
     options?: PiSendUserMessageOptions,
   ) => void | Promise<void>;
+  registerCommand?: (name: string, definition: PiCommandDefinition) => void;
 }
 
 export interface BridgeUsageSummary {

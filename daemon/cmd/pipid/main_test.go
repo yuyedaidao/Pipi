@@ -19,6 +19,7 @@ import (
 
 	"github.com/yuyedaidao/Pipi/daemon/internal/config"
 	"github.com/yuyedaidao/Pipi/daemon/internal/crypto"
+	"github.com/yuyedaidao/Pipi/daemon/internal/protocol"
 	"github.com/yuyedaidao/Pipi/daemon/internal/store"
 	"github.com/yuyedaidao/Pipi/daemon/internal/transport"
 )
@@ -538,4 +539,261 @@ func TestDevicesRevokeIdempotentResyncAndAll(t *testing.T) {
 	if gotCount != 3 {
 		t.Fatalf("expected 3 relay revoke calls (1 resync + 2 bulk), got %d (%v)", gotCount, revokedOnRelay)
 	}
+}
+
+func TestRenderCompactTerminalQRDimensions(t *testing.T) {
+	// Typical compact v2 pairing link (~172 chars) should fit well inside an 80-col terminal.
+	link := "pipi://p/YpofKzwREUIigzNERFVVZmaFIPAJiTCnVHSLfdy0PvdaDb86DSY4GvTrpKmOqptOagEjRWeJq83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vayU0LAtNYWNCb29rLVBybxZyZWxheS5waXBpLmV4YW1wbGUuY29t"
+	lines, width, err := renderCompactTerminalQR(link)
+	if err != nil {
+		t.Fatalf("renderCompactTerminalQR: %v", err)
+	}
+	if width > 55 {
+		t.Fatalf("expected compact QR width <= 55, got %d", width)
+	}
+	if len(lines) > 28 {
+		t.Fatalf("expected compact QR height <= 28, got %d", len(lines))
+	}
+	if !strings.HasPrefix(lines[0], "\x1b[30;47m") || !strings.HasSuffix(lines[0], "\x1b[0m") {
+		t.Fatalf("expected high-contrast ANSI black-on-white wrapper on QR lines, got %q", lines[0])
+	}
+}
+
+func TestCLIConfigServiceDoctorAndDevicesJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	fakeHome := filepath.Join(tmpDir, "home")
+	projDir := filepath.Join(fakeHome, "Work", "demo")
+	sshDir := filepath.Join(fakeHome, ".ssh")
+	for _, d := range []string{projDir, sshDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", fakeHome)
+
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	fakePi := filepath.Join(tmpDir, "pi")
+	if err := os.WriteFile(fakePi, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatalf("write fake pi: %v", err)
+	}
+	cfg, _, err := config.LoadOrInit(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadOrInit: %v", err)
+	}
+	cfg.Paths.PiBinary = fakePi
+	if saveErr := config.SaveConfig(cfgPath, cfg); saveErr != nil {
+		t.Fatalf("SaveConfig: %v", saveErr)
+	}
+
+	// 1. config allow & show --json
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"config", "allow", "--config", cfgPath, "--json", projDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("config allow failed: code=%d err=%q", code, errBuf.String())
+	}
+	var cfgRep configShowReport
+	if decErr := json.Unmarshal(out.Bytes(), &cfgRep); decErr != nil {
+		t.Fatalf("unmarshal config report: %v (%q)", decErr, out.String())
+	}
+	found := false
+	for _, r := range cfgRep.AllowedRoots {
+		if strings.HasSuffix(r, "Work/demo") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected allowedRoots to include %q, got %v", projDir, cfgRep.AllowedRoots)
+	}
+
+	// 2. config allow rejects ~/.ssh
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"config", "allow", "--config", cfgPath, sshDir}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected config allow ~/.ssh to fail with 1, got %d (out=%q err=%q)", code, out.String(), errBuf.String())
+	}
+
+	// 3. config set-relay
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"config", "set-relay", "--config", cfgPath, "--json", "https://relay.example.test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("config set-relay failed: code=%d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "https://relay.example.test") {
+		t.Fatalf("expected updated relayUrl in output: %q", out.String())
+	}
+
+	// 4. doctor --json --skip-relay
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"doctor", "--config", cfgPath, "--skip-relay", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("doctor --json failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	var docRep doctorReport
+	if decErr := json.Unmarshal(out.Bytes(), &docRep); decErr != nil {
+		t.Fatalf("unmarshal doctor report: %v (%q)", decErr, out.String())
+	}
+	if !docRep.OK || docRep.RelayURL != "https://relay.example.test" {
+		t.Fatalf("unexpected doctor report: %+v", docRep)
+	}
+
+	// 5. devices list --json (empty array)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"devices", "list", "--config", cfgPath, "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("devices list --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("expected empty JSON array [], got %q", out.String())
+	}
+
+	// 6. service status --json + plist/unit rendering helpers
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"service", "status", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("service status --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var svcRep serviceStatusReport
+	if decErr := json.Unmarshal(out.Bytes(), &svcRep); decErr != nil {
+		t.Fatalf("unmarshal service status: %v (%q)", decErr, out.String())
+	}
+	if svcRep.Installed || svcRep.Running {
+		t.Fatalf("expected not installed in temp HOME, got %+v", svcRep)
+	}
+	plist := renderLaunchdPlist("/usr/local/bin/pipid", "/tmp/pipid.log", "/usr/bin:/bin", "/tmp/cfg.toml")
+	if !strings.Contains(plist, "com.pipi.pipid") || !strings.Contains(plist, "/usr/local/bin/pipid") {
+		t.Fatalf("unexpected launchd plist: %s", plist)
+	}
+	unit := renderSystemdUnit("/usr/local/bin/pipid", "/usr/bin:/bin", "/tmp/cfg.toml")
+	if !strings.Contains(unit, "ExecStart=/usr/local/bin/pipid start") {
+		t.Fatalf("unexpected systemd unit: %s", unit)
+	}
+}
+
+func TestRunPairJSONEvents(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.toml")
+	iphoneKP, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("generate iphone kp: %v", err)
+	}
+
+	var mintedHostTok = "ppr_h_json_events_tok"
+	var claimCh = make(chan string, 1)
+	var readyMu sync.Mutex
+	var readyLink string
+	var gotHostID string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/pair/create", func(w http.ResponseWriter, r *http.Request) {
+		var req transport.CreatePairRequest
+		if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		readyMu.Lock()
+		gotHostID = req.HostID
+		readyMu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		if encErr := json.NewEncoder(w).Encode(transport.CreatePairResponse{
+			SlotID:         "slot_json_1",
+			HostID:         req.HostID,
+			ExpiresAt:      time.Now().Add(5 * time.Minute).UnixMilli(),
+			RelayHostToken: mintedHostTok,
+		}); encErr != nil {
+			t.Errorf("encode create: %v", encErr)
+		}
+	})
+	mux.HandleFunc("GET /v1/pair/poll", func(w http.ResponseWriter, _ *http.Request) {
+		proof := <-claimCh
+		if encErr := json.NewEncoder(w).Encode(transport.PollPairResponse{
+			Status:    "claimed",
+			SlotID:    "slot_json_1",
+			ExpiresAt: time.Now().Add(5 * time.Minute).UnixMilli(),
+			Claim: &transport.PairClaimView{
+				DeviceID:     "ios-json-1",
+				DeviceName:   "iPhone Air",
+				BundleID:     "com.wyq.pipi",
+				DevicePubKey: iphoneKP.PublicKeyBase64URL(),
+				Proof:        proof,
+				ClaimedAt:    time.Now().UnixMilli(),
+			},
+		}); encErr != nil {
+			t.Errorf("encode poll: %v", encErr)
+		}
+	})
+	mux.HandleFunc("POST /v1/pair/confirm", func(w http.ResponseWriter, r *http.Request) {
+		var req transport.ConfirmPairRequest
+		if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if encErr := json.NewEncoder(w).Encode(transport.ConfirmPairResponse{
+			OK:       true,
+			HostID:   gotHostID,
+			DeviceID: req.DeviceID,
+		}); encErr != nil {
+			t.Errorf("encode confirm: %v", encErr)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Use a pipe so we can read the "ready" JSON line, extract compact link & pairCode, and send valid claim proof.
+	pr, pw := io.Pipe()
+	var errBuf syncTestBuffer
+	exitCh := make(chan int, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		defer func() {
+			if closeErr := pw.Close(); closeErr != nil {
+				return
+			}
+		}()
+		exitCh <- runWithContext(ctx, []string{"pair", "--config", cfgPath, "--relay", srv.URL, "--json-events"}, pw, &errBuf)
+	}()
+
+	dec := json.NewDecoder(pr)
+	var readyEv pairJSONEvent
+	if decErr := dec.Decode(&readyEv); decErr != nil {
+		t.Fatalf("decode ready event: %v (stderr=%q)", decErr, errBuf.String())
+	}
+	if readyEv.Type != "ready" || !strings.HasPrefix(readyEv.Link, "pipi://p/") || len(readyEv.QRLines) == 0 {
+		t.Fatalf("unexpected ready event: %+v", readyEv)
+	}
+	readyLink = readyEv.Link
+
+	// Compute real proof by decoding the compact link (simulating iOS camera scan).
+	// Import decode via package-level test helper call.
+	cfg, err := config.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	pairCode := decodePairCodeForTest(t, readyLink)
+	proof, err := crypto.ComputePairingProof(pairCode, cfg.Host.ID, "ios-json-1", iphoneKP.PublicKeyBase64URL())
+	if err != nil {
+		t.Fatalf("compute proof: %v", err)
+	}
+	claimCh <- proof
+
+	var pairedEv pairJSONEvent
+	if decErr := dec.Decode(&pairedEv); decErr != nil {
+		t.Fatalf("decode paired event: %v (stderr=%q)", decErr, errBuf.String())
+	}
+	if pairedEv.Type != "paired" || pairedEv.DeviceID != "ios-json-1" || pairedEv.DeviceName != "iPhone Air" {
+		t.Fatalf("unexpected paired event: %+v", pairedEv)
+	}
+
+	if code := <-exitCh; code != 0 {
+		t.Fatalf("expected pair --json-events exit 0, got %d (stderr=%q)", code, errBuf.String())
+	}
+}
+
+func decodePairCodeForTest(t *testing.T, link string) string {
+	t.Helper()
+	payload, err := protocol.DecodeCompactPairingLink(link)
+	if err != nil {
+		t.Fatalf("DecodeCompactPairingLink: %v", err)
+	}
+	return payload.PairCode
 }

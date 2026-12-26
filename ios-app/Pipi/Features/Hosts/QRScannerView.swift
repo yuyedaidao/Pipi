@@ -73,7 +73,7 @@ struct QRScannerView: View {
             ContentUnavailableView(
                 "当前设备不支持实时相机扫码",
                 systemImage: "camera.viewfinder",
-                description: Text("在模拟器或未授权相机时，可直接点击下方按钮粘贴电脑端输出的 pipi://pair 链接或 JSON。")
+                description: Text("在模拟器或未授权相机时，可直接点击下方按钮粘贴电脑端输出的 pipi://p/... 配对链接或 JSON。")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -81,7 +81,7 @@ struct QRScannerView: View {
 
     private var bottomManualOverlay: some View {
         VStack(spacing: PipiSpacing.small) {
-            Text("请对准电脑终端运行 pipid pair 后生成的二维码")
+            Text("请对准 /pipi pair 或 pipid pair 生成的二维码")
                 .font(PipiTypography.caption)
                 .foregroundStyle(PipiColor.textSecondary)
                 .padding(.horizontal, PipiSpacing.medium)
@@ -103,7 +103,7 @@ struct QRScannerView: View {
     private var manualInputSheet: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-                Text("粘贴 `pipi://pair?data=...` 或 `QRPairingPayload` JSON")
+                Text("粘贴 `pipi://p/...`、`pipi://pair?data=...` 或 JSON")
                     .font(PipiTypography.secondary)
                     .foregroundStyle(PipiColor.textSecondary)
 

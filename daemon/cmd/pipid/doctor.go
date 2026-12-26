@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -16,9 +17,18 @@ import (
 )
 
 type doctorCheck struct {
-	name   string
-	status string // "PASS", "WARN", "FAIL"
-	detail string
+	Name   string `json:"name"`
+	Status string `json:"status"` // "PASS", "WARN", "FAIL"
+	Detail string `json:"detail"`
+}
+
+type doctorReport struct {
+	OK            bool          `json:"ok"`
+	RelayURL      string        `json:"relayUrl,omitempty"`
+	HostID        string        `json:"hostId,omitempty"`
+	PairedDevices int           `json:"pairedDevices"`
+	AllowedRoots  []string      `json:"allowedRoots,omitempty"`
+	Checks        []doctorCheck `json:"checks"`
 }
 
 func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -28,9 +38,11 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	var (
 		configPath string
 		skipRelay  bool
+		jsonOutput bool
 	)
 	fs.StringVar(&configPath, "config", "", "path to pipid config.toml")
 	fs.BoolVar(&skipRelay, "skip-relay", false, "skip pipi-relay /healthz connectivity probe")
+	fs.BoolVar(&jsonOutput, "json", false, "output structured JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -45,17 +57,20 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 	}
 
-	var checks []doctorCheck
+	report := doctorReport{Checks: make([]doctorCheck, 0)}
 	add := func(name, status, detail string) {
-		checks = append(checks, doctorCheck{name: name, status: status, detail: detail})
+		report.Checks = append(report.Checks, doctorCheck{Name: name, Status: status, Detail: detail})
 	}
 
 	// 1. 配置文件与 0600 权限检查。
 	cfg, cfgErr := config.LoadConfig(configPath)
 	if cfgErr != nil {
 		add("config", "FAIL", cfgErr.Error())
-		return renderDoctorReport(stdout, checks)
+		return renderDoctorReport(stdout, report, jsonOutput)
 	}
+	report.RelayURL = cfg.Relay.URL
+	report.HostID = cfg.Host.ID
+	report.AllowedRoots = cfg.Paths.AllowedRoots
 	add("config", "PASS", fmt.Sprintf("loaded %s (0600 ok, hostId=%s)", configPath, cfg.Host.ID))
 
 	// 2. 宿主机 X25519 私钥 0600 权限与可读性检查。
@@ -89,6 +104,7 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		} else if devs, listErr := st.ListPairedDevices(ctx, false); listErr != nil {
 			add("sqlite", "FAIL", listErr.Error())
 		} else {
+			report.PairedDevices = len(devs)
 			add("sqlite", "PASS", fmt.Sprintf("ok (0600, activeDevices=%d)", len(devs)))
 		}
 		if closeErr := st.Close(); closeErr != nil {
@@ -140,7 +156,7 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 	}
 
-	return renderDoctorReport(stdout, checks)
+	return renderDoctorReport(stdout, report, jsonOutput)
 }
 
 func addBinaryCheck(add func(name, status, detail string), checkName, configuredPath, fallbackName string, required bool) {
@@ -162,13 +178,31 @@ func addBinaryCheck(add func(name, status, detail string), checkName, configured
 	add(checkName, status, fmt.Sprintf("executable %q not found (configured=%q)", fallbackName, configuredPath))
 }
 
-func renderDoctorReport(stdout io.Writer, checks []doctorCheck) int {
+func renderDoctorReport(stdout io.Writer, report doctorReport, jsonOutput bool) int {
 	failed := 0
-	for _, c := range checks {
-		if c.status == "FAIL" {
+	for _, c := range report.Checks {
+		if c.Status == "FAIL" {
 			failed++
 		}
-		if _, err := fmt.Fprintf(stdout, "[%s] %-18s %s\n", c.status, c.name, c.detail); err != nil {
+	}
+	report.OK = failed == 0
+
+	if jsonOutput {
+		raw, err := json.Marshal(report)
+		if err != nil {
+			return 1
+		}
+		if _, werr := fmt.Fprintf(stdout, "%s\n", string(raw)); werr != nil {
+			return 1
+		}
+		if failed > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	for _, c := range report.Checks {
+		if _, err := fmt.Fprintf(stdout, "[%s] %-18s %s\n", c.Status, c.Name, c.Detail); err != nil {
 			return 1
 		}
 	}

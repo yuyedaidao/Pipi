@@ -156,6 +156,45 @@ func TestValidateAllowedDirBlocksTraversalAndSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestValidateAllowedDirBlocksSensitiveHomeDirectories(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	normalProj := filepath.Join(fakeHome, "Work", "myproj")
+	if err := os.MkdirAll(normalProj, 0o700); err != nil {
+		t.Fatalf("mkdir normalProj: %v", err)
+	}
+
+	// 普通项目目录允许通过（即使 allowed_roots 包含 $HOME）。
+	if _, err := ValidateAllowedDir(normalProj, []string{fakeHome}); err != nil {
+		t.Fatalf("expected normal project under HOME allowed, got %v", err)
+	}
+
+	// 全部敏感目录及其子目录必须拦截。
+	for _, rel := range []string{".ssh", ".gnupg", ".aws", filepath.Join(".config", "pipi"), ".kube"} {
+		denied := filepath.Join(fakeHome, rel)
+		nested := filepath.Join(denied, "sub")
+		if err := os.MkdirAll(nested, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", nested, err)
+		}
+		if _, err := ValidateAllowedDir(denied, []string{fakeHome}); !errors.Is(err, ErrCwdNotAllowed) {
+			t.Fatalf("expected sensitive dir %q blocked, got %v", denied, err)
+		}
+		if _, err := ValidateAllowedDir(nested, []string{fakeHome}); !errors.Is(err, ErrCwdNotAllowed) {
+			t.Fatalf("expected nested sensitive dir %q blocked, got %v", nested, err)
+		}
+	}
+
+	// 指向 ~/.ssh 的符号链接必须在 EvalSymlinks 后被拦截。
+	sshLink := filepath.Join(fakeHome, "Work", "sneaky-link")
+	if err := os.Symlink(filepath.Join(fakeHome, ".ssh"), sshLink); err != nil {
+		t.Fatalf("symlink sshLink: %v", err)
+	}
+	if _, err := ValidateAllowedDir(sshLink, []string{fakeHome}); !errors.Is(err, ErrCwdNotAllowed) {
+		t.Fatalf("expected symlink to ~/.ssh blocked, got %v", err)
+	}
+}
+
 func TestPiRPCProviderLifecycleEnvFilterUIAndProcessGroupTeardown(t *testing.T) {
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

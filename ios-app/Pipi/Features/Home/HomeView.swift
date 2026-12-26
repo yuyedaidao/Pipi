@@ -370,7 +370,7 @@ struct EmptyOnboardingView: View {
                 onboardingStepRow(
                     step: "1",
                     title: "在电脑终端生成一次性配对码",
-                    detail: "运行 pipid pair（5 分钟有效，中继零明文）"
+                    detail: "在 Pi 内运行 /pipi pair（或 pipid pair），5 分钟有效"
                 )
                 Divider()
                 onboardingStepRow(
