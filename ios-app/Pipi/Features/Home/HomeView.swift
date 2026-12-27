@@ -11,7 +11,8 @@ struct HomeView: View {
     @State private var isShowingScanner = false
     @State private var scannerIsPresented = false
     @State private var scannedPairing: PairingRequest?
-    @State private var isShowingCreateSheet = false
+    @State private var createSheetPreset: CreateSessionPreset?
+    @State private var collapsedGroupIds: Set<String> = []
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -85,14 +86,15 @@ struct HomeView: View {
                 appStore.pendingPairing = nil
             }
         }
-        .sheet(isPresented: $isShowingCreateSheet) {
+        .sheet(item: $createSheetPreset) { preset in
             CreateSessionSheet(
+                preset: preset,
                 onOpenHosts: {
-                    isShowingCreateSheet = false
+                    createSheetPreset = nil
                     navigationPath.append(AppRoute.hosts)
                 },
                 onCreated: { key in
-                    isShowingCreateSheet = false
+                    createSheetPreset = nil
                     navigationPath.append(AppRoute.chat(key))
                 }
             )
@@ -204,7 +206,7 @@ struct HomeView: View {
                     .font(PipiTypography.caption.weight(.semibold))
                     .foregroundStyle(PipiColor.textSecondary)
                 Spacer()
-                Text("按最近活跃")
+                Text("按项目分组")
                     .font(PipiTypography.caption)
                     .foregroundStyle(PipiColor.textSecondary)
             }
@@ -221,22 +223,41 @@ struct HomeView: View {
                 )
             }
 
-            if appStore.visibleSessions.isEmpty {
+            if appStore.visibleSessionGroups.isEmpty {
                 emptySessionsCard
             } else {
-                LazyVStack(spacing: PipiSpacing.medium) {
-                    ForEach(appStore.visibleSessions) { item in
-                        SessionRowCard(
-                            item: item,
+                LazyVStack(spacing: PipiSpacing.large) {
+                    ForEach(appStore.visibleSessionGroups) { group in
+                        ProjectSessionGroupCard(
+                            group: group,
+                            isCollapsed: collapsedGroupIds.contains(group.id),
                             showHostTag: appStore.isMultiHost,
-                            hasDraft: appStore.hasDraft(for: item.key),
-                            onTap: {
-                                navigationPath.append(AppRoute.chat(item.key))
+                            hasDraft: { appStore.hasDraft(for: $0) },
+                            onToggleCollapse: {
+                                toggleGroupCollapsed(group.id)
+                            },
+                            onQuickCreate: {
+                                createSheetPreset = CreateSessionPreset(
+                                    hostId: group.hostId,
+                                    initialCwd: group.cwd,
+                                    isScratchpad: group.isScratchpad
+                                )
+                            },
+                            onSelectSession: { key in
+                                navigationPath.append(AppRoute.chat(key))
                             }
                         )
                     }
                 }
             }
+        }
+    }
+
+    private func toggleGroupCollapsed(_ id: String) {
+        if collapsedGroupIds.contains(id) {
+            collapsedGroupIds.remove(id)
+        } else {
+            collapsedGroupIds.insert(id)
         }
     }
 
@@ -269,7 +290,7 @@ struct HomeView: View {
 
     private var newTaskFloatingButton: some View {
         Button {
-            isShowingCreateSheet = true
+            createSheetPreset = CreateSessionPreset()
         } label: {
             Label("新建任务", systemImage: "plus")
                 .font(PipiTypography.secondary.weight(.semibold))

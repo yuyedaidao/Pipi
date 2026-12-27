@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -135,6 +134,44 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		hubInst *hub.Hub
 	)
 
+	plannotatorAvail := plannotator.DetectAvailability(cfg.Paths.PlannotatorBinary)
+	cliBinary := cfg.Paths.PlannotatorBinary
+	if plannotatorAvail.CLIPath != "" {
+		cliBinary = plannotatorAvail.CLIPath
+	}
+
+	watcher := plannotator.NewWatcher(plannotator.WatcherOptions{
+		Binary: cliBinary,
+		IsBusy: func() bool {
+			hubMu.RLock()
+			h := hubInst
+			hubMu.RUnlock()
+			return h != nil && h.HasActiveWork()
+		},
+		MatchSession: func(entry plannotator.SessionEntry) *string {
+			hubMu.RLock()
+			h := hubInst
+			hubMu.RUnlock()
+			if h == nil {
+				return nil
+			}
+			return h.MatchPlannotatorSession(entry)
+		},
+		Logger: logger,
+	})
+
+	adapter, err := plannotator.NewAdapter(plannotator.AdapterOptions{
+		Lookup: watcher,
+		OnDeadReview: func(reviewID string) {
+			watcher.EvictReview(reviewID)
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		writeErrf(stderr, "pipid start: init plannotator adapter failed: %v\n", err)
+		return 1
+	}
+
 	var bridgeProvider *agent.PiBridgeProvider
 	if strings.TrimSpace(cfg.Bridge.Listen) != "" {
 		bridgeSecret, secretErr := config.LoadOrGenerateBridgeSecret(cfg.Bridge.SecretPath)
@@ -166,6 +203,33 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 					h.RegisterExternalSession(handle, clientSessionKey)
 				}
 			},
+			OnPlannotatorOpened: func(pctx context.Context, ownerID string, ev agent.BridgePlannotatorOpened) error {
+				hubMu.RLock()
+				h := hubInst
+				hubMu.RUnlock()
+				var sessionID *string
+				if h != nil && ev.SessionID != "" {
+					sessionID = h.ValidateSessionID(ev.SessionID)
+				}
+				return watcher.RegisterBridgeReview(pctx, plannotator.BridgeReviewRegistration{
+					OwnerID:   ownerID,
+					ReviewID:  ev.ReviewID,
+					Action:    ev.Action,
+					URL:       ev.URL,
+					Cwd:       ev.Cwd,
+					Project:   ev.Project,
+					Title:     ev.Title,
+					SessionID: sessionID,
+					PID:       ev.PID,
+					OpenedAt:  ev.OpenedAt,
+				})
+			},
+			OnPlannotatorClosed: func(_ string, reviewID string) {
+				watcher.UnregisterBridgeReview(reviewID)
+			},
+			OnConnectionClosed: func(ownerID string) {
+				watcher.ScheduleOwnerDisconnect(ownerID, 0)
+			},
 		})
 		if err != nil {
 			writeErrf(stderr, "pipid start: init pi-bridge provider failed: %v\n", err)
@@ -173,41 +237,11 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 	}
 
-	plannotatorAvailable := isExecutableAvailable(cfg.Paths.PlannotatorBinary)
-	watcher := plannotator.NewWatcher(plannotator.WatcherOptions{
-		Binary: cfg.Paths.PlannotatorBinary,
-		IsBusy: func() bool {
-			hubMu.RLock()
-			h := hubInst
-			hubMu.RUnlock()
-			return h != nil && h.HasActiveWork()
-		},
-		MatchSession: func(entry plannotator.SessionEntry) *string {
-			hubMu.RLock()
-			h := hubInst
-			hubMu.RUnlock()
-			if h == nil {
-				return nil
-			}
-			return h.MatchPlannotatorSession(entry)
-		},
-		Logger: logger,
-	})
-
-	adapter, err := plannotator.NewAdapter(plannotator.AdapterOptions{
-		Lookup: watcher,
-		Logger: logger,
-	})
-	if err != nil {
-		writeErrf(stderr, "pipid start: init plannotator adapter failed: %v\n", err)
-		return 1
-	}
-
 	h := hub.New(hub.Options{
 		HostID:               cfg.Host.ID,
 		HostName:             cfg.Host.Name,
 		AllowedRoots:         cfg.Paths.AllowedRoots,
-		PlannotatorAvailable: plannotatorAvailable,
+		PlannotatorAvailable: plannotatorAvail.Available(),
 		Store:                st,
 		Provider:             provider,
 		BridgeProvider:       bridgeProvider,
@@ -235,8 +269,8 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 
 	if _, werr := fmt.Fprintf(stdout,
-		"pipid %s starting (host=%s id=%s relay=%s plannotator=%v)\n",
-		Version, cfg.Host.Name, cfg.Host.ID, cfg.Relay.URL, plannotatorAvailable,
+		"pipid %s starting (host=%s id=%s relay=%s plannotator=%s)\n",
+		Version, cfg.Host.Name, cfg.Host.ID, cfg.Relay.URL, plannotatorAvail.ShortLabel(),
 	); werr != nil {
 		return 1
 	}
@@ -255,7 +289,7 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			}
 		}()
 	}
-	if plannotatorAvailable {
+	if plannotatorAvail.HasCLI {
 		bgWG.Add(1)
 		go func() {
 			defer bgWG.Done()
@@ -263,8 +297,13 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 				logger.Warn("plannotator watcher exited with error", "err", runErr)
 			}
 		}()
+	} else if plannotatorAvail.HasPiExtension {
+		logger.Info("plannotator discovered via @plannotator/pi-extension; using real-time Pi bridge (CLI polling skipped)",
+			"path", plannotatorAvail.PiExtensionPath,
+			"version", plannotatorAvail.PiExtensionVersion,
+		)
 	} else {
-		logger.Warn("plannotator binary not found; plan review watcher disabled", "binary", cfg.Paths.PlannotatorBinary)
+		logger.Info("plannotator CLI and @plannotator/pi-extension not found at startup; Pi bridge review listener remains ready")
 	}
 
 	h.Start(ctx)
@@ -307,13 +346,4 @@ func parseLogLevel(raw string) (slog.Level, error) {
 	default:
 		return slog.LevelInfo, fmt.Errorf("invalid --log-level %q (expected debug|info|warn|error)", raw)
 	}
-}
-
-func isExecutableAvailable(path string) bool {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return false
-	}
-	_, err := exec.LookPath(trimmed)
-	return err == nil
 }

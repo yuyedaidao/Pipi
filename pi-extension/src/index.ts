@@ -6,6 +6,10 @@ import {
 } from "./bridge-client.js";
 import { registerPipiCommands } from "./commands.js";
 import { DaemonManager } from "./daemon-manager.js";
+import {
+  LightweightPlannotatorBridgeClient,
+  PlannotatorEventBridge,
+} from "./plannotator-bridge.js";
 import { PiUIBridge } from "./ui-bridge.js";
 import type {
   BridgeCommandFrame,
@@ -25,6 +29,12 @@ export { getPipiArgumentCompletions, handlePipiCommand, registerPipiCommands } f
 export { DEFAULT_RELAY_URL, DaemonManager, parseSha256Sums } from "./daemon-manager.js";
 export { runPipiInteractiveMenu } from "./menu.js";
 export { runPairWithOverlay } from "./pair-overlay.js";
+export {
+  LightweightPlannotatorBridgeClient,
+  PLANNOTATOR_SESSION_CLOSED_CHANNEL,
+  PLANNOTATOR_SESSION_OPENED_CHANNEL,
+  PlannotatorEventBridge,
+} from "./plannotator-bridge.js";
 export { PiUIBridge, projectCustomComponent, stripAnsi } from "./ui-bridge.js";
 export { LoopbackWebSocket } from "./ws-client.js";
 export type * from "./types.js";
@@ -49,8 +59,31 @@ export default function pipiBridgeExtension(
   pi: PiExtensionAPI,
   factoryOpts?: PipiExtensionFactoryOptions,
 ): void {
-  // Skip when spawned by pipid's own PiRPCProvider (`pi --mode rpc`) to avoid duplicate sessions.
+  // When spawned by pipid's own PiRPCProvider (`pi --mode rpc`), skip terminal session
+  // registration, UI interception, and /pipi commands, but still forward @plannotator/pi-extension
+  // review events via an on-demand lightweight loopback socket bound to PIPI_RPC_SESSION_ID.
   if (process.env.PIPI_BRIDGE_DISABLED === "1") {
+    const rpcSessionId = process.env.PIPI_RPC_SESSION_ID?.trim();
+    if (!rpcSessionId || !pi.events) {
+      return;
+    }
+    const lightClient = new LightweightPlannotatorBridgeClient({
+      url: factoryOpts?.url,
+      secretPath: factoryOpts?.secretPath,
+      configPath: factoryOpts?.configPath,
+      initialBackoffMs: factoryOpts?.initialBackoffMs,
+      maxBackoffMs: factoryOpts?.maxBackoffMs,
+    });
+    const plannotatorBridge = new PlannotatorEventBridge({
+      getCwd: () => process.cwd(),
+      getSessionId: () => rpcSessionId,
+      getTransport: () => lightClient,
+    });
+    plannotatorBridge.attach(pi.events);
+    pi.on("session_shutdown", () => {
+      plannotatorBridge.dispose();
+      lightClient.dispose();
+    });
     return;
   }
 
@@ -62,6 +95,13 @@ export default function pipiBridgeExtension(
   let currentCtx: PiExtensionContext | null = null;
   let turnCounter = 0;
   let currentTurnId: string | undefined;
+
+  const plannotatorBridge = new PlannotatorEventBridge({
+    getCwd: () => currentCtx?.cwd ?? currentCtx?.sessionManager?.getCwd?.() ?? process.cwd(),
+    getSessionId: () => client?.getSessionId() ?? undefined,
+    getTransport: () => client,
+  });
+  plannotatorBridge.attach(pi.events);
 
   const ensureClient = (ctx: PiExtensionContext): PipiBridgeClient => {
     currentCtx = ctx;
@@ -92,6 +132,9 @@ export default function pipiBridgeExtension(
         model: modelStr,
         thinkingLevel: ctx.thinkingLevel,
         state: ctx.isIdle?.() === false ? "running" : "idle",
+      },
+      onRegistered: () => {
+        plannotatorBridge.resyncActiveReviews();
       },
       onCommand: (cmd) => handleRemoteCommand(pi, currentCtx, uiBridge, cmd),
     };
@@ -171,6 +214,7 @@ export default function pipiBridgeExtension(
   });
 
   pi.on("session_shutdown", () => {
+    plannotatorBridge.dispose();
     uiBridge?.dispose();
     uiBridge = null;
     client?.stop("session_shutdown");

@@ -42,6 +42,7 @@ type SessionSpec struct {
 	Cwd               string
 	Title             string
 	Mode              string
+	Scratchpad        bool
 	ResumeSessionPath string
 }
 

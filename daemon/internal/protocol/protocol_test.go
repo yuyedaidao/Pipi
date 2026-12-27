@@ -237,22 +237,45 @@ func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
 		var p SessionOpenDiffReviewPayload
 		mustDecode(t, env, &p)
 		return p
+	case TypeFsListDir:
+		var p FsListDirPayload
+		mustDecode(t, env, &p)
+		return p
 	case TypeAck:
 		var p AckPayload
 		mustDecode(t, env, &p)
 		if len(p.Data) > 0 {
-			var snap DiffReviewSnapshot
-			if err := json.Unmarshal(p.Data, &snap); err != nil {
-				t.Fatalf("unmarshal ack DiffReviewSnapshot: %v", err)
+			var probe map[string]json.RawMessage
+			if err := json.Unmarshal(p.Data, &probe); err != nil {
+				t.Fatalf("unmarshal ack data probe: %v", err)
 			}
-			if snap.Target == "" || len(snap.Files) == 0 {
-				t.Fatalf("unexpected ack DiffReviewSnapshot: %+v", snap)
+			if _, isDirResp := probe["entries"]; isDirResp {
+				var resp FsListDirResponse
+				if err := json.Unmarshal(p.Data, &resp); err != nil {
+					t.Fatalf("unmarshal ack FsListDirResponse: %v", err)
+				}
+				if resp.Path == "" || len(resp.Entries) == 0 {
+					t.Fatalf("unexpected ack FsListDirResponse: %+v", resp)
+				}
+				reData, err := json.Marshal(resp)
+				if err != nil {
+					t.Fatalf("marshal ack FsListDirResponse: %v", err)
+				}
+				p.Data = reData
+			} else {
+				var snap DiffReviewSnapshot
+				if err := json.Unmarshal(p.Data, &snap); err != nil {
+					t.Fatalf("unmarshal ack DiffReviewSnapshot: %v", err)
+				}
+				if snap.Target == "" || len(snap.Files) == 0 {
+					t.Fatalf("unexpected ack DiffReviewSnapshot: %+v", snap)
+				}
+				reData, err := json.Marshal(snap)
+				if err != nil {
+					t.Fatalf("marshal ack DiffReviewSnapshot: %v", err)
+				}
+				p.Data = reData
 			}
-			reData, err := json.Marshal(snap)
-			if err != nil {
-				t.Fatalf("marshal ack DiffReviewSnapshot: %v", err)
-			}
-			p.Data = reData
 		}
 		return p
 	case TypeError:

@@ -207,23 +207,30 @@ public actor WorkspaceCoordinator {
         }
     }
 
-    /// 在指定在线主机的白名单目录下新建托管会话，等待 `ack.replyTo` 确认后返回唯一 `SessionKey`。
+    /// 在指定在线主机的白名单目录（或 Scratchpad 随手聊隔离目录）下新建托管会话，等待 `ack.replyTo` 确认后返回唯一 `SessionKey`。
     public func createSession(
         hostId: String,
         cwd: String,
         title: String? = nil,
-        mode: SessionMode = .normal
+        mode: SessionMode = .normal,
+        scratchpad: Bool = false
     ) async throws -> SessionKey {
         guard let transport = transportsByHostId[hostId] else {
             throw WorkspaceCoordinatorError.hostDisconnected(hostId: hostId)
         }
-        let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedCwd.isEmpty else {
-            throw WorkspaceCoordinatorError.rootNotAllowed(cwd: cwd)
-        }
-        if let capabilities = capabilitiesByHostId[hostId],
-           !capabilities.allowedRoots.contains(trimmedCwd) {
-            throw WorkspaceCoordinatorError.rootNotAllowed(cwd: trimmedCwd)
+        let targetCwd: String
+        if scratchpad {
+            targetCwd = ""
+        } else {
+            let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedCwd.isEmpty else {
+                throw WorkspaceCoordinatorError.rootNotAllowed(cwd: cwd)
+            }
+            if let capabilities = capabilitiesByHostId[hostId],
+               !WorkspaceSnapshot.isPath(trimmedCwd, withinAllowedRoots: capabilities.allowedRoots) {
+                throw WorkspaceCoordinatorError.rootNotAllowed(cwd: trimmedCwd)
+            }
+            targetCwd = trimmedCwd
         }
 
         let cleanedTitle: String?
@@ -234,9 +241,10 @@ public actor WorkspaceCoordinator {
         }
 
         let payload = SessionCreatePayload(
-            cwd: trimmedCwd,
+            cwd: targetCwd,
             title: cleanedTitle,
             mode: mode,
+            scratchpad: scratchpad,
             worktree: WorktreeSpec(enabled: false, branch: nil),
             resumeSessionPath: nil,
             forceConcurrent: false

@@ -18,7 +18,7 @@ public enum PipiProtocolConstants {
     public static let pairCodeHexLength = 64
 }
 
-/// 内层业务信封（`InnerEnvelope`）的全部 32 个合法消息类型（严格对齐 `envelope.schema.json`）。
+/// 内层业务信封（`InnerEnvelope`）的全部 33 个合法消息类型（严格对齐 `envelope.schema.json`）。
 public enum InnerMessageType: String, Sendable, Codable, CaseIterable, Hashable {
     case hostHello = "host.hello"
     case hostStatus = "host.status"
@@ -46,6 +46,7 @@ public enum InnerMessageType: String, Sendable, Codable, CaseIterable, Hashable 
     case sessionCompact = "session.compact"
     case sessionOpenDiffReview = "session.open_diff_review"
     case sessionClose = "session.close"
+    case fsListDir = "fs.list_dir"
     case plannotatorOpened = "plannotator.opened"
     case plannotatorClosed = "plannotator.closed"
     case reviewFetch = "review.fetch"

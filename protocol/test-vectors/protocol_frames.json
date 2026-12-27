@@ -335,6 +335,64 @@
       }
     },
     {
+      "name": "session_create_scratchpad",
+      "message": {
+        "v": 1,
+        "id": "msg_create_scratchpad_01",
+        "type": "session.create",
+        "ts": 1797600001500,
+        "payload": {
+          "cwd": "",
+          "title": "Quick brainstorm",
+          "mode": "normal",
+          "scratchpad": true,
+          "worktree": {
+            "enabled": false,
+            "branch": null
+          },
+          "resumeSessionPath": null,
+          "forceConcurrent": false
+        }
+      }
+    },
+    {
+      "name": "fs_list_dir",
+      "message": {
+        "v": 1,
+        "id": "msg_fs_list_01",
+        "type": "fs.list_dir",
+        "ts": 1797600008700,
+        "payload": {
+          "path": "/Users/wyq/Work/Project/2026"
+        }
+      }
+    },
+    {
+      "name": "ack_fs_list_dir",
+      "message": {
+        "v": 1,
+        "id": "evt_ack_fs_list_01",
+        "type": "ack",
+        "ts": 1797600008800,
+        "payload": {
+          "replyTo": "msg_fs_list_01",
+          "data": {
+            "path": "/Users/wyq/Work/Project/2026",
+            "parentPath": "/Users/wyq/Work/Project",
+            "canGoUp": true,
+            "truncated": false,
+            "entries": [
+              {
+                "name": "Pipi",
+                "path": "/Users/wyq/Work/Project/2026/Pipi",
+                "isGitRepo": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "error_cwd_concurrent_active",
       "message": {
         "v": 1,

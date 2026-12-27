@@ -210,7 +210,7 @@ struct ChatView: View {
         VStack(spacing: 1) {
             HStack(spacing: 6) {
                 PipiStatusDot(color: headerDotColor, size: 7)
-                Text(sessionSummary?.projectName ?? sessionKey.sessionId)
+                Text(headerTitle)
                     .font(PipiTypography.secondary.weight(.semibold))
                     .foregroundStyle(PipiColor.textPrimary)
                     .lineLimit(1)
@@ -237,8 +237,23 @@ struct ChatView: View {
         }
     }
 
+    private var headerTitle: String {
+        guard let summary = sessionSummary else { return sessionKey.sessionId }
+        if summary.isScratchpad {
+            let trimmed = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed != "Scratchpad" {
+                return trimmed
+            }
+            return "随手聊"
+        }
+        return summary.projectName
+    }
+
     private var headerSubtitle: String {
         var parts = [hostName]
+        if sessionSummary?.isScratchpad == true {
+            parts.append("Scratchpad")
+        }
         if sessionSummary?.mode == .planOnly {
             parts.append("Plan-Only")
         }

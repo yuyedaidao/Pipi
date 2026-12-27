@@ -39,6 +39,20 @@ type SessionEntry struct {
 	StartedAt string `json:"startedAt"`
 }
 
+// BridgeReviewRegistration 描述经本机 PiBridge 上报的 @plannotator/pi-extension 审阅实例。
+type BridgeReviewRegistration struct {
+	OwnerID   string
+	ReviewID  string
+	Action    string // "plan-review" | "annotate" | "annotate-last" | "code-review"
+	URL       string
+	Cwd       string
+	Project   string
+	Title     string
+	SessionID *string // 绑定到具体托管/桥接会话，nil 表示独立审批
+	PID       int
+	OpenedAt  int64
+}
+
 // ActiveReview 表示 Watcher 白名单中一条经过防 SSRF 校验的活跃本地 Plannotator 审阅实例。
 type ActiveReview struct {
 	ReviewID    string
@@ -51,6 +65,8 @@ type ActiveReview struct {
 	PID         int
 	SessionID   *string // 为 nil 表示独立（Standalone）跨 Agent 审批
 	OpenedAt    int64
+	Source      string // "cli" | "bridge"
+	OwnerID     string // 仅 bridge 来源携带，用于断连宽限期归属清理
 }
 
 // ToOpenedPayload 将活跃审阅转换为 PROTOCOL.md §3.3 D 的 plannotator.opened 负载。

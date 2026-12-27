@@ -236,6 +236,12 @@ async function handleStatus(ctx: PiCommandContext, manager: DaemonManager): Prom
     `Devices: ${doctor.pairedDevices}`,
     `Service: ${service.running ? "running" : service.installed ? "stopped (installed)" : "not installed"} (${service.platform})`,
   ];
+  const plannotatorCheck = doctor.checks.find(
+    (c) => c.name === "plannotator" || c.name === "plannotator_binary",
+  );
+  if (plannotatorCheck && plannotatorCheck.status === "PASS") {
+    lines.push(`Plannotator: [PASS] ${plannotatorCheck.detail}`);
+  }
   for (const check of doctor.checks) {
     if (check.status !== "PASS") {
       lines.push(`  [${check.status}] ${check.name}: ${check.detail}`);

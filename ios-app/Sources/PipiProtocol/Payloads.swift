@@ -94,6 +94,7 @@ public struct SessionCreatePayload: Sendable, Codable, Equatable {
     public let cwd: String
     public let title: String?
     public let mode: SessionMode?
+    public let scratchpad: Bool
     public let worktree: WorktreeSpec?
     public let resumeSessionPath: String?
     public let forceConcurrent: Bool
@@ -102,6 +103,7 @@ public struct SessionCreatePayload: Sendable, Codable, Equatable {
         cwd: String,
         title: String? = nil,
         mode: SessionMode? = .normal,
+        scratchpad: Bool = false,
         worktree: WorktreeSpec? = nil,
         resumeSessionPath: String? = nil,
         forceConcurrent: Bool = false
@@ -109,13 +111,25 @@ public struct SessionCreatePayload: Sendable, Codable, Equatable {
         self.cwd = cwd
         self.title = title
         self.mode = mode
+        self.scratchpad = scratchpad
         self.worktree = worktree
         self.resumeSessionPath = resumeSessionPath
         self.forceConcurrent = forceConcurrent
     }
 
     private enum CodingKeys: String, CodingKey {
-        case cwd, title, mode, worktree, resumeSessionPath, forceConcurrent
+        case cwd, title, mode, scratchpad, worktree, resumeSessionPath, forceConcurrent
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cwd = try container.decode(String.self, forKey: .cwd)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        mode = try container.decodeIfPresent(SessionMode.self, forKey: .mode)
+        scratchpad = try container.decodeIfPresent(Bool.self, forKey: .scratchpad) ?? false
+        worktree = try container.decodeIfPresent(WorktreeSpec.self, forKey: .worktree)
+        resumeSessionPath = try container.decodeIfPresent(String.self, forKey: .resumeSessionPath)
+        forceConcurrent = try container.decode(Bool.self, forKey: .forceConcurrent)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -123,6 +137,9 @@ public struct SessionCreatePayload: Sendable, Codable, Equatable {
         try container.encode(cwd, forKey: .cwd)
         try container.encodeIfPresent(title, forKey: .title)
         try container.encodeIfPresent(mode, forKey: .mode)
+        if scratchpad {
+            try container.encode(scratchpad, forKey: .scratchpad)
+        }
         try container.encodeIfPresent(worktree, forKey: .worktree)
         try container.encode(resumeSessionPath, forKey: .resumeSessionPath)
         try container.encode(forceConcurrent, forKey: .forceConcurrent)
@@ -293,6 +310,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
     public let pendingReviewId: String?
     public let pendingUIRequestId: String?
     public let gitStatus: GitStatusSummary?
+    public let isScratchpad: Bool
     public let updatedAt: Int64
 
     public init(
@@ -312,6 +330,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         pendingReviewId: String?,
         pendingUIRequestId: String?,
         gitStatus: GitStatusSummary? = nil,
+        isScratchpad: Bool = false,
         updatedAt: Int64
     ) {
         self.sessionId = sessionId
@@ -330,13 +349,36 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         self.pendingReviewId = pendingReviewId
         self.pendingUIRequestId = pendingUIRequestId
         self.gitStatus = gitStatus
+        self.isScratchpad = isScratchpad
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionId, provider, source, mode, cwd, worktreePath, projectName
         case title, state, model, thinkingLevel, usage, latestSeq
-        case pendingReviewId, pendingUIRequestId, gitStatus, updatedAt
+        case pendingReviewId, pendingUIRequestId, gitStatus, isScratchpad, updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        provider = try container.decode(String.self, forKey: .provider)
+        source = try container.decode(SessionSource.self, forKey: .source)
+        mode = try container.decode(SessionMode.self, forKey: .mode)
+        cwd = try container.decode(String.self, forKey: .cwd)
+        worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath)
+        projectName = try container.decode(String.self, forKey: .projectName)
+        title = try container.decode(String.self, forKey: .title)
+        state = try container.decode(SessionState.self, forKey: .state)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        thinkingLevel = try container.decodeIfPresent(String.self, forKey: .thinkingLevel)
+        usage = try container.decodeIfPresent(UsageSummary.self, forKey: .usage)
+        latestSeq = try container.decode(UInt64.self, forKey: .latestSeq)
+        pendingReviewId = try container.decodeIfPresent(String.self, forKey: .pendingReviewId)
+        pendingUIRequestId = try container.decodeIfPresent(String.self, forKey: .pendingUIRequestId)
+        gitStatus = try container.decodeIfPresent(GitStatusSummary.self, forKey: .gitStatus)
+        isScratchpad = try container.decodeIfPresent(Bool.self, forKey: .isScratchpad) ?? false
+        updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -357,6 +399,9 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         try container.encode(pendingReviewId, forKey: .pendingReviewId)
         try container.encode(pendingUIRequestId, forKey: .pendingUIRequestId)
         try container.encodeIfPresent(gitStatus, forKey: .gitStatus)
+        if isScratchpad {
+            try container.encode(isScratchpad, forKey: .isScratchpad)
+        }
         try container.encode(updatedAt, forKey: .updatedAt)
     }
 }

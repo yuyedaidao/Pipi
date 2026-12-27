@@ -57,6 +57,7 @@
             "session.compact",
             "session.open_diff_review",
             "session.close",
+            "fs.list_dir",
             "plannotator.opened",
             "plannotator.closed",
             "review.fetch",

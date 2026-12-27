@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -43,30 +44,50 @@ type BridgeSessionLookupResult struct {
 	LatestSeq uint64
 }
 
+// BridgePlannotatorOpened 描述 pi-extension 经本机 Bridge 上报的 @plannotator/pi-extension 审阅开启事件。
+type BridgePlannotatorOpened struct {
+	ReviewID  string
+	Action    string
+	URL       string
+	Cwd       string
+	Project   string
+	Title     string
+	SessionID string
+	PID       int
+	OpenedAt  int64
+}
+
 // PiBridgeOptions 配置本机终端 PiBridgeProvider。
 type PiBridgeOptions struct {
-	ListenAddr      string
-	Secret          string
-	DisconnectGrace time.Duration
-	Now             func() time.Time
-	Logger          *slog.Logger
-	LookupSession   func(ctx context.Context, clientSessionKey string) (*BridgeSessionLookupResult, error)
-	OnSessionAttach func(handle SessionHandle, clientSessionKey string)
-	OnActiveCount   func(activeCount int)
+	ListenAddr          string
+	Secret              string
+	DisconnectGrace     time.Duration
+	Now                 func() time.Time
+	Logger              *slog.Logger
+	LookupSession       func(ctx context.Context, clientSessionKey string) (*BridgeSessionLookupResult, error)
+	OnSessionAttach     func(handle SessionHandle, clientSessionKey string)
+	OnActiveCount       func(activeCount int)
+	OnPlannotatorOpened func(ctx context.Context, ownerID string, ev BridgePlannotatorOpened) error
+	OnPlannotatorClosed func(ownerID, reviewID string)
+	OnConnectionClosed  func(ownerID string)
 }
 
 // PiBridgeProvider 仅监听本机回环地址（127.0.0.1），通过 0600 bridge.secret 鉴权，
-// 接收工位终端 pi-extension 的实时会话上报与反向控制指令（M2-02，PROTOCOL.md §5）。
+// 接收工位终端 pi-extension 的实时会话上报、Plannotator 审阅事件与反向控制指令（M2-02 / M3，PROTOCOL.md §5）。
 type PiBridgeProvider struct {
-	listenAddr      string
-	secret          []byte
-	disconnectGrace time.Duration
-	now             func() time.Time
-	logger          *slog.Logger
-	lookupSession   func(ctx context.Context, clientSessionKey string) (*BridgeSessionLookupResult, error)
-	onSessionAttach func(handle SessionHandle, clientSessionKey string)
-	onActiveCount   func(activeCount int)
+	listenAddr          string
+	secret              []byte
+	disconnectGrace     time.Duration
+	now                 func() time.Time
+	logger              *slog.Logger
+	lookupSession       func(ctx context.Context, clientSessionKey string) (*BridgeSessionLookupResult, error)
+	onSessionAttach     func(handle SessionHandle, clientSessionKey string)
+	onActiveCount       func(activeCount int)
+	onPlannotatorOpened func(ctx context.Context, ownerID string, ev BridgePlannotatorOpened) error
+	onPlannotatorClosed func(ownerID, reviewID string)
+	onConnectionClosed  func(ownerID string)
 
+	connSeq    atomic.Uint64
 	mu         sync.RWMutex
 	listener   net.Listener
 	server     *http.Server
@@ -102,16 +123,19 @@ func NewPiBridgeProvider(opts PiBridgeOptions) (*PiBridgeProvider, error) {
 	}
 
 	return &PiBridgeProvider{
-		listenAddr:      addr,
-		secret:          []byte(secret),
-		disconnectGrace: opts.DisconnectGrace,
-		now:             opts.Now,
-		logger:          opts.Logger,
-		lookupSession:   opts.LookupSession,
-		onSessionAttach: opts.OnSessionAttach,
-		onActiveCount:   opts.OnActiveCount,
-		byID:            make(map[string]*piBridgeSession),
-		byClientID:      make(map[string]*piBridgeSession),
+		listenAddr:          addr,
+		secret:              []byte(secret),
+		disconnectGrace:     opts.DisconnectGrace,
+		now:                 opts.Now,
+		logger:              opts.Logger,
+		lookupSession:       opts.LookupSession,
+		onSessionAttach:     opts.OnSessionAttach,
+		onActiveCount:       opts.OnActiveCount,
+		onPlannotatorOpened: opts.OnPlannotatorOpened,
+		onPlannotatorClosed: opts.OnPlannotatorClosed,
+		onConnectionClosed:  opts.OnConnectionClosed,
+		byID:                make(map[string]*piBridgeSession),
+		byClientID:          make(map[string]*piBridgeSession),
 	}, nil
 }
 
@@ -294,6 +318,16 @@ type bridgeInboundFrame struct {
 	Usage             *protocol.UsageSummary            `json:"usage,omitempty"`
 	Summary           *bridgeSessionMetadataUpdate      `json:"summary,omitempty"`
 	Reason            string                            `json:"reason,omitempty"`
+
+	// bridge.plannotator_opened / bridge.plannotator_closed 字段
+	ReviewID  string `json:"reviewId,omitempty"`
+	Action    string `json:"action,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Project   string `json:"project,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	OpenedAt  int64  `json:"openedAt,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	ClosedAt  int64  `json:"closedAt,omitempty"`
 }
 
 type bridgeSessionMetadataUpdate struct {
@@ -366,12 +400,16 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 		}
 	}()
 
+	ownerID := fmt.Sprintf("bridge-conn-%d", p.connSeq.Add(1))
 	var (
 		sess         *piBridgeSession
 		unregistered bool
 	)
 
 	defer func() {
+		if p.onConnectionClosed != nil {
+			p.onConnectionClosed(ownerID)
+		}
 		if sess != nil && !unregistered {
 			sess.handleDisconnect(conn)
 		}
@@ -441,6 +479,57 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 				sess.markClosedAndRemove("unregistered")
 			}
 			return
+
+		case "bridge.plannotator_opened":
+			if p.onPlannotatorOpened != nil {
+				ev := BridgePlannotatorOpened{
+					ReviewID:  strings.TrimSpace(frame.ReviewID),
+					Action:    strings.TrimSpace(frame.Action),
+					URL:       strings.TrimSpace(frame.URL),
+					Cwd:       strings.TrimSpace(frame.Cwd),
+					Project:   strings.TrimSpace(frame.Project),
+					Title:     strings.TrimSpace(frame.Title),
+					SessionID: strings.TrimSpace(frame.SessionID),
+					PID:       frame.PID,
+					OpenedAt:  frame.OpenedAt,
+				}
+				if sess != nil {
+					summary := sess.Summary()
+					if ev.SessionID == "" {
+						ev.SessionID = summary.SessionID
+					}
+					if ev.Cwd == "" {
+						ev.Cwd = summary.Cwd
+					}
+					if ev.Project == "" {
+						ev.Project = summary.ProjectName
+					}
+				}
+				if regErr := p.onPlannotatorOpened(ctx, ownerID, ev); regErr != nil {
+					p.logger.Warn("bridge plannotator registration rejected",
+						"ownerId", ownerID,
+						"reviewId", ev.ReviewID,
+						"err", regErr,
+					)
+					errFrame := bridgeErrorFrame{
+						Type:    "bridge.error",
+						Code:    "PLANNOTATOR_REGISTER_FAILED",
+						Message: regErr.Error(),
+					}
+					if sess != nil {
+						if wErr := sess.sendJSON(ctx, errFrame); wErr != nil {
+							p.logger.Debug("write plannotator register error via session", "err", wErr)
+						}
+					} else if wErr := writeWSJSON(ctx, conn, errFrame); wErr != nil {
+						p.logger.Debug("write plannotator register error", "err", wErr)
+					}
+				}
+			}
+
+		case "bridge.plannotator_closed":
+			if p.onPlannotatorClosed != nil && strings.TrimSpace(frame.ReviewID) != "" {
+				p.onPlannotatorClosed(ownerID, strings.TrimSpace(frame.ReviewID))
+			}
 
 		case "bridge.ping":
 			if sess != nil {

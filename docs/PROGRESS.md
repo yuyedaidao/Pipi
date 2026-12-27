@@ -7,8 +7,8 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M3（一键分发与移动工作台体验升级）**（M0–M2 与 `M3-01` 均已达成 🎉）
-- **Last Completed Task**: **`M3-01`**（统一 `pi-pipi` Pi 扩展分发 + Compact Binary Pairing QR v2 + `pipid service`/`config` + 敏感目录沙箱黑名单）
-- **Next Recommended Task**: **`M3-02`**（首页项目分组、Scratchpad 模式与远程目录浏览）或发布首个 `v0.2.0` GitHub Release / npm 包
+- **Last Completed Task**: **`M3-02`**（首页项目分组、Scratchpad 随手聊模式与远程目录浏览）
+- **Next Recommended Task**: 按需规划后续增强（如 `M3-03` 图片附件加密上传）或开启日常 Dogfooding 反馈迭代
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
   2. `M1-07` 已部署公网 `pipi-relay`。客户端联调使用包含 `618c311` 冷启动握手修复的 `pipid`；5G 锁屏推送验收归 `M1-10`。
@@ -37,11 +37,57 @@
 | `M2-03` | 轻量交互体验补齐（`Plan-Only` + `follow_up` + 当前会话向上分页） | `[x]` | — | `plan_only` 只读工具集约束 + `steer`/`follow_up` 切换 + `session.get_events` 分页与锚点稳定 |
 | `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[x]` | `bc8369c` | 第二核心护城河：对话页 Git 状态条 + 原生 Diff 列表与行级评论闭环 |
 | `M3-01` | 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2 | `[x]` | — | `pipi://p/<base64url>`（51×26 QR）、`pi install npm:pi-pipi`、`/pipi` Overlay、`pipid service`/`config`、敏感目录黑名单 |
-| `M3-02` | 首页项目分组、Scratchpad 模式与远程目录浏览 | `[ ]` | — | 规划中（见 `docs/TASKS.md`） |
+| `M3-02` | 首页项目分组、Scratchpad 模式与远程目录浏览 | `[x]` | — | `fs.list_dir` 远程目录浏览、Scratchpad 隔离目录、首页可折叠项目分组卡片 |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-27 — `@plannotator/pi-extension` 原生事件总线直连与双源审阅发现（`M3-02` 增量强化）
+
+- **Completed**:
+  - **协议（`protocol/PROTOCOL.md` §5）**：补充本机回环 Bridge 帧 `bridge.plannotator_opened` 与 `bridge.plannotator_closed`，明确允许 `PIPI_BRIDGE_DISABLED=1` 的 `pi --mode rpc` 轻量连接仅收发审阅事件与心跳。
+  - **Go 双源 Plannotator 探测、防 SSRF 探活与自愈监听器（`daemon/internal/plannotator/`）**：
+    - 新增 [detect.go](../daemon/internal/plannotator/detect.go)：统一探测 `@plannotator/pi-extension`（支持 `PI_CODING_AGENT_DIR`、npm/extensions/`settings.json` 及版本读取）与独立 `plannotator` CLI，`Summary()` 明确指明具体命中源（`pi-extension`、`cli` 或双源同时命中）。
+    - 升级 [watcher.go](../daemon/internal/plannotator/watcher.go) & [types.go](../daemon/internal/plannotator/types.go)：兼容 RFC 6761 `*.localhost` 子域名（仅提取端口并强制重写为 `http://127.0.0.1:<port>`）；拆分 `cliActive` / `bridgeActive` 双源视图互不踩踏；新增 `RegisterBridgeReview`（仅接管 `plan-review`/`annotate`/`annotate-last`，静默忽略 `code-review`，注册前探活 `127.0.0.1:/api/plan` 校验 `X-Plannotator-Server` 或 `serverSession` 并提取真实标题/项目）、`UnregisterBridgeReview`、`ScheduleOwnerDisconnect`（10 秒断连宽限自动清理僵尸审阅且重连换主不误删）与 `EvictReview`。
+    - 升级 [client.go](../daemon/internal/plannotator/client.go)：遇本地 `syscall.ECONNREFUSED` 即时触发 `OnDeadReview` 摘除僵尸审阅并返回 `ErrReviewNotFound`；补充 Markdown H1 标题兜底。
+  - **Go Bridge / RPC / Hub / CLI 接线（`daemon/`）**：
+    - `agent/pi_rpc.go` 注入 `PIPI_RPC_SESSION_ID=<sessionID>`；`agent/pi_bridge.go` 为每条 WS 连接分配独立 `ownerID`，支持已注册终端连接与轻量 RPC 连接上报 `bridge.plannotator_opened/closed`；`hub/hub.go` 新增 `ValidateSessionID` 防止伪造绑定；`cmd/pipid/start.go` 仅在 CLI 存在时启动轮询，仅有 Pi 扩展时零子进程轮询开销；`cmd/pipid/doctor.go` 输出明确标注命中源的 `[PASS] plannotator` 与 `plannotatorSources`。
+  - **TypeScript `pi-extension`（`pi-extension/`）**：
+    - 新增 [plannotator-bridge.ts](../pi-extension/src/plannotator-bridge.ts)：监听 `pi.events`（`plannotator:session-opened` / `closed`），缓存活跃审阅并在 `pipid` 重启重连后幂等补同步；在 `PIPI_BRIDGE_DISABLED=1` + `PIPI_RPC_SESSION_ID` 下启用按需懒连接的 `LightweightPlannotatorBridgeClient`（零重复会话注册，审阅归零自动断开）。
+    - 更新 [commands.ts](../pi-extension/src/commands.ts)：`/pipi status` 新增常驻 `Plannotator: [PASS] ...` 摘要行，明确展示命中来源。
+- **Verification**:
+  - 新增 `daemon/internal/plannotator/bridge_detect_test.go`、`daemon/internal/hub/bridge_plannotator_test.go`、`daemon/cmd/pipid/doctor_plannotator_test.go`、`pi-extension/test/plannotator-bridge.test.ts`。
+  - 全仓 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` **100% 全绿**（`relay` & `daemon` `-race` + `golangci-lint` `0 issues`、`pi-extension` **19/19** 测试通过、`ios-app` SwiftLint 0 新增警告 / 49 项测试通过 / Simulator `BUILD SUCCEEDED`）。
+  - 本机已重新安装 `/Users/wyq/.local/bin/pipid`、重启 `com.pipi.pipid` 服务并同步本地 `pi-pipi` 构建产物；实测 `pipid doctor` 全部 **8/8 `[PASS]`**（`plannotator: pi-extension (@plannotator/pi-extension v0.29.54 ...; cli not installed)`）。
+
+### 2026-12-27 — 首页项目分组、Scratchpad 模式与远程目录浏览（`M3-02`）
+
+- **Completed**:
+  - **协议单一事实源与跨语言黄金向量（`protocol/`）**：
+    - `protocol/schemas/envelope.schema.json`：新增 `fs.list_dir` 消息类型（总计 33 个顶层消息类型）。
+    - `protocol/PROTOCOL.md`：更新 §3.2、§3.3 A 及新增 §4.5，明确 `fs.list_dir` 请求/响应（`FsListDirResponse`：200 条上限、跳过隐藏目录与越界/敏感符号链接、`canGoUp` 白名单约束）以及 `session.create.scratchpad` / `SessionSummary.isScratchpad` 向后兼容可选字段。
+    - `protocol/test-vectors/protocol_frames.json`：新增 `session_create_scratchpad`、`fs_list_dir`、`ack_fs_list_dir` 黄金向量，同步覆盖 Go 与 Swift 双向编解码校验。
+  - **Go 守护进程（`daemon/`）**：
+    - `internal/protocol/types.go` & `protocol_test.go`：新增 `TypeFsListDir`、`FsListDirPayload`、`DirEntry`、`FsListDirResponse`、`SessionCreatePayload.Scratchpad`、`SessionSummary.IsScratchpad`，并通过新增黄金向量校验。
+    - `internal/agent/provider.go` & `pi_rpc.go`：为 `SessionSpec` 增加 `Scratchpad`、为 `PiRPCOptions` 增加 `ScratchpadRoot`；`scratchpad: true` 时在独立缓存目录（`<UserCacheDir>/pipi/scratchpad/<sessionId>`，远离 `~/.config/pipi` 敏感目录）创建 `0700` 工作目录并经 `EvalSymlinks` 与 `IsSensitivePath` 校验，`projectName = "Scratchpad"`；补齐 `TestPiRPCProviderScratchpadSession`。
+    - `internal/hub/fs_list.go`（新建）、`hub.go` & `fs_list_test.go`：实现 `fs.list_dir`（严格 `ValidateAllowedDir` 防穿越/软链逃逸/敏感目录、`.git` 探测、`canGoUp` 父目录白名单校验、不区分大小写排序与 200 条截断），`handleSessionCreate` 对 Scratchpad 会话跳过 Git 状态探测；新增 3 项 Hub 单测覆盖安全过滤、200 条截断与 Scratchpad 跳过 Git 探测。
+  - **iOS Core SPM（`ios-app/Sources/`）**：
+    - `PipiProtocol`：更新 `InnerMessageType` 至 33 类；新增 `FileSystemPayloads.swift`（`FsListDirPayload`、`DirEntry`、`FsListDirResponse`）；为 `SessionCreatePayload.scratchpad` 与 `SessionSummary.isScratchpad` 实现默认 `false` 且仅在 `true` 时编码的向后兼容 `Codable`；同步更新 `PipiProtocolTests`（提取 `verifyAckPayload` 消除复杂度警告）。
+    - `PipiRuntime`：新增 `WorkspaceGrouping.swift`（`ProjectSessionGroup`、`groupedSessions` 按 `(hostId, normalizedCwd)` 或统一 `"scratchpad"` 分组、`isPath(_:withinAllowedRoots:)` 路径段前缀白名单）、`WorkspaceCoordinator+FileSystem.swift`（`listDirectory` 复用握手等待与瞬断重试），更新 `createSession` 支持白名单子目录与 Scratchpad，并在 `WorkspaceCoordinator+DiffReview.swift` 保留 `isScratchpad`；新增 `WorkspaceGroupingAndFileSystemTests.swift`。
+  - **iOS App UI（`ios-app/Pipi/`，对齐 [docs/ios-design.md](ios-design.md) 与[交互原型 v3](pipi-ios-design-prototype.html)）**：
+    - `AppStore+Workspace.swift` & `AppStore+Preview.swift`（拆分预览工厂消除文件长度警告）：新增 `visibleSessionGroups`、`createSession(..., scratchpad:)` 与 `listDirectory`，预览数据增加同项目多会话与 Scratchpad 示例。
+    - `ProjectSessionGroupCard.swift`（新建）& `HomeView.swift`：首页改为可折叠项目分组卡片（Scratchpad 用 `sparkles` 图标与「随手聊」分组、项目组展示目录与计数胶囊，多机显示主机标签，组头右侧 `+` 一键带预设新建同项目/随手聊会话）。
+    - `RemoteDirectoryBrowserSection.swift`（新建）& `CreateSessionSheet.swift`：顶部新增 `项目目录 / 随手聊` 分段切换；`项目目录` 支持从 `allowed_roots` 逐层钻取远程子目录（`Git` 徽标、返回上级、空态、错误重试、200 条截断提示）；`随手聊` 展示无项目隔离说明并免选目录创建。
+    - `ChatView.swift`：Scratchpad 会话顶栏标题展示「随手聊」（或自定义标题）并在副标题标注 `Scratchpad`。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify`（基础、Go、TS 全绿）+ 修复新增 SwiftLint 警告及 `AppStore+Preview.swift` 缺失 `import PipiNetwork` 后复跑 `./scripts/verify.sh ios` 100% 全绿：
+    - `[base]`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+    - `[go]`：`relay/` 与 `daemon/` 全部包 `go vet`、`go test -race ./...` 与 `golangci-lint`（`0 issues`）全绿。
+    - `[ts]`：`pi-extension/` `tsc --noEmit` 0 错误、`node --test` **16/16** 通过。
+    - `[ios]`：`swiftlint` 91 文件 **0 error、3 条旧基线 warning（本次改动 0 新增 warning）**、`swift test` **49 项 Swift Testing 全部通过**（`6+20+5+8+5+5`）、`xcodebuild`（iOS Simulator 26.0+ / Swift 6 严格并发）**`BUILD SUCCEEDED`**。
+- **Next Session Notes**:
+  - `M3-02` 已闭环；后续可在真机实测首页项目分组、远程子目录浏览与 Scratchpad 会话体验。
 
 ### 2026-12-26 — 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2（`M3-01`）
 

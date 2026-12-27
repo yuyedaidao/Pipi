@@ -146,7 +146,7 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 | :--- | :---: | :--- | :--- |
 | `host.hello` | M1 | 建连后首包握手，上报客户端版本与能力 | `{"deviceId":"...","appVersion":"0.1.0","platform":"ios"}` |
 | `session.list` | M1 | 拉取全部活跃会话与待审批 Plannotator 列表 | `{}` |
-| `session.create` | M1 | 新建（M2 扩展 `Plan-Only`）`pi --mode rpc` 会话（`worktree`/`resumeSessionPath` 为协议预留字段） | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
+| `session.create` | M1 | 新建（M2 扩展 `Plan-Only`，M3 扩展 `scratchpad`）`pi --mode rpc` 会话（`worktree`/`resumeSessionPath` 为协议预留字段）；当 `scratchpad: true` 时 `cwd` 可为空，由宿主机分配隔离临时目录 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","scratchpad":false,"worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
 | `session.attach` | M1 | 订阅会话实时流并按 `lastSeq` 增量补帧 | `{"lastSeq":42}` |
 | `session.detach` | M1 | 取消订阅某会话实时流 | `{}` |
 | `session.prompt` | M1 | 会话空闲时发送新一轮指令（`attachments` 为协议预留字段） | `{"text":"先梳理并发风险并出计划","attachments":[]}` |
@@ -160,6 +160,7 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 | `session.get_events` | M2 | 分页拉取当前会话历史标准化事件（避免大历史打爆 WS；`beforeSeq > 0` 返回 `seq < beforeSeq` 的最近 `limit` 条，`beforeSeq == 0` 返回最新 `limit` 条，`limit` 默认 `50`、上限 `200`，结果统一按 `seq ASC` 返回） | `{"beforeSeq":120,"limit":50}` |
 | `session.follow_up` | M2 | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
 | `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与原生 Diff Review；`target` 为 `"working_tree"`（默认）、`"staged"` 或 `"unstaged"`，成功返回 `ack`（`data` 承载 `DiffReviewSnapshot`）并同步推送最新 `session.updated` | `{"target":"working_tree"}` |
+| `fs.list_dir` | M3 | 浏览宿主机 `allowed_roots` 白名单内的子目录（用于新建会话时远程选择项目目录）；成功返回 `ack`（`data` 承载 `FsListDirResponse`） | `{"path":"/Users/wyq/Work/Project/2026"}` |
 | `session.history` | 预留 | [已裁剪/协议预留] 拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
 | `session.set_model` | 预留 | [已裁剪/协议预留] 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
 | `session.set_thinking_level` | 预留 | [已裁剪/协议预留] 切换思考深度档位 | `{"level":"high"}` |
@@ -219,12 +220,14 @@ pipi://p/<base64url-no-padding(binaryPayload)>
     "deletions": 4,
     "updatedAt": 1797600123000
   },
+  "isScratchpad": false,
   "updatedAt": 1797600123000
 }
 ```
 - `source` 枚举：`"rpc"`（手机托管新建/续跑）| `"terminal"`（本机终端 Extension 接管，M2）。
 - `state` 枚举：`"idle"` | `"running"` | `"waiting_review"` | `"waiting_ui"` | `"error"` | `"closed"`。
 - `gitStatus`：可选字段（`GitStatusSummary`），向后兼容旧版帧；非 Git 仓库或尚未探测时可省略或设 `isGitRepo: false`。
+- `isScratchpad`：可选布尔字段（默认为 `false`，序列化时 `false` 可省略以保持向后兼容），标识无项目 Scratchpad 会话。
 
 #### B. 标准化会话事件流（`type: "session.event"`）
 
@@ -431,9 +434,31 @@ pipi://p/<base64url-no-padding(binaryPayload)>
   - **体积与安全上限**：单次 Diff 响应严格低于 WebSocket 4 MiB 默认帧上限（宿主机默认上限：`100` 个文件、单文件 `600` 行 diff、总文本 `1 MiB`），超限时将对应文件或顶层 `truncated` 置为 `true`。未跟踪文件必须通过 `Lstat` 拦截符号链接防止越界读取；二进制文件置 `isBinary: true` 且不返回正文。
   - **行级评论回传**：手机端将总评与行级评论格式化为结构化 Markdown，经既有 `session.prompt` / `session.steer` / `session.follow_up` 发送给当前会话，不覆盖或清空用户在 `DraftStore` 中暂存的输入框草稿。
 
+### 4.5 远程目录浏览与 Scratchpad 会话（`fs.list_dir` / `session.create.scratchpad`，M3-02）
+
+- **Client → Daemon (`fs.list_dir`)**：
+  ```json
+  { "path": "/Users/wyq/Work/Project/2026" }
+  ```
+- **Daemon → Client (`ack.data` → `FsListDirResponse`)**：
+  ```json
+  {
+    "path": "/Users/wyq/Work/Project/2026",
+    "parentPath": "/Users/wyq/Work/Project",
+    "canGoUp": true,
+    "truncated": false,
+    "entries": [
+      { "name": "Pipi", "path": "/Users/wyq/Work/Project/2026/Pipi", "isGitRepo": true }
+    ]
+  }
+  ```
+  - **安全与边界约束**：`path` 经 `filepath.EvalSymlinks` 规范化后必须位于 `allowed_roots` 白名单内且未命中敏感目录黑名单（否则返回 `CWD_NOT_ALLOWED`）；`canGoUp` 仅当规范化父目录仍位于 `allowed_roots` 且非敏感目录时为 `true`（否则 `parentPath` 省略）。
+  - **过滤与上限**：仅返回子目录（跳过以 `.` 开头的隐藏目录、非目录文件及逃逸白名单或命中敏感目录的符号链接），按名称不区分大小写排序，单次最多返回 `200` 条（超出时置 `truncated: true`）。`isGitRepo` 通过探测子目录下是否存在 `.git` 判定。
+- **Scratchpad 无项目会话**：`session.create` 携带 `scratchpad: true` 时，`cwd` 允许为空字符串；宿主机在独立隔离缓存目录（如 `<UserCacheDir>/pipi/scratchpad/<sessionId>`，严禁位于敏感目录 `~/.config/pipi` 内）创建 `0700` 临时工作目录，并在 `SessionSummary` 中返回 `projectName: "Scratchpad"`、`isScratchpad: true` 且跳过 Git 状态探测。
+
 ---
 
-## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`，M2-02）
+## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`，M2-02 / M3 扩展）
 
 仅绑定本机 `127.0.0.1:<bridgePort>`（默认 `19480`，可配置），绝不暴露给外部网卡：
 - **本地鉴权**：`pipid` 启动时写入 `~/.config/pipi/bridge.secret`（权限 `0600`），`pi-extension` 附带 `X-Pipi-Bridge-Secret` 请求头；连接断开时采用指数退避静默重连。
@@ -441,6 +466,12 @@ pipi://p/<base64url-no-padding(binaryPayload)>
   - `bridge.register`：`{"clientSessionKey":"sha256(sessionFilePath)","pid":12345,"cwd":"...","title":"..."}` → 幂等返回分配的 `sessionId`（`pipid` 重启后不产生重复会话）。
   - `bridge.event`：上报标准化 `session.event` 与 `session.ui_request`。
   - `bridge.unregister`：终端 Pi 退出时注销。
+  - `bridge.plannotator_opened`：转发 `@plannotator/pi-extension` 在 `pi.events` 广播的审阅开启事件（支持 `plan-review` / `annotate` / `annotate-last`）：
+    ```json
+    {"type":"bridge.plannotator_opened","reviewId":"pn-a1b2c3","action":"plan-review","url":"http://localhost:54321","cwd":"/Users/wyq/Work/Project/2026/Pipi","sessionId":"sess_optional","openedAt":1797600150000}
+    ```
+    > 允许未发送 `bridge.register` 的受鉴权轻量连接（用于 `PIPI_BRIDGE_DISABLED=1` 的 `pi --mode rpc` 子进程携带 `PIPI_RPC_SESSION_ID`）仅收发 `bridge.plannotator_opened` / `bridge.plannotator_closed` / `bridge.ping`。`pipid` 必须验证 `url` 为本机回环地址（含 RFC 6761 `*.localhost`），强制重写为 `http://127.0.0.1:<port>` 并探活校验 Plannotator 服务特征后方可纳入白名单。
+  - `bridge.plannotator_closed`：`{"type":"bridge.plannotator_closed","reviewId":"pn-a1b2c3","outcome":"approved","closedAt":1797600240000}`。
 - **远程指令下发（`pipid` → Extension）**：
   - `bridge.command`：`{"action":"prompt"|"steer"|"follow_up"|"abort"|"ui_response","text":"...","uiResponse":{...}}`。
 

@@ -89,8 +89,14 @@ export interface PiCommandDefinition {
   handler: (args: string, ctx: PiCommandContext) => Promise<void> | void;
 }
 
+export interface PiEventBusLike {
+  on(channel: string, handler: (payload: unknown) => void): () => void;
+  emit?(channel: string, payload: unknown): void;
+}
+
 export interface PiExtensionAPI {
   on(event: string, handler: (event: Record<string, unknown>, ctx: PiExtensionContext) => void | Promise<void>): void;
+  events?: PiEventBusLike;
   sendUserMessage?: (
     content: string,
     options?: PiSendUserMessageOptions,
@@ -153,6 +159,26 @@ export interface BridgeEventFrame {
 export interface BridgeUnregisterFrame {
   type: "bridge.unregister";
   reason?: string;
+}
+
+export interface BridgePlannotatorOpenedFrame {
+  type: "bridge.plannotator_opened";
+  reviewId: string;
+  action: "plan-review" | "annotate" | "annotate-last";
+  url: string;
+  cwd?: string;
+  project?: string;
+  title?: string;
+  sessionId?: string;
+  pid?: number;
+  openedAt?: number;
+}
+
+export interface BridgePlannotatorClosedFrame {
+  type: "bridge.plannotator_closed";
+  reviewId: string;
+  outcome?: string;
+  closedAt?: number;
 }
 
 export interface BridgeRegisteredFrame {

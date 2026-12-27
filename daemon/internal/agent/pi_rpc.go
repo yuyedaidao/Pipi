@@ -35,6 +35,7 @@ const (
 type PiRPCOptions struct {
 	PiBinary           string
 	AllowedRoots       []string
+	ScratchpadRoot     string
 	ExtraArgs          []string
 	MaxLineBytes       int
 	ShutdownGrace      time.Duration
@@ -48,6 +49,7 @@ type PiRPCOptions struct {
 type PiRPCProvider struct {
 	piBinary           string
 	allowedRoots       []string
+	scratchpadRoot     string
 	extraArgs          []string
 	maxLineBytes       int
 	shutdownGrace      time.Duration
@@ -92,6 +94,7 @@ func NewPiRPCProvider(opts PiRPCOptions) *PiRPCProvider {
 	return &PiRPCProvider{
 		piBinary:           opts.PiBinary,
 		allowedRoots:       roots,
+		scratchpadRoot:     strings.TrimSpace(opts.ScratchpadRoot),
 		extraArgs:          extra,
 		maxLineBytes:       opts.MaxLineBytes,
 		shutdownGrace:      opts.ShutdownGrace,
@@ -141,9 +144,45 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		return nil, err
 	}
 
-	canonicalCwd, err := ValidateAllowedDir(spec.Cwd, p.allowedRoots)
-	if err != nil {
-		return nil, err
+	var err error
+	sessionID := strings.TrimSpace(spec.SessionID)
+	if sessionID == "" {
+		sessionID, err = generateSessionID()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var canonicalCwd string
+	var projectName string
+	if spec.Scratchpad {
+		baseDir := p.scratchpadRoot
+		if baseDir == "" {
+			if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil && strings.TrimSpace(cacheDir) != "" {
+				baseDir = filepath.Join(cacheDir, "pipi", "scratchpad")
+			} else {
+				baseDir = filepath.Join(os.TempDir(), "pipi-scratchpad")
+			}
+		}
+		scratchDir := filepath.Join(baseDir, sessionID)
+		if mkErr := os.MkdirAll(scratchDir, 0o700); mkErr != nil {
+			return nil, fmt.Errorf("%w: create scratchpad dir: %w", ErrPiStartFailed, mkErr)
+		}
+		resolved, symErr := filepath.EvalSymlinks(scratchDir)
+		if symErr != nil {
+			return nil, fmt.Errorf("%w: resolve scratchpad dir: %w", ErrCwdNotAllowed, symErr)
+		}
+		canonicalCwd = filepath.Clean(resolved)
+		if IsSensitivePath(canonicalCwd) {
+			return nil, fmt.Errorf("%w: scratchpad dir %q is inside a protected sensitive directory", ErrCwdNotAllowed, canonicalCwd)
+		}
+		projectName = "Scratchpad"
+	} else {
+		canonicalCwd, err = ValidateAllowedDir(spec.Cwd, p.allowedRoots)
+		if err != nil {
+			return nil, err
+		}
+		projectName = filepath.Base(canonicalCwd)
 	}
 
 	var canonicalResume string
@@ -154,14 +193,6 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		}
 	}
 
-	sessionID := strings.TrimSpace(spec.SessionID)
-	if sessionID == "" {
-		sessionID, err = generateSessionID()
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	mode := strings.TrimSpace(spec.Mode)
 	if mode == "" {
 		mode = protocol.SessionModeNormal
@@ -169,7 +200,6 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 	if mode != protocol.SessionModeNormal && mode != protocol.SessionModePlanOnly {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidSessionMode, mode)
 	}
-	projectName := filepath.Base(canonicalCwd)
 	title := strings.TrimSpace(spec.Title)
 	if title == "" {
 		title = projectName
@@ -193,7 +223,7 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 	// #nosec G204 -- piBinary 来自受控配置 paths.pi_binary，参数为固定标志与白名单校验后的路径
 	cmd := exec.Command(p.piBinary, args...)
 	cmd.Dir = canonicalCwd
-	cmd.Env = buildPiEnv(os.Environ(), mode)
+	cmd.Env = buildPiEnv(os.Environ(), mode, sessionID)
 	// 独立进程组（Setpgid=true），确保 Close 时 SIGINT -> SIGKILL 完整回收子进程树。
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -225,15 +255,16 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		waitDone:  make(chan struct{}),
 		pendingUI: make(map[string]string),
 		summary: protocol.SessionSummary{
-			SessionID:   sessionID,
-			Provider:    ProviderKindPiRPC,
-			Source:      protocol.SessionSourceRPC,
-			Mode:        mode,
-			Cwd:         canonicalCwd,
-			ProjectName: projectName,
-			Title:       title,
-			State:       protocol.SessionStateIdle,
-			UpdatedAt:   nowMs,
+			SessionID:    sessionID,
+			Provider:     ProviderKindPiRPC,
+			Source:       protocol.SessionSourceRPC,
+			Mode:         mode,
+			Cwd:          canonicalCwd,
+			ProjectName:  projectName,
+			Title:        title,
+			State:        protocol.SessionStateIdle,
+			IsScratchpad: spec.Scratchpad,
+			UpdatedAt:    nowMs,
 		},
 	}
 
@@ -949,13 +980,14 @@ func (s *piRPCSession) tryEmit(ev NormalizedEvent) {
 	}
 }
 
-func buildPiEnv(base []string, mode string) []string {
-	out := make([]string, 0, len(base)+4)
+func buildPiEnv(base []string, mode, sessionID string) []string {
+	out := make([]string, 0, len(base)+5)
 	for _, kv := range base {
 		if strings.HasPrefix(kv, "PLANNOTATOR_BROWSER=") ||
 			strings.HasPrefix(kv, "PLANNOTATOR_ORIGIN=") ||
 			strings.HasPrefix(kv, "PIPI_BRIDGE_DISABLED=") ||
-			strings.HasPrefix(kv, "PIPI_SESSION_MODE=") {
+			strings.HasPrefix(kv, "PIPI_SESSION_MODE=") ||
+			strings.HasPrefix(kv, "PIPI_RPC_SESSION_ID=") {
 			continue
 		}
 		out = append(out, kv)
@@ -966,6 +998,9 @@ func buildPiEnv(base []string, mode string) []string {
 		"PIPI_BRIDGE_DISABLED=1",
 		"PIPI_SESSION_MODE="+mode,
 	)
+	if trimmedID := strings.TrimSpace(sessionID); trimmedID != "" {
+		out = append(out, "PIPI_RPC_SESSION_ID="+trimmedID)
+	}
 	return out
 }
 

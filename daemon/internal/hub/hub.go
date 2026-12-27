@@ -226,6 +226,23 @@ func (h *Hub) HasActiveWork() bool {
 	return h.activeWorkCount() > 0
 }
 
+// ValidateSessionID 校验指定 sessionId 是否为 Hub 中活跃（未关闭）的会话。
+// 用于校验轻量 Bridge 连接上报的 PIPI_RPC_SESSION_ID，防止伪造绑定；无效时返回 nil 降级为独立审批。
+func (h *Hub) ValidateSessionID(sessionID string) *string {
+	trimmed := strings.TrimSpace(sessionID)
+	if trimmed == "" {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	ms, ok := h.sessions[trimmed]
+	if !ok || ms.summary.State == protocol.SessionStateClosed {
+		return nil
+	}
+	v := trimmed
+	return &v
+}
+
 // MatchPlannotatorSession 尝试将 Plannotator 条目按目录/项目名匹配到 pipid 托管的活跃会话。
 // 若未命中任何 pipid 会话（例如本机终端原生 pi / Claude Code / OpenCode 独立触发），返回 nil 表示独立审批。
 func (h *Hub) MatchPlannotatorSession(entry plannotator.SessionEntry) *string {
@@ -349,6 +366,8 @@ func (h *Hub) HandleMessage(ctx context.Context, deviceID string, msg protocol.I
 		return h.handleSessionOpenDiffReview(ctx, deviceID, msg), nil
 	case protocol.TypeSessionClose:
 		return h.handleSessionClose(ctx, deviceID, msg), nil
+	case protocol.TypeFsListDir:
+		return h.handleFsListDir(ctx, deviceID, msg), nil
 	case protocol.TypeReviewFetch:
 		return h.handleReviewFetch(ctx, msg), nil
 	case protocol.TypeReviewApprove:
@@ -371,8 +390,10 @@ func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionK
 	ctx := context.Background()
 	nowMs := h.now().UnixMilli()
 	summary := handle.Summary()
-	if gs := h.fetchGitStatusQuick(ctx, summary.Cwd); gs != nil {
-		summary.GitStatus = gs
+	if !summary.IsScratchpad {
+		if gs := h.fetchGitStatusQuick(ctx, summary.Cwd); gs != nil {
+			summary.GitStatus = gs
+		}
 	}
 	var keyPtr *string
 	if trimmed := strings.TrimSpace(clientSessionKey); trimmed != "" {
@@ -453,13 +474,14 @@ func (h *Hub) handleHostHello(deviceID string, msg protocol.InnerEnvelope) []pro
 		providers = append(providers, h.bridgeProvider.Kind())
 	}
 	sleepPrevented := h.sleepGuard != nil && h.sleepGuard.IsPrevented()
+	plannotatorReady := h.plannotatorAvailable || (h.watcher != nil && h.watcher.ActiveCount() > 0)
 
 	env := h.mustEnvelope(protocol.TypeHostStatus, nil, protocol.HostStatusPayload{
 		HostID:               h.hostID,
 		HostName:             h.hostName,
 		AllowedRoots:         append([]string(nil), h.allowedRoots...),
 		Providers:            providers,
-		PlannotatorAvailable: h.plannotatorAvailable,
+		PlannotatorAvailable: plannotatorReady,
 		SleepPrevented:       sleepPrevented,
 	})
 	return []protocol.InnerEnvelope{env}
@@ -493,10 +515,11 @@ func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg prot
 
 	sessionID := "sess_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	spec := agent.SessionSpec{
-		SessionID: sessionID,
-		Cwd:       req.Cwd,
-		Title:     req.Title,
-		Mode:      req.Mode,
+		SessionID:  sessionID,
+		Cwd:        req.Cwd,
+		Title:      req.Title,
+		Mode:       req.Mode,
+		Scratchpad: req.Scratchpad,
 	}
 	if req.ResumeSessionPath != nil {
 		spec.ResumeSessionPath = *req.ResumeSessionPath
@@ -511,8 +534,10 @@ func (h *Hub) handleSessionCreate(ctx context.Context, deviceID string, msg prot
 
 	nowMs := h.now().UnixMilli()
 	summary := handle.Summary()
-	if gs := h.fetchGitStatusQuick(ctx, summary.Cwd); gs != nil {
-		summary.GitStatus = gs
+	if !summary.IsScratchpad {
+		if gs := h.fetchGitStatusQuick(ctx, summary.Cwd); gs != nil {
+			summary.GitStatus = gs
+		}
 	}
 	ms := &managedSession{
 		handle:      handle,

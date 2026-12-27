@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yuyedaidao/Pipi/daemon/internal/config"
+	"github.com/yuyedaidao/Pipi/daemon/internal/plannotator"
 	"github.com/yuyedaidao/Pipi/daemon/internal/store"
 	"github.com/yuyedaidao/Pipi/daemon/internal/transport"
 )
@@ -23,12 +24,13 @@ type doctorCheck struct {
 }
 
 type doctorReport struct {
-	OK            bool          `json:"ok"`
-	RelayURL      string        `json:"relayUrl,omitempty"`
-	HostID        string        `json:"hostId,omitempty"`
-	PairedDevices int           `json:"pairedDevices"`
-	AllowedRoots  []string      `json:"allowedRoots,omitempty"`
-	Checks        []doctorCheck `json:"checks"`
+	OK                 bool          `json:"ok"`
+	RelayURL           string        `json:"relayUrl,omitempty"`
+	HostID             string        `json:"hostId,omitempty"`
+	PairedDevices      int           `json:"pairedDevices"`
+	AllowedRoots       []string      `json:"allowedRoots,omitempty"`
+	PlannotatorSources []string      `json:"plannotatorSources,omitempty"`
+	Checks             []doctorCheck `json:"checks"`
 }
 
 func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -131,9 +133,17 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		add("allowed_roots", "PASS", fmt.Sprintf("%d directory(s) verified", validRoots))
 	}
 
-	// 6. Pi 与 Plannotator 本地可执行文件检查。
+	// 6. Pi 与 Plannotator 双源探测检查（同时检测 @plannotator/pi-extension 与独立 CLI，明确指明命中来源）。
 	addBinaryCheck(add, "pi_binary", cfg.Paths.PiBinary, "pi", true)
-	addBinaryCheck(add, "plannotator_binary", cfg.Paths.PlannotatorBinary, "plannotator", false)
+	plannotatorAvail := plannotator.DetectAvailability(cfg.Paths.PlannotatorBinary)
+	if len(plannotatorAvail.Sources) > 0 {
+		report.PlannotatorSources = plannotatorAvail.Sources
+	}
+	if plannotatorAvail.Available() {
+		add("plannotator", "PASS", plannotatorAvail.Summary())
+	} else {
+		add("plannotator", "WARN", plannotatorAvail.Summary())
+	}
 
 	// 7. pipi-relay /healthz 连通性检查。
 	if skipRelay {

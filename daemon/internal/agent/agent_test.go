@@ -481,3 +481,65 @@ loop:
 		}
 	}
 }
+
+func TestPiRPCProviderScratchpadSession(t *testing.T) {
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "allowed")
+	scratchRoot := filepath.Join(tmp, "scratchpad")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatalf("mkdir allowedRoot: %v", err)
+	}
+
+	fakePi := filepath.Join(tmp, "fake-pi-scratch.sh")
+	script := "#!/bin/sh\nwhile IFS= read -r line; do :; done\n"
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake-pi-scratch.sh: %v", err)
+	}
+
+	provider := NewPiRPCProvider(PiRPCOptions{
+		PiBinary:       fakePi,
+		AllowedRoots:   []string{allowedRoot},
+		ScratchpadRoot: scratchRoot,
+		ShutdownGrace:  150 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	handle, err := provider.Start(ctx, SessionSpec{
+		SessionID:  "sess_scratch_01",
+		Cwd:        "",
+		Scratchpad: true,
+	})
+	if err != nil {
+		t.Fatalf("Start scratchpad session: %v", err)
+	}
+	defer func() {
+		if closeErr := handle.Close(context.Background()); closeErr != nil {
+			t.Errorf("close scratchpad handle: %v", closeErr)
+		}
+	}()
+
+	summary := handle.Summary()
+	if !summary.IsScratchpad {
+		t.Fatalf("expected IsScratchpad=true, got false")
+	}
+	if summary.ProjectName != "Scratchpad" {
+		t.Fatalf("expected ProjectName=Scratchpad, got %q", summary.ProjectName)
+	}
+	if summary.Title != "Scratchpad" {
+		t.Fatalf("expected default Title=Scratchpad, got %q", summary.Title)
+	}
+	canonicalScratchRoot, err := filepath.EvalSymlinks(scratchRoot)
+	if err != nil {
+		t.Fatalf("eval scratchRoot symlinks: %v", err)
+	}
+	wantDir := filepath.Join(canonicalScratchRoot, "sess_scratch_01")
+	if summary.Cwd != wantDir {
+		t.Fatalf("expected scratchpad Cwd %q, got %q", wantDir, summary.Cwd)
+	}
+	info, err := os.Stat(summary.Cwd)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected scratchpad dir to exist: err=%v", err)
+	}
+}

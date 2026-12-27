@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/yuyedaidao/Pipi/daemon/internal/protocol"
@@ -30,9 +31,10 @@ type ReviewLookup interface {
 
 // AdapterOptions 配置 Plannotator 本地 JSON 适配器。
 type AdapterOptions struct {
-	Lookup     ReviewLookup
-	HTTPClient *http.Client
-	Logger     *slog.Logger
+	Lookup       ReviewLookup
+	HTTPClient   *http.Client
+	OnDeadReview func(reviewID string)
+	Logger       *slog.Logger
 }
 
 // cachedReviewMeta 缓存 GET /api/plan 返回的乐观锁与路由元信息（对齐 docs/spike-findings.md §3.3 & §3.4）。
@@ -44,9 +46,10 @@ type cachedReviewMeta struct {
 
 // Adapter 隔离全部本地 Plannotator HTTP API 调用，强制执行白名单与 127.0.0.1 防 SSRF 边界。
 type Adapter struct {
-	lookup     ReviewLookup
-	httpClient *http.Client
-	logger     *slog.Logger
+	lookup       ReviewLookup
+	httpClient   *http.Client
+	onDeadReview func(reviewID string)
+	logger       *slog.Logger
 
 	mu    sync.RWMutex
 	cache map[string]cachedReviewMeta
@@ -70,10 +73,11 @@ func NewAdapter(opts AdapterOptions) (*Adapter, error) {
 		client = &cloned
 	}
 	return &Adapter{
-		lookup:     opts.Lookup,
-		httpClient: client,
-		logger:     opts.Logger,
-		cache:      make(map[string]cachedReviewMeta),
+		lookup:       opts.Lookup,
+		httpClient:   client,
+		onDeadReview: opts.OnDeadReview,
+		logger:       opts.Logger,
+		cache:        make(map[string]cachedReviewMeta),
 	}, nil
 }
 
@@ -93,6 +97,9 @@ func (a *Adapter) FetchPlan(ctx context.Context, reviewID, replyTo string) (prot
 
 	raw, status, err := a.doLocalRequest(ctx, http.MethodGet, baseURL+"/api/plan", nil, maxPlanResponseBytes)
 	if err != nil {
+		if a.evictIfConnectionRefused(reviewID, err) {
+			return protocol.ReviewDetailPayload{}, ErrReviewNotFound
+		}
 		return protocol.ReviewDetailPayload{}, err
 	}
 	if status == http.StatusNotFound {
@@ -121,6 +128,9 @@ func (a *Adapter) FetchPlan(ctx context.Context, reviewID, replyTo string) (prot
 	}
 
 	title := strings.TrimSpace(resp.Title)
+	if title == "" {
+		title = extractMarkdownHeading(resp.Plan)
+	}
 	if title == "" {
 		title = review.Title
 	}
@@ -198,6 +208,9 @@ func (a *Adapter) Approve(ctx context.Context, req protocol.ReviewApprovePayload
 
 	_, status, err := a.doLocalRequest(ctx, http.MethodPost, baseURL+"/api/approve", body, maxAckResponseBytes)
 	if err != nil {
+		if a.evictIfConnectionRefused(req.ReviewID, err) {
+			return ErrReviewNotFound
+		}
 		return err
 	}
 	if err := mapMutationStatus("/api/approve", status); err != nil {
@@ -261,6 +274,9 @@ func (a *Adapter) Deny(ctx context.Context, req protocol.ReviewDenyPayload) erro
 
 	_, status, err := a.doLocalRequest(ctx, http.MethodPost, baseURL+endpoint, body, maxAckResponseBytes)
 	if err != nil {
+		if a.evictIfConnectionRefused(req.ReviewID, err) {
+			return ErrReviewNotFound
+		}
 		return err
 	}
 	if err := mapMutationStatus(endpoint, status); err != nil {
@@ -330,6 +346,18 @@ func FormatDenyFeedback(summary string, comments []protocol.ReviewComment, answe
 	}
 
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+}
+
+func (a *Adapter) evictIfConnectionRefused(reviewID string, err error) bool {
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return false
+	}
+	a.ClearCache(reviewID)
+	if a.onDeadReview != nil {
+		a.onDeadReview(reviewID)
+	}
+	a.logger.Info("evicted unreachable local plannotator review", "reviewId", reviewID)
+	return true
 }
 
 func (a *Adapter) resolveActiveTarget(reviewID string) (ActiveReview, string, error) {
@@ -458,12 +486,18 @@ type upstreamPlanResponse struct {
 	Title               string               `json:"title"`
 	FilePath            string               `json:"filePath"`
 	PlanPath            string               `json:"planPath"`
+	ProjectRoot         string               `json:"projectRoot"`
+	RepoInfo            *upstreamRepoInfo    `json:"repoInfo"`
 	ServerSession       string               `json:"serverSession"`
 	PlanRevision        *int                 `json:"planRevision"`
 	Gate                *bool                `json:"gate"`
 	CanApprove          *bool                `json:"canApprove"`
 	ExistingAnnotations []upstreamAnnotation `json:"existingAnnotations"`
 	Annotations         []upstreamAnnotation `json:"annotations"`
+}
+
+type upstreamRepoInfo struct {
+	Display string `json:"display"`
 }
 
 type upstreamAnnotation struct {

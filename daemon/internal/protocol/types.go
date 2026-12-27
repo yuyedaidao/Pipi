@@ -47,6 +47,7 @@ const (
 	TypeSessionCompact         MessageType = "session.compact"
 	TypeSessionOpenDiffReview  MessageType = "session.open_diff_review"
 	TypeSessionClose           MessageType = "session.close"
+	TypeFsListDir              MessageType = "fs.list_dir"
 	TypePlannotatorOpened      MessageType = "plannotator.opened"
 	TypePlannotatorClosed      MessageType = "plannotator.closed"
 	TypeReviewFetch            MessageType = "review.fetch"
@@ -84,6 +85,7 @@ func AllMessageTypes() []MessageType {
 		TypeSessionCompact,
 		TypeSessionOpenDiffReview,
 		TypeSessionClose,
+		TypeFsListDir,
 		TypePlannotatorOpened,
 		TypePlannotatorClosed,
 		TypeReviewFetch,
@@ -363,6 +365,7 @@ type SessionCreatePayload struct {
 	Cwd               string        `json:"cwd"`
 	Title             string        `json:"title,omitempty"`
 	Mode              string        `json:"mode,omitempty"`
+	Scratchpad        bool          `json:"scratchpad,omitempty"`
 	Worktree          *WorktreeSpec `json:"worktree,omitempty"`
 	ResumeSessionPath *string       `json:"resumeSessionPath"`
 	ForceConcurrent   bool          `json:"forceConcurrent"`
@@ -421,6 +424,24 @@ type SessionOpenDiffReviewPayload struct {
 
 type SessionClosePayload struct {
 	CleanupWorktree bool `json:"cleanupWorktree"`
+}
+
+type FsListDirPayload struct {
+	Path string `json:"path"`
+}
+
+type DirEntry struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsGitRepo bool   `json:"isGitRepo"`
+}
+
+type FsListDirResponse struct {
+	Path       string     `json:"path"`
+	ParentPath *string    `json:"parentPath,omitempty"`
+	CanGoUp    bool       `json:"canGoUp"`
+	Truncated  bool       `json:"truncated"`
+	Entries    []DirEntry `json:"entries"`
 }
 
 type UIOption struct {
@@ -514,6 +535,7 @@ type SessionSummary struct {
 	PendingReviewID    *string           `json:"pendingReviewId"`
 	PendingUIRequestID *string           `json:"pendingUIRequestId"`
 	GitStatus          *GitStatusSummary `json:"gitStatus,omitempty"`
+	IsScratchpad       bool              `json:"isScratchpad,omitempty"`
 	UpdatedAt          int64             `json:"updatedAt"`
 }
 

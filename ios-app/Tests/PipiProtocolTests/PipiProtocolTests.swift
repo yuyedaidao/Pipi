@@ -33,7 +33,7 @@ private func locateProtocolFile(_ relativePath: String) throws -> URL {
 
 @Suite("PipiProtocol 黄金向量与 Schema 对齐测试")
 struct PipiProtocolTests {
-    @Test("枚举与 envelope.schema.json 的 32 个消息类型 100% 一致")
+    @Test("枚举与 envelope.schema.json 的 33 个消息类型 100% 一致")
     func messageTypesMatchEnvelopeSchema() throws {
         let schemaURL = try locateProtocolFile("schemas/envelope.schema.json")
         let data = try Data(contentsOf: schemaURL)
@@ -209,7 +209,7 @@ struct PipiProtocolTests {
             try assertRoundTrip(env, as: HostHelloPayload.self)
         case .sessionCreate:
             let typed = try assertRoundTrip(env, as: SessionCreatePayload.self)
-            #expect(typed.mode == .planOnly)
+            #expect(typed.mode == .planOnly || typed.scratchpad)
         case .sessionFollowUp:
             try assertRoundTrip(env, as: SessionFollowUpPayload.self)
         case .sessionGetEvents:
@@ -256,22 +256,39 @@ struct PipiProtocolTests {
         case .sessionOpenDiffReview:
             let typed = try assertRoundTrip(env, as: SessionOpenDiffReviewPayload.self)
             #expect(typed.target == .workingTree)
+        case .fsListDir:
+            let typed = try assertRoundTrip(env, as: FsListDirPayload.self)
+            #expect(typed.path == "/Users/wyq/Work/Project/2026")
         case .ack:
-            let ack = try assertRoundTrip(env, as: AckPayload.self)
-            if let data = ack.data {
-                let rawData = try JSONEncoder().encode(data)
-                let snap = try JSONDecoder().decode(DiffReviewSnapshot.self, from: rawData)
-                #expect(snap.target == .workingTree)
-                #expect(snap.files.count == 1)
-                let reEncoded = try JSONEncoder().encode(snap)
-                let reDecoded = try JSONDecoder().decode(DiffReviewSnapshot.self, from: reEncoded)
-                #expect(reDecoded == snap)
-            }
+            try verifyAckPayload(env)
         case .error:
             let typed = try assertRoundTrip(env, as: ErrorPayload.self)
             #expect(typed.code == .cwdConcurrentActive)
         default:
             break
+        }
+    }
+
+    private func verifyAckPayload(_ env: InnerEnvelope) throws {
+        let ack = try assertRoundTrip(env, as: AckPayload.self)
+        guard let data = ack.data else { return }
+        let rawData = try JSONEncoder().encode(data)
+        if data.objectValue?["entries"] != nil {
+            let resp = try JSONDecoder().decode(FsListDirResponse.self, from: rawData)
+            #expect(resp.path == "/Users/wyq/Work/Project/2026")
+            #expect(resp.canGoUp)
+            #expect(resp.entries.count == 1)
+            #expect(resp.entries.first?.isGitRepo == true)
+            let reEncoded = try JSONEncoder().encode(resp)
+            let reDecoded = try JSONDecoder().decode(FsListDirResponse.self, from: reEncoded)
+            #expect(reDecoded == resp)
+        } else {
+            let snap = try JSONDecoder().decode(DiffReviewSnapshot.self, from: rawData)
+            #expect(snap.target == .workingTree)
+            #expect(snap.files.count == 1)
+            let reEncoded = try JSONEncoder().encode(snap)
+            let reDecoded = try JSONDecoder().decode(DiffReviewSnapshot.self, from: reEncoded)
+            #expect(reDecoded == snap)
         }
     }
 

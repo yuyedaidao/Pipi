@@ -124,6 +124,7 @@ extension WorkspaceCoordinator {
             pendingReviewId: existing.pendingReviewId,
             pendingUIRequestId: existing.pendingUIRequestId,
             gitStatus: status,
+            isScratchpad: existing.isScratchpad,
             updatedAt: existing.updatedAt
         )
         publishSnapshot()

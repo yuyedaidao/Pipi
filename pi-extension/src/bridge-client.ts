@@ -5,6 +5,8 @@ import path from "node:path";
 import type {
   BridgeCommandFrame,
   BridgeEventFrame,
+  BridgePlannotatorClosedFrame,
+  BridgePlannotatorOpenedFrame,
   BridgeRegisterFrame,
   BridgeRegisteredFrame,
   BridgeServerFrame,
@@ -234,6 +236,23 @@ export class PipiBridgeClient {
       uiRequestResolved: requestId,
       ts: Date.now(),
     };
+    return this.sendRaw(frame);
+  }
+
+  public sendPlannotatorOpened(frame: BridgePlannotatorOpenedFrame): boolean {
+    if (!this.isConnected()) {
+      return false;
+    }
+    const enriched: BridgePlannotatorOpenedFrame = frame.sessionId || !this.sessionId
+      ? frame
+      : { ...frame, sessionId: this.sessionId };
+    return this.sendRaw(enriched);
+  }
+
+  public sendPlannotatorClosed(frame: BridgePlannotatorClosedFrame): boolean {
+    if (!this.isConnected()) {
+      return false;
+    }
     return this.sendRaw(frame);
   }
 
