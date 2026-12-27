@@ -1,6 +1,6 @@
 {
   "name": "pi-pipi",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Official Pi extension for Pipi — end-to-end encrypted iOS control, compact QR pairing, and managed pipid lifecycle",
   "repository": {
     "type": "git",

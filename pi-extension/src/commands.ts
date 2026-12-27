@@ -22,22 +22,22 @@ const HELP_TEXT = [
 ].join("\n");
 
 const TOP_LEVEL_COMPLETIONS: PiArgumentCompletionItem[] = [
-  { value: "pair", description: "配对手机（显示紧凑二维码）" },
-  { value: "status", description: "查看状态与自检" },
-  { value: "devices", description: "列出已配对设备" },
-  { value: "service", description: "管理后台自启服务" },
-  { value: "allow", description: "添加目录到白名单" },
-  { value: "relay", description: "查看或修改中继地址" },
-  { value: "start", description: "后台启动 pipid" },
-  { value: "stop", description: "停止 pipid 进程" },
-  { value: "help", description: "显示命令帮助" },
+  { value: "pair", label: "pair", description: "配对手机（显示紧凑二维码）" },
+  { value: "status", label: "status", description: "查看状态与自检" },
+  { value: "devices", label: "devices", description: "列出已配对设备" },
+  { value: "service", label: "service", description: "管理后台自启服务" },
+  { value: "allow", label: "allow", description: "添加目录到白名单" },
+  { value: "relay", label: "relay", description: "查看或修改中继地址" },
+  { value: "start", label: "start", description: "后台启动 pipid" },
+  { value: "stop", label: "stop", description: "停止 pipid 进程" },
+  { value: "help", label: "help", description: "显示命令帮助" },
 ];
 
 const SERVICE_COMPLETIONS: PiArgumentCompletionItem[] = [
-  { value: "service status", description: "查看服务状态" },
-  { value: "service install", description: "安装并启用开机自启" },
-  { value: "service restart", description: "重启后台服务" },
-  { value: "service uninstall", description: "卸载开机自启服务" },
+  { value: "service status", label: "service status", description: "查看服务状态" },
+  { value: "service install", label: "service install", description: "安装并启用开机自启" },
+  { value: "service restart", label: "service restart", description: "重启后台服务" },
+  { value: "service uninstall", label: "service uninstall", description: "卸载开机自启服务" },
 ];
 
 export function getPipiArgumentCompletions(prefix: string): PiArgumentCompletionItem[] | null {

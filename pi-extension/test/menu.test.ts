@@ -182,6 +182,10 @@ test("multi-level /pipi menu navigates submenus, supports Esc back, allow, relay
 test("getPipiArgumentCompletions completes top-level and service subcommands", () => {
   const all = getPipiArgumentCompletions("");
   assert(all && all.some((c) => c.value === "pair") && all.some((c) => c.value === "relay"));
+  for (const item of all) {
+    assert.equal(typeof item.label, "string");
+    assert(item.label.length > 0);
+  }
 
   const pOnly = getPipiArgumentCompletions("p");
   assert.deepEqual(
@@ -194,6 +198,10 @@ test("getPipiArgumentCompletions completes top-level and service subcommands", (
     svcAll?.map((c) => c.value),
     ["service status", "service install", "service restart", "service uninstall"],
   );
+  for (const item of svcAll ?? []) {
+    assert.equal(typeof item.label, "string");
+    assert(item.label.length > 0);
+  }
 
   const svcIns = getPipiArgumentCompletions("service in");
   assert.deepEqual(

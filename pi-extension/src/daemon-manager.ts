@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export const PIPI_PACKAGE_VERSION = "0.2.1";
+export const PIPI_PACKAGE_VERSION = "0.2.2";
 export const DEFAULT_RELEASE_REPO = "yuyedaidao/Pipi";
 export const DEFAULT_RELAY_URL = "https://relay.pipi.896745231.xyz";
 

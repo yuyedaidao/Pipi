@@ -79,7 +79,7 @@ export interface PiCommandContext extends PiExtensionContext {
 
 export interface PiArgumentCompletionItem {
   value: string;
-  label?: string;
+  label: string;
   description?: string;
 }
 
