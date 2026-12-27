@@ -1,18 +1,64 @@
 import { DaemonManager, type ServiceAction } from "./daemon-manager.js";
+import { runPipiInteractiveMenu } from "./menu.js";
 import { runPairWithOverlay, type ClipboardCopier } from "./pair-overlay.js";
-import type { PiCommandContext, PiExtensionAPI } from "./types.js";
+import type {
+  PiArgumentCompletionItem,
+  PiCommandContext,
+  PiExtensionAPI,
+} from "./types.js";
 
 const HELP_TEXT = [
-  "Pipi commands:",
-  "  /pipi pair [--relay <url>]                  Show compact E2EE QR overlay for iOS pairing",
-  "  /pipi status                                Show pipid health and service status",
-  "  /pipi devices                               List paired iOS devices",
-  "  /pipi service [install|uninstall|restart|status]  Manage background auto-start service",
-  "  /pipi allow [dir]                           Add directory (default: cwd) to allowed_roots",
-  "  /pipi start                                 Start pipid in background",
-  "  /pipi stop                                  Stop pipid daemon",
-  "  /pipi help                                  Show this help",
+  "Pipi 命令用法（直接输入 /pipi 可打开交互菜单）：",
+  "  /pipi                                       打开中文多级交互菜单",
+  "  /pipi pair [--relay <url>]                  显示紧凑 E2EE 二维码配对手机",
+  "  /pipi status                                查看 pipid 健康状态与服务状态",
+  "  /pipi devices                               列出已配对 iOS 设备",
+  "  /pipi service [install|uninstall|restart|status]  管理后台自启服务",
+  "  /pipi allow [dir]                           将目录（默认当前目录）加入白名单",
+  "  /pipi relay [url]                           查看或修改中继地址（Relay URL）",
+  "  /pipi start                                 在后台启动 pipid",
+  "  /pipi stop                                  停止 pipid 守护进程",
+  "  /pipi help                                  显示帮助信息",
 ].join("\n");
+
+const TOP_LEVEL_COMPLETIONS: PiArgumentCompletionItem[] = [
+  { value: "pair", description: "配对手机（显示紧凑二维码）" },
+  { value: "status", description: "查看状态与自检" },
+  { value: "devices", description: "列出已配对设备" },
+  { value: "service", description: "管理后台自启服务" },
+  { value: "allow", description: "添加目录到白名单" },
+  { value: "relay", description: "查看或修改中继地址" },
+  { value: "start", description: "后台启动 pipid" },
+  { value: "stop", description: "停止 pipid 进程" },
+  { value: "help", description: "显示命令帮助" },
+];
+
+const SERVICE_COMPLETIONS: PiArgumentCompletionItem[] = [
+  { value: "service status", description: "查看服务状态" },
+  { value: "service install", description: "安装并启用开机自启" },
+  { value: "service restart", description: "重启后台服务" },
+  { value: "service uninstall", description: "卸载开机自启服务" },
+];
+
+export function getPipiArgumentCompletions(prefix: string): PiArgumentCompletionItem[] | null {
+  const trimmedStart = prefix.trimStart();
+  const lower = trimmedStart.toLowerCase();
+
+  if (lower.startsWith("service ")) {
+    const subPrefix = lower.slice("service ".length).trimStart();
+    const matches = SERVICE_COMPLETIONS.filter((item) =>
+      item.value.slice("service ".length).startsWith(subPrefix),
+    );
+    return matches.length > 0 ? matches : null;
+  }
+
+  if (trimmedStart.includes(" ")) {
+    return null;
+  }
+
+  const matches = TOP_LEVEL_COMPLETIONS.filter((item) => item.value.startsWith(lower));
+  return matches.length > 0 ? matches : null;
+}
 
 export interface RegisterCommandsOptions {
   copyFn?: ClipboardCopier;
@@ -27,7 +73,8 @@ export function registerPipiCommands(
     return;
   }
   pi.registerCommand("pipi", {
-    description: "Pair and manage the Pipi iOS remote bridge (/pipi help)",
+    description: "打开 Pipi 控制菜单或执行子命令（/pipi help）",
+    getArgumentCompletions: getPipiArgumentCompletions,
     handler: async (args, ctx) => {
       await handlePipiCommand(args, ctx, manager, opts);
     },
@@ -41,7 +88,20 @@ export async function handlePipiCommand(
   opts: RegisterCommandsOptions = {},
 ): Promise<void> {
   const tokens = tokenizeArgs(rawArgs);
-  const sub = tokens[0]?.toLowerCase() ?? "help";
+  if (tokens.length === 0) {
+    if (ctx.hasUI !== false && typeof ctx.ui?.select === "function") {
+      await runPipiInteractiveMenu(ctx, manager, {
+        copyFn: opts.copyFn,
+        onPair: (menuCtx) => handlePair([], menuCtx, manager, opts),
+        onStatus: (menuCtx) => handleStatus(menuCtx, manager),
+      });
+      return;
+    }
+    notify(ctx, HELP_TEXT, "info");
+    return;
+  }
+
+  const sub = tokens[0].toLowerCase();
   const rest = tokens.slice(1);
 
   try {
@@ -68,6 +128,10 @@ export async function handlePipiCommand(
 
       case "allow":
         await handleAllow(rest, ctx, manager);
+        return;
+
+      case "relay":
+        await handleRelay(rest, ctx, manager);
         return;
 
       case "start": {
@@ -209,6 +273,16 @@ async function handleAllow(args: string[], ctx: PiCommandContext, manager: Daemo
   const target = args[0] ?? ctx.cwd ?? ctx.sessionManager?.getCwd?.() ?? process.cwd();
   const report = await manager.runConfigAllow(target);
   notify(ctx, `Allowed roots updated (${report.allowedRoots.length}): ${report.allowedRoots.join(", ")}`, "info");
+}
+
+async function handleRelay(args: string[], ctx: PiCommandContext, manager: DaemonManager): Promise<void> {
+  if (args.length === 0) {
+    const cfg = await manager.runConfigShow();
+    notify(ctx, `Current relay URL: ${cfg.relayUrl}`, "info");
+    return;
+  }
+  const report = await manager.runConfigSetRelay(args[0]);
+  notify(ctx, `Relay URL updated: ${report.relayUrl}`, "info");
 }
 
 function notify(ctx: PiCommandContext, message: string, level: "info" | "warning" | "error"): void {

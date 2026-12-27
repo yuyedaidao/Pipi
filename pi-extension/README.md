@@ -20,11 +20,13 @@ After the first successful pairing, it asks once whether to install the `launchd
 
 ## Slash Commands
 
+- `/pipi` — Open the interactive multi-level menu (pairing, status, devices/revoke, allowed directories, background service, relay URL) with Tab argument completion
 - `/pipi pair [--relay <url>]` — Show compact E2EE QR overlay for iOS pairing (press `c` to copy link, `Esc`/`q` to cancel)
 - `/pipi status` — Show `pipid` diagnostics and background service state
 - `/pipi devices` — List paired iOS devices
 - `/pipi service [install|uninstall|restart|status]` — Manage `launchd`/`systemd --user` auto-start
 - `/pipi allow [dir]` — Add a directory (defaults to `cwd`) to `allowed_roots` (sensitive directories like `~/.ssh` are always blocked)
+- `/pipi relay [url]` — View or update the relay URL
 - `/pipi start` / `/pipi stop` — Start or stop the `pipid` daemon
 - `/pipi help` — Show command usage
 

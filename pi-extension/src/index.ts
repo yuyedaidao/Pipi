@@ -21,8 +21,9 @@ export {
   computeClientSessionKey,
   resolveBridgeConfig,
 } from "./bridge-client.js";
-export { handlePipiCommand, registerPipiCommands } from "./commands.js";
-export { DaemonManager, parseSha256Sums } from "./daemon-manager.js";
+export { getPipiArgumentCompletions, handlePipiCommand, registerPipiCommands } from "./commands.js";
+export { DEFAULT_RELAY_URL, DaemonManager, parseSha256Sums } from "./daemon-manager.js";
+export { runPipiInteractiveMenu } from "./menu.js";
 export { runPairWithOverlay } from "./pair-overlay.js";
 export { PiUIBridge, projectCustomComponent, stripAnsi } from "./ui-bridge.js";
 export { LoopbackWebSocket } from "./ws-client.js";

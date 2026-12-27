@@ -9,8 +9,9 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export const PIPI_PACKAGE_VERSION = "0.2.0";
+export const PIPI_PACKAGE_VERSION = "0.2.1";
 export const DEFAULT_RELEASE_REPO = "yuyedaidao/Pipi";
+export const DEFAULT_RELAY_URL = "https://relay.pipi.896745231.xyz";
 
 export interface DaemonManagerOptions {
   homeDir?: string;
@@ -300,6 +301,15 @@ export class DaemonManager {
     }
   }
 
+  public async runConfigShow(): Promise<ConfigShowReport> {
+    const bin = await this.resolveBinary();
+    const args = ["config", "show", "--json"];
+    if (this.configPath) {
+      args.push("--config", this.configPath);
+    }
+    return this.execJson<ConfigShowReport>(bin, args);
+  }
+
   public async runConfigAllow(dir: string): Promise<ConfigShowReport> {
     const bin = await this.resolveBinary();
     const args = ["config", "allow", "--json"];
@@ -342,6 +352,25 @@ export class DaemonManager {
       args.push("--all");
     }
     return this.execJson<DeviceListItem[]>(bin, args);
+  }
+
+  public async runDeviceRevoke(target: string | { all: true }): Promise<string> {
+    const bin = await this.resolveBinary();
+    const args = ["devices", "revoke"];
+    if (this.configPath) {
+      args.push("--config", this.configPath);
+    }
+    if (typeof target === "string") {
+      args.push(target);
+    } else {
+      args.push("--all");
+    }
+    const { stdout } = await execFileAsync(bin, args, {
+      env: this.env,
+      timeout: 15_000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return stdout.trim();
   }
 
   public async runService(action: ServiceAction): Promise<ServiceStatusReport> {

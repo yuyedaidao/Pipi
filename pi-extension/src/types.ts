@@ -77,8 +77,15 @@ export interface PiCommandContext extends PiExtensionContext {
   waitForIdle?: () => Promise<void>;
 }
 
+export interface PiArgumentCompletionItem {
+  value: string;
+  label?: string;
+  description?: string;
+}
+
 export interface PiCommandDefinition {
   description: string;
+  getArgumentCompletions?: (prefix: string) => PiArgumentCompletionItem[] | null;
   handler: (args: string, ctx: PiCommandContext) => Promise<void> | void;
 }
 
