@@ -90,7 +90,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker("运行中默认发送", selection: runningSendModeBinding) {
+            Picker("代码审阅反馈默认发送方式", selection: runningSendModeBinding) {
                 ForEach(RunningSendMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }

@@ -95,6 +95,7 @@ public enum SessionStreamReducer {
         case "user_message":
             applyUserMessage(dict: dict, payload: payload, timestampMs: timestampMs, to: &state)
         case "turn_start":
+            state.turnBoundary = payload.seq
             _ = ensureStreamingAssistantIndex(in: &state, seq: payload.seq, turnId: payload.turnId, timestampMs: timestampMs)
         case "thinking_delta":
             applyDelta(dict["delta"]?.stringValue, isThinking: true, payload: payload, timestampMs: timestampMs, to: &state)
@@ -107,8 +108,10 @@ public enum SessionStreamReducer {
         case "tool_end":
             applyToolEnd(dict: dict, to: &state)
         case "turn_end":
+            state.turnBoundary = payload.seq
             finalizeStreamingAssistant(in: &state)
         case "agent_error":
+            state.turnBoundary = payload.seq
             applyAgentError(dict: dict, payload: payload, timestampMs: timestampMs, to: &state)
         default:
             break

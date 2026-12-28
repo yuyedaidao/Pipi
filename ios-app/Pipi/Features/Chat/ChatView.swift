@@ -8,7 +8,7 @@ import SwiftUI
 /// 职责边界：
 /// - 进场挂载 `session.attach(lastSeq:)` 并恢复本地草稿，离场自动刷盘草稿并 `session.detach`；
 /// - 消费 33ms `DeltaCoalescer` 聚合后的消息流，用户上滑浏览历史时绝不抢滚动条并浮现「回到底部」玻璃圆钮；
-/// - 支持空闲 `prompt`、运行中 `steer` 与红色「中止 (`abort`)」；
+/// - 支持空闲 `prompt`、运行中排队、插话与确认停止；
 /// - 收到阻塞型 `session.ui_request` 自动弹出原生 `UIRequestSheet`。
 struct ChatView: View {
     @Environment(AppStore.self) private var appStore
@@ -17,7 +17,8 @@ struct ChatView: View {
     let sessionKey: SessionKey
 
     @State private var draftText = ""
-    @State private var runningSendMode: RunningSendMode = .steer
+    @State private var stopRequested = false
+    @State private var requestedTurn: ComposerInteraction?
     @State private var hasLoadedDraft = false
     @State private var isSending = false
     @State private var isAborting = false
@@ -54,7 +55,6 @@ struct ChatView: View {
                 MessageListView(
                     messages: streamState.messages,
                     sessionState: sessionSummary?.state ?? .idle,
-                    runningSendMode: runningSendMode,
                     hasMoreHistory: streamState.hasMoreHistory,
                     isLoadingHistory: streamState.isLoadingHistory,
                     historyError: streamState.historyError,
@@ -71,7 +71,8 @@ struct ChatView: View {
                     }
                 )
             }
-
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .trailing, spacing: PipiSpacing.small) {
                 if !isNearBottom {
                     scrollToBottomButton
@@ -81,15 +82,27 @@ struct ChatView: View {
 
                 ComposerBar(
                     text: $draftText,
-                    runningSendMode: $runningSendMode,
-                    isRunning: isSessionRunning,
+                    interaction: interaction,
+                    isAborting: isAborting,
+                    haptics: appStore.preferences.hapticsEnabled,
+                    requestStop: {
+                        requestedTurn = interaction
+                        stopRequested = true
+                    },
                     isHostOffline: !isHostOnline,
-                    hasSavedDraft: hasNonEmptyDraft,
                     isSending: isSending,
                     errorMessage: sendErrorMessage,
                     onDismissError: { sendErrorMessage = nil },
                     onSend: submitMessage
                 )
+                .id(sessionKey)
+                .alert("停止当前任务？", isPresented: $stopRequested) {
+                    Button("停止任务", role: .destructive) {
+                        guard requestedTurn?.canStop(current: interaction, enabled: isHostOnline) == true else { return }
+                        triggerAbort()
+                    }
+                    Button("取消", role: .cancel) {}
+                }
                 .padding(.horizontal, PipiSpacing.medium)
                 .padding(.bottom, PipiSpacing.small)
             }
@@ -109,27 +122,16 @@ struct ChatView: View {
                             .font(PipiTypography.caption.weight(.semibold))
                             .foregroundStyle(PipiColor.semanticPending)
                     }
-                    .accessibilityLabel("打开阻塞确认弹窗")
+                    .accessibilityLabel("查看待确认事项")
                 }
 
-                if isSessionRunning {
-                    Button {
-                        triggerAbort()
-                    } label: {
-                        Label("中止", systemImage: "stop.fill")
-                            .labelStyle(.titleAndIcon)
-                            .font(PipiTypography.caption.weight(.semibold))
-                            .foregroundStyle(PipiColor.semanticDanger)
-                    }
-                    .disabled(isAborting)
-                    .accessibilityLabel("中止当前任务")
-                }
             }
         }
         .task(id: sessionKey) {
             await loadDraftAndAttach()
         }
         .onDisappear {
+            stopRequested = false
             let key = sessionKey
             let textToPersist = draftText
             Task {
@@ -149,9 +151,9 @@ struct ChatView: View {
         .onChange(of: activePendingUIRequest?.id) { _, _ in
             presentPendingUIRequestIfNeeded()
         }
-        .onChange(of: appStore.preferences.runningSendMode) { _, newMode in
-            runningSendMode = newMode
-        }
+        .onChange(of: interaction) { stopRequested = false }
+        .onChange(of: sessionKey) { stopRequested = false }
+        .onChange(of: isHostOnline) { stopRequested = false }
         .sheet(item: $presentedUIRequest) { item in
             UIRequestSheet(
                 item: item,
@@ -200,8 +202,8 @@ struct ChatView: View {
         return state == .running || state == .waitingReview || state == .waitingUI
     }
 
-    private var hasNonEmptyDraft: Bool {
-        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var interaction: ComposerInteraction {
+        ComposerInteraction(running: isSessionRunning, turn: streamState.turnBoundary)
     }
 
     // MARK: - 子视图
@@ -309,7 +311,6 @@ struct ChatView: View {
     private func loadDraftAndAttach() async {
         hasLoadedDraft = false
         sendErrorMessage = nil
-        runningSendMode = appStore.preferences.runningSendMode
         draftText = await appStore.loadDraft(for: sessionKey)
         hasLoadedDraft = true
         await appStore.attachSession(sessionKey)
@@ -336,7 +337,8 @@ struct ChatView: View {
         }
     }
 
-    private func submitMessage() {
+    private func submitMessage(_ delivery: ChatDeliveryMode) {
+        guard isHostOnline, !isAborting, (delivery != .prompt) == isSessionRunning else { return }
         let textToSend = draftText
         guard !textToSend.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isSending else {
             return
@@ -347,7 +349,6 @@ struct ChatView: View {
             sendFeedbackTrigger += 1
         }
 
-        let delivery: ChatDeliveryMode = runningSendMode == .followUp ? .followUp : .steer
         Task {
             do {
                 try await appStore.sendMessage(
@@ -366,7 +367,7 @@ struct ChatView: View {
     }
 
     private func triggerAbort() {
-        guard !isAborting else { return }
+        guard isSessionRunning, isHostOnline, !isSending, !isAborting else { return }
         isAborting = true
         if appStore.preferences.hapticsEnabled {
             abortFeedbackTrigger += 1

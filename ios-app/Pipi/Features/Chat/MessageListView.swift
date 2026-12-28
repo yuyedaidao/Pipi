@@ -8,7 +8,6 @@ import UIKit
 struct MessageListView: View {
     let messages: [ChatMessageItem]
     let sessionState: SessionState
-    let runningSendMode: RunningSendMode
     let hasMoreHistory: Bool
     let isLoadingHistory: Bool
     let historyError: String?
@@ -41,7 +40,7 @@ struct MessageListView: View {
                     }
 
                     if hasSeqGap {
-                        noticeStrip(text: "正在按序号补齐断线期间的消息…", icon: "arrow.clockwise", color: PipiColor.accent)
+                        noticeStrip(text: "正在同步消息…", icon: "arrow.clockwise", color: PipiColor.accent)
                     }
 
                     if messages.isEmpty {
@@ -66,7 +65,7 @@ struct MessageListView: View {
                 }
                 .padding(.horizontal, PipiSpacing.large)
                 .padding(.top, PipiSpacing.large)
-                .padding(.bottom, 128)
+                .padding(.bottom, PipiSpacing.small)
                 .frame(maxWidth: PipiSpacing.maxReadableWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -74,9 +73,9 @@ struct MessageListView: View {
             .onScrollGeometryChange(for: ScrollEdgeState.self) { geometry in
                 let distanceFromBottom = geometry.contentSize.height
                     - geometry.contentOffset.y
-                    - geometry.containerSize.height
+                    - geometry.containerSize.height + geometry.contentInsets.bottom
                 let nearBottom = distanceFromBottom < 80
-                let scrollable = geometry.contentSize.height > geometry.containerSize.height + 120
+                let scrollable = geometry.contentSize.height + geometry.contentInsets.bottom > geometry.containerSize.height + 120
                 let nearTop = !nearBottom && scrollable && geometry.contentOffset.y < 80
                 return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
             } action: { _, edge in
@@ -128,10 +127,6 @@ struct MessageListView: View {
             Text("会话已就绪")
                 .font(PipiTypography.heading3)
                 .foregroundStyle(PipiColor.textPrimary)
-            Text("在下方输入框发送需求，Pi 将在宿主机工作目录中实时输出分析、工具调用与计划。")
-                .font(PipiTypography.secondary)
-                .foregroundStyle(PipiColor.textSecondary)
-                .lineSpacing(4)
         }
         .padding(PipiSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,11 +147,11 @@ struct MessageListView: View {
     private var footerStatusText: String {
         switch sessionState {
         case .waitingReview:
-            return "等待 Plannotator 计划审批，期间支持\(runningSendMode.displayName)…"
+            return "等待审阅"
         case .waitingUI:
-            return "等待回复阻塞确认弹窗…"
+            return "等待确认"
         default:
-            return "Pi 正在执行，期间支持\(runningSendMode.displayName)…"
+            return "正在执行…"
         }
     }
 

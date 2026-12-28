@@ -184,6 +184,8 @@ public struct ChatMessageItem: Sendable, Equatable, Identifiable {
 public struct SessionStreamState: Sendable, Equatable {
     public let key: SessionKey
     public var messages: [ChatMessageItem]
+    /// Sequence of the last turn boundary, independent of streamed text deltas.
+    public internal(set) var turnBoundary: UInt64 = 0
     public var lastAppliedSeq: UInt64
     public var earliestLoadedSeq: UInt64
     public var hasMoreHistory: Bool

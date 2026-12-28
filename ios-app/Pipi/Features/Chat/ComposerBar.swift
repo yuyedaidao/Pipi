@@ -1,20 +1,28 @@
-import PipiStorage
+import PipiRuntime
 import SwiftUI
 
 /// 底部悬浮 Liquid Glass 输入胶囊（Composer Pill，`docs/ios-design.md §2.4 & §2.6`）。
-///
-/// - 空闲发送 `prompt`，运行中支持在「立即插话 (`steer`)」与「排队追问 (`follow_up`)」间一键切换；
-/// - 离线或编辑中自动显示本地草稿暂存提示，发送失败时保留文本并展示内联错误。
 struct ComposerBar: View {
     @Binding var text: String
-    @Binding var runningSendMode: RunningSendMode
-    let isRunning: Bool
+    let interaction: ComposerInteraction
+    let isAborting: Bool
+    let haptics: Bool
+    let requestStop: () -> Void
     let isHostOffline: Bool
-    let hasSavedDraft: Bool
     let isSending: Bool
     let errorMessage: String?
     let onDismissError: () -> Void
-    let onSend: () -> Void
+    let onSend: (ChatDeliveryMode) -> Void
+    @GestureState private var pressing = false
+    @State private var start: ComposerInteraction?
+    @State private var began = Date.distantPast
+    @State private var invalidated = false
+    @State private var armed = false
+    @State private var inside = false
+
+    private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var enabled: Bool { !isSending && !isAborting && !isHostOffline }
+    private var canSend: Bool { enabled && hasText }
 
     var body: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.xSmall + 2) {
@@ -45,35 +53,19 @@ struct ComposerBar: View {
                     RoundedRectangle(cornerRadius: PipiRadius.codeBlock, style: .continuous)
                         .strokeBorder(PipiColor.semanticDanger.opacity(0.3), lineWidth: 0.5)
                 )
-            } else if isRunning || isHostOffline || hasSavedDraft {
-                HStack(spacing: PipiSpacing.small) {
-                    if isRunning {
-                        runningModeSwitcher
-                    }
-                    Spacer(minLength: 4)
-                    if isHostOffline || hasSavedDraft {
-                        HStack(spacing: 5) {
-                            PipiStatusDot(
-                                color: isHostOffline ? PipiColor.semanticDanger : PipiColor.semanticPending,
-                                size: 6
-                            )
-                            Text(
-                                isHostOffline
-                                    ? "离线 · 草稿已暂存"
-                                    : "草稿已保存"
-                            )
-                            .font(.caption2)
-                            .foregroundStyle(isHostOffline ? PipiColor.semanticDanger : PipiColor.semanticPending)
-                            .lineLimit(1)
-                        }
-                    }
-                }
-                .padding(.horizontal, PipiSpacing.xSmall)
+            } else if isHostOffline {
+                Text("主机离线，连接后可发送")
+                    .font(PipiTypography.caption)
+                    .foregroundStyle(PipiColor.textSecondary)
+            } else if armed && pressing && inside {
+                Text("松开插话")
+                    .font(PipiTypography.caption)
+                    .foregroundStyle(PipiColor.textSecondary)
             }
 
             HStack(alignment: .bottom, spacing: PipiSpacing.small) {
                 TextField(
-                    isRunning ? "运行中：输入\(runningSendMode.displayName)…" : "向 Pi 发送指令…",
+                    "输入消息",
                     text: $text,
                     axis: .vertical
                 )
@@ -84,27 +76,27 @@ struct ComposerBar: View {
                 .padding(.vertical, 8)
                 .disabled(isSending)
 
-                Button(action: onSend) {
-                    HStack(spacing: 4) {
-                        if isSending {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.white)
-                        } else {
-                            Image(systemName: isRunning && runningSendMode == .followUp ? "text.append" : "arrow.up")
-                                .font(.caption.weight(.bold))
+                if interaction.running || isAborting {
+                    Button(action: requestStop) {
+                        Group {
+                            if isAborting {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "stop.fill")
+                            }
                         }
-                        Text(isRunning ? runningSendMode.shortLabel : "发送")
-                            .font(PipiTypography.caption.weight(.semibold))
+                        .pipiActionCircle(
+                            fill: hasText ? PipiColor.bgSurface : PipiColor.accent,
+                            ink: hasText ? PipiColor.textPrimary : .white
+                        )
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, PipiSpacing.medium)
-                    .frame(height: 34)
-                    .background(sendButtonColor, in: Capsule())
+                    .buttonStyle(.plain)
+                    .disabled(!enabled)
+                    .accessibilityLabel(isAborting ? "正在停止" : "停止当前任务")
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSubmit)
-                .accessibilityLabel(isRunning ? runningSendMode.displayName : "发送指令")
+                if !interaction.running || hasText || isSending {
+                    sendControl
+                }
             }
             .padding(.horizontal, PipiSpacing.small + 2)
             .padding(.vertical, PipiSpacing.small)
@@ -116,41 +108,69 @@ struct ComposerBar: View {
         .frame(maxWidth: PipiSpacing.maxReadableWidth)
     }
 
-    private var runningModeSwitcher: some View {
-        HStack(spacing: 4) {
-            modePill(.steer, label: "立即插话", activeColor: PipiColor.semanticPending)
-            modePill(.followUp, label: "排队追问", activeColor: PipiColor.accent)
+    private var sendControl: some View {
+        Group {
+            if isSending {
+                ProgressView().controlSize(.small).tint(.white)
+            } else {
+                Image(systemName: "arrow.up").font(.body.bold())
+            }
         }
-        .padding(3)
-        .pipiGlass(in: Capsule(), interactive: true)
+        .pipiActionCircle(fill: canSend || isSending ? PipiColor.accent : PipiColor.textSecondary.opacity(0.35))
+        .gesture(sendGesture, including: canSend ? .all : .none)
+        .onChange(of: pressing) {
+            if !pressing { resetPress() }
+        }
+        .onChange(of: interaction) { invalidated = pressing }
+        .onChange(of: canSend) { invalidated = pressing }
+        .task(id: pressing) {
+            guard pressing, interaction.running else { return }
+            do {
+                try await Task.sleep(for: .seconds(ComposerInteraction.holdDuration))
+                if start == interaction && inside && !invalidated { armed = true }
+            } catch { return }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: armed) { _, value in value && haptics }
+        .accessibilityElement()
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(isSending ? "正在发送" : (interaction.running ? "排队追问" : "发送"))
+        .accessibilityAction {
+            if canSend { onSend(interaction.running ? .followUp : .prompt) }
+        }
+        .accessibilityActions {
+            if interaction.running && canSend {
+                Button("立即插话") { onSend(.steer) }
+            }
+        }
+        .disabled(!canSend)
     }
 
-    private func modePill(_ mode: RunningSendMode, label: String, activeColor: Color) -> some View {
-        let isSelected = runningSendMode == mode
-        return Button {
-            runningSendMode = mode
-        } label: {
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(isSelected ? .white : PipiColor.textSecondary)
-                .padding(.horizontal, PipiSpacing.small + 2)
-                .padding(.vertical, 4)
-                .background(isSelected ? activeColor : Color.clear, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("切换为\(mode.displayName)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    private func resetPress() {
+        invalidated = false
+        start = nil
+        armed = false
+        inside = false
     }
 
-    private var canSubmit: Bool {
-        !isSending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var sendGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($pressing) { _, active, _ in active = true }
+            .onChanged { value in
+                if start == nil {
+                    start = interaction
+                    began = value.time
+                }
+                inside = Self.hitArea.contains(value.location)
+            }
+            .onEnded { value in
+                defer { resetPress() }
+                guard !invalidated, let delivery = start?.delivery(
+                    endedIn: interaction, inside: Self.hitArea.contains(value.location),
+                    held: value.time.timeIntervalSince(began), text: text, enabled: enabled
+                ) else { return }
+                onSend(delivery)
+            }
     }
 
-    private var sendButtonColor: Color {
-        if !canSubmit {
-            return PipiColor.textSecondary.opacity(0.45)
-        }
-        guard isRunning else { return PipiColor.accent }
-        return runningSendMode == .steer ? PipiColor.semanticPending : PipiColor.accent
-    }
+    private static let hitArea = CGRect(x: 0, y: 0, width: 44, height: 44)
 }
