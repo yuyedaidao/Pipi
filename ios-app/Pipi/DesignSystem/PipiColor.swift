@@ -17,3 +17,13 @@ enum PipiColor {
     static let semanticSuccess = Color.green
     static let semanticDanger = Color.red
 }
+
+extension View {
+    func pipiActionCircle(diameter: CGFloat = 36, fill: Color, ink: Color = .white) -> some View {
+        foregroundStyle(ink)
+            .frame(width: diameter, height: diameter)
+            .background(fill, in: Circle())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
