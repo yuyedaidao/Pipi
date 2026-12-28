@@ -50,7 +50,7 @@ struct DiffLineCommentSheet: View {
                         .padding(PipiSpacing.small)
 
                     if draft.isEmpty {
-                        Text("输入对该行代码的修改建议，提交时将按文件与行号结构化发送…")
+                        Text("输入修改建议…")
                             .font(PipiTypography.secondary)
                             .foregroundStyle(PipiColor.textSecondary.opacity(0.6))
                             .padding(.horizontal, PipiSpacing.medium)
@@ -172,7 +172,7 @@ struct SubmitDiffReviewSheet: View {
                         if isSubmitting {
                             ProgressView()
                         } else {
-                            Text("发送审阅意见给 Agent")
+                            Text("发送审阅意见")
                         }
                     }
                     .frame(maxWidth: .infinity)

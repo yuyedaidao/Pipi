@@ -109,7 +109,7 @@ struct ApproveConfirmSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: PipiSpacing.large) {
-                Text("防误触确认（可在设置中关闭）")
+                Text("批准执行？")
                     .font(PipiTypography.caption.weight(.semibold))
                     .foregroundStyle(PipiColor.semanticSuccess)
                     .padding(.horizontal, PipiSpacing.small)
@@ -124,7 +124,7 @@ struct ApproveConfirmSheet: View {
                         .font(PipiTypography.heading2)
                         .foregroundStyle(PipiColor.textPrimary)
 
-                    Text("放行后远程主机 \(hostName) 上的 Agent 将解除阻塞并按计划开始执行。")
+                    Text("批准后，\(hostName) 将开始执行计划。")
                         .font(PipiTypography.secondary)
                         .foregroundStyle(PipiColor.textSecondary)
                         .lineSpacing(4)

@@ -156,7 +156,7 @@ struct PlanReviewView: View {
         if viewModel.isLoading, viewModel.detail == nil {
             VStack(spacing: PipiSpacing.medium) {
                 ProgressView()
-                Text("正在从 \(hostDisplayName) 拉取加密计划…")
+                Text("正在从 \(hostDisplayName) 加载计划…")
                     .font(PipiTypography.secondary)
                     .foregroundStyle(PipiColor.textSecondary)
             }
@@ -180,7 +180,7 @@ struct PlanReviewView: View {
                         ContentUnavailableView(
                             "计划正文为空",
                             systemImage: "doc.text",
-                            description: Text("该 Plannotator 实例暂未返回可渲染的 Markdown 内容。")
+                            description: Text("暂无计划内容，请稍后刷新。")
                         )
                         .padding(.top, PipiSpacing.xLarge)
                     } else {
@@ -269,11 +269,6 @@ struct PlanReviewView: View {
                 .foregroundStyle(PipiColor.textSecondary)
                 .lineLimit(1)
             Spacer()
-            if viewModel.parseDurationMs > 0 {
-                Text("原生渲染 · \(viewModel.parseDurationMs)ms")
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
         }
         .padding(.bottom, PipiSpacing.small)
         .overlay(alignment: .bottom) {
@@ -370,7 +365,7 @@ struct PlanReviewView: View {
         if !isHostOnline,
            let lastSeenAt = appStore.runtimeByHostId[viewModel.target.hostId]?.lastSeenAt {
             let relative = HomeFormatters.relativeTime(timestampMs: lastSeenAt)
-            return "\(hostDisplayName) 上次在线于 \(relative)。请确认电脑端 pipid 正在运行后点击重试。"
+            return "\(hostDisplayName) 上次在线于 \(relative)。请检查电脑连接后重试。"
         }
         return fallback
     }

@@ -253,15 +253,10 @@ struct ChatView: View {
 
     private var headerSubtitle: String {
         var parts = [hostName]
-        if sessionSummary?.isScratchpad == true {
-            parts.append("Scratchpad")
-        }
         if sessionSummary?.mode == .planOnly {
-            parts.append("Plan-Only")
+            parts.append("仅计划")
         }
-        if let percent = sessionSummary?.usage?.percent, percent > 0 {
-            parts.append("上下文 \(Int(percent.rounded()))%")
-        } else if !isHostOnline {
+        if !isHostOnline {
             parts.append("离线")
         }
         return parts.joined(separator: " · ")
@@ -272,9 +267,9 @@ struct ChatView: View {
             HStack(spacing: PipiSpacing.medium) {
                 PipiStatusDot(color: PipiColor.semanticPending, size: 9)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Plan 待审批 · 点击进入审阅")
+                    Text("待审阅")
                         .font(PipiTypography.caption.weight(.semibold))
-                        .foregroundStyle(PipiColor.semanticPending)
+                        .foregroundStyle(PipiColor.textPrimary)
                     Text(review.review.title.isEmpty ? review.projectDisplayName : review.review.title)
                         .font(PipiTypography.caption)
                         .foregroundStyle(PipiColor.textSecondary)
@@ -283,7 +278,7 @@ struct ChatView: View {
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticPending)
+                    .foregroundStyle(PipiColor.textSecondary)
             }
             .padding(.horizontal, PipiSpacing.medium + 2)
             .padding(.vertical, PipiSpacing.small + 2)

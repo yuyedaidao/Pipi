@@ -59,7 +59,7 @@ struct DiffReviewView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .disabled(viewModel.isLoading)
-                .accessibilityLabel("刷新 Diff")
+                .accessibilityLabel("刷新变更")
             }
         }
         .task(id: viewModel.route) {
@@ -136,7 +136,7 @@ struct DiffReviewView: View {
         if viewModel.isLoading, viewModel.snapshot == nil {
             VStack(spacing: PipiSpacing.medium) {
                 ProgressView()
-                Text("正在从 \(hostDisplayName) 拉取 Git Diff…")
+                Text("正在从 \(hostDisplayName) 加载变更…")
                     .font(PipiTypography.secondary)
                     .foregroundStyle(PipiColor.textSecondary)
             }
@@ -211,7 +211,7 @@ struct DiffReviewView: View {
 
     private var headerTitleView: some View {
         VStack(spacing: 2) {
-            Text("代码 Diff 审阅")
+            Text("代码审阅")
                 .font(PipiTypography.secondary.weight(.semibold))
                 .foregroundStyle(PipiColor.textPrimary)
 
@@ -322,7 +322,7 @@ struct DiffReviewView: View {
     private func errorState(_ message: String) -> some View {
         ContentUnavailableView {
             Label(
-                isHostOnline ? "无法拉取 Git Diff" : "宿主机当前离线",
+                isHostOnline ? "无法加载变更" : "宿主机当前离线",
                 systemImage: isHostOnline ? "exclamationmark.triangle" : "wifi.slash"
             )
         } description: {

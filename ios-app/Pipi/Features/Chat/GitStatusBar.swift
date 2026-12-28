@@ -34,7 +34,7 @@ struct GitStatusBar: View {
         HStack(spacing: PipiSpacing.small) {
             Image(systemName: "arrow.triangle.branch")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(status.hasChanges ? PipiColor.accent : PipiColor.textSecondary)
+                .foregroundStyle(PipiColor.textSecondary)
 
             Text(branchLabel)
                 .font(.caption.monospaced().weight(.medium))
@@ -45,7 +45,7 @@ struct GitStatusBar: View {
                 .font(PipiTypography.caption)
                 .foregroundStyle(PipiColor.textSecondary)
 
-            Text(status.hasChanges ? "\(status.changedFiles) 文件" : "无未提交改动")
+            Text(status.hasChanges ? "\(status.changedFiles) 文件" : "无改动")
                 .font(PipiTypography.caption)
                 .foregroundStyle(PipiColor.textSecondary)
                 .lineLimit(1)
@@ -67,12 +67,11 @@ struct GitStatusBar: View {
             }
 
             HStack(spacing: 2) {
-                Text(status.hasChanges ? "审 Diff" : "Diff")
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
             }
             .font(PipiTypography.caption.weight(.semibold))
-            .foregroundStyle(status.hasChanges ? PipiColor.accent : PipiColor.textSecondary)
+            .foregroundStyle(PipiColor.textSecondary)
             .fixedSize()
         }
     }
@@ -86,7 +85,7 @@ struct GitStatusBar: View {
         if status.hasChanges {
             return "Git 分支 \(branchLabel)，\(status.changedFiles) 个改动文件，新增 \(status.additions) 行，删除 \(status.deletions) 行，点击审阅 Diff"
         }
-        return "Git 分支 \(branchLabel)，工作区无未提交改动，点击查看 Diff"
+        return "Git 分支 \(branchLabel)，工作区无改动，点击查看 Diff"
     }
 }
 
