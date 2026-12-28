@@ -25,7 +25,7 @@ struct RemoteDirectoryBrowserSection: View {
                 rootListRows
             }
         } header: {
-            Text(browsingPath == nil ? "白名单项目目录（allowed_roots）" : "远程浏览目录")
+            Text(browsingPath == nil ? "项目目录" : "远程浏览目录")
         } footer: {
             if browsingPath != nil, listing?.truncated == true {
                 Text("当前目录超过 200 个子目录，仅显示前 200 项。")
@@ -38,10 +38,10 @@ struct RemoteDirectoryBrowserSection: View {
 
     private var emptyRootsView: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.small) {
-            Text("尚未同步到可用的白名单目录")
+            Text("暂无可用目录")
                 .font(PipiTypography.secondary.weight(.semibold))
                 .foregroundStyle(PipiColor.textPrimary)
-            Text("请检查宿主机 ~/.config/pipi/config.toml 中的 allowed_roots 配置，或等待主机握手完成。")
+            Text("请确认电脑已连接并允许访问项目目录。")
                 .font(PipiTypography.caption)
                 .foregroundStyle(PipiColor.textSecondary)
         }
@@ -125,7 +125,7 @@ struct RemoteDirectoryBrowserSection: View {
         if isLoading {
             HStack(spacing: PipiSpacing.small) {
                 ProgressView()
-                Text("正在读取宿主机目录…")
+                Text("正在读取目录…")
                     .font(PipiTypography.caption)
                     .foregroundStyle(PipiColor.textSecondary)
             }

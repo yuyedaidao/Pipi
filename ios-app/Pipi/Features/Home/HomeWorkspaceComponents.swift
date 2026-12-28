@@ -68,13 +68,10 @@ struct PendingReviewsBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.small) {
             HStack {
-                Text("待审批与交互 · \(actions.count)")
+                Text("待处理 · \(actions.count)")
                     .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticPending)
-                Spacer()
-                Text(isMultiHost ? "跨主机聚合" : "毫秒直达")
-                    .font(PipiTypography.caption)
                     .foregroundStyle(PipiColor.textSecondary)
+                Spacer()
             }
             .padding(.horizontal, PipiSpacing.xSmall)
 
@@ -106,15 +103,10 @@ struct PendingReviewsBar: View {
         } label: {
             VStack(alignment: .leading, spacing: PipiSpacing.small) {
                 HStack(spacing: PipiSpacing.small) {
+                    PipiStatusDot(color: PipiColor.semanticPending, size: 8)
                     Text("独立审批")
                         .font(PipiTypography.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, PipiSpacing.small)
-                        .padding(.vertical, 3)
-                        .background(
-                            PipiColor.semanticPending,
-                            in: .rect(cornerRadius: PipiRadius.badge, style: .continuous)
-                        )
+                        .foregroundStyle(PipiColor.textPrimary)
 
                     if isMultiHost {
                         Text(item.hostName)
@@ -123,9 +115,6 @@ struct PendingReviewsBar: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Text(item.review.mode.rawValue.uppercased())
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
                 }
 
                 Text(item.review.title.isEmpty ? item.projectDisplayName : item.review.title)
@@ -145,18 +134,18 @@ struct PendingReviewsBar: View {
                             .font(.caption2.weight(.semibold))
                     }
                     .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticPending)
+                    .foregroundStyle(PipiColor.textSecondary)
                 }
             }
             .padding(PipiSpacing.medium + 2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                PipiColor.semanticPending.opacity(0.12),
+                PipiColor.bgSurface,
                 in: .rect(cornerRadius: PipiRadius.card, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.semanticPending.opacity(0.28), lineWidth: 0.75)
+                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.75)
             )
         }
         .buttonStyle(.plain)
@@ -173,9 +162,9 @@ struct PendingReviewsBar: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        Text("Plan 待审批 · \(item.projectDisplayName)")
+                        Text("待审阅 · \(item.projectDisplayName)")
                             .font(PipiTypography.caption.weight(.semibold))
-                            .foregroundStyle(PipiColor.semanticPending)
+                            .foregroundStyle(PipiColor.textSecondary)
                             .lineLimit(1)
                         if isMultiHost {
                             Text("· \(item.hostName)")
@@ -195,7 +184,7 @@ struct PendingReviewsBar: View {
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticPending)
+                    .foregroundStyle(PipiColor.textSecondary)
             }
             .padding(PipiSpacing.medium)
             .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
@@ -214,7 +203,8 @@ struct PendingReviewsBar: View {
             HStack(spacing: PipiSpacing.medium) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        Text("阻塞确认弹窗")
+                        PipiStatusDot(color: PipiColor.semanticPending, size: 8)
+                        Text("待确认")
                             .font(PipiTypography.caption.weight(.semibold))
                             .foregroundStyle(PipiColor.accent)
                         if isMultiHost {
@@ -233,12 +223,9 @@ struct PendingReviewsBar: View {
 
                 Spacer()
 
-                Text("处理")
-                    .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.accent)
-                    .padding(.horizontal, PipiSpacing.medium)
-                    .padding(.vertical, 5)
-                    .background(PipiColor.accent.opacity(0.14), in: Capsule())
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PipiColor.textSecondary)
             }
             .padding(PipiSpacing.medium)
             .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
@@ -332,7 +319,7 @@ struct SessionRowCard: View {
                         badge("终端同步", color: PipiColor.accent)
                     }
                     if item.summary.mode == .planOnly {
-                        badge("Plan-Only", color: PipiColor.semanticSuccess)
+                        badge("仅计划", color: PipiColor.semanticSuccess)
                     }
                     if item.hasPendingReview {
                         badge("待审", color: PipiColor.semanticPending)
@@ -414,7 +401,7 @@ struct SessionRowCard: View {
         if !item.summary.title.isEmpty {
             return item.summary.title
         }
-        return "会话已就绪，点击进入流式对话。"
+        return "暂无消息"
     }
 
     private func badge(_ text: String, color: Color) -> some View {

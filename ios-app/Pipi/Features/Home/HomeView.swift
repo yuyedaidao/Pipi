@@ -11,7 +11,7 @@ struct HomeView: View {
     @State private var isShowingScanner = false
     @State private var scannerIsPresented = false
     @State private var scannedPairing: PairingRequest?
-    @State private var createSheetPreset: CreateSessionPreset?
+    @State private var showCreateSheet = false
     @State private var collapsedGroupIds: Set<String> = []
 
     var body: some View {
@@ -74,27 +74,27 @@ struct HomeView: View {
                 if let scannedPairing { appStore.pendingPairing = scannedPairing }
                 scannedPairing = nil
                 scannerIsPresented = false
+            },
+            content: {
+                QRScannerView { request in
+                    scannedPairing = request
+                    isShowingScanner = false
+                }
             }
-        ) {
-            QRScannerView { request in
-                scannedPairing = request
-                isShowingScanner = false
-            }
-        }
+        )
         .sheet(item: pendingPairBinding) { request in
             PairConfirmSheet(request: request) {
                 appStore.pendingPairing = nil
             }
         }
-        .sheet(item: $createSheetPreset) { preset in
+        .sheet(isPresented: $showCreateSheet) {
             CreateSessionSheet(
-                preset: preset,
                 onOpenHosts: {
-                    createSheetPreset = nil
+                    showCreateSheet = false
                     navigationPath.append(AppRoute.hosts)
                 },
                 onCreated: { key in
-                    createSheetPreset = nil
+                    showCreateSheet = false
                     navigationPath.append(AppRoute.chat(key))
                 }
             )
@@ -117,10 +117,10 @@ struct HomeView: View {
         } message: { prompt in
             if let lastSeenAt = prompt.lastSeenAt {
                 Text(
-                    "\(prompt.hostName) 上次在线于 \(HomeFormatters.relativeTime(timestampMs: lastSeenAt))，请确认电脑端 pipid 正在运行后重试。"
+                    "\(prompt.hostName) 上次在线于 \(HomeFormatters.relativeTime(timestampMs: lastSeenAt))，请检查电脑连接后重试。"
                 )
             } else {
-                Text("\(prompt.hostName) 当前离线，请确认电脑端 pipid 正在运行后重试。")
+                Text("\(prompt.hostName) 当前离线，请检查电脑连接后重试。")
             }
         }
         .alert("提示", isPresented: alertPresentedBinding) {
@@ -201,17 +201,6 @@ struct HomeView: View {
 
     private var sessionsSection: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-            HStack {
-                Text("会话列表 · \(appStore.visibleSessions.count)")
-                    .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
-                Spacer()
-                Text("按项目分组")
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-            .padding(.horizontal, PipiSpacing.xSmall)
-
             if appStore.isMultiHost {
                 HostFilterChips(
                     hosts: appStore.hosts,
@@ -235,13 +224,6 @@ struct HomeView: View {
                             hasDraft: { appStore.hasDraft(for: $0) },
                             onToggleCollapse: {
                                 toggleGroupCollapsed(group.id)
-                            },
-                            onQuickCreate: {
-                                createSheetPreset = CreateSessionPreset(
-                                    hostId: group.hostId,
-                                    initialCwd: group.cwd,
-                                    isScratchpad: group.isScratchpad
-                                )
                             },
                             onSelectSession: { key in
                                 navigationPath.append(AppRoute.chat(key))
@@ -272,8 +254,8 @@ struct HomeView: View {
             }
             Text(
                 appStore.onlineHostCount > 0
-                    ? "点击右下角「新建任务」在宿主机白名单目录下启动托管会话，或在电脑终端运行 pi 自动同步。"
-                    : "当前暂无在线主机，确认电脑端 pipid 在线后下拉刷新即可同步会话。"
+                    ? "点右下角的加号开始任务。"
+                    : "暂无在线主机，请检查电脑连接后刷新。"
             )
             .font(PipiTypography.secondary)
             .foregroundStyle(PipiColor.textSecondary)
@@ -290,17 +272,15 @@ struct HomeView: View {
 
     private var newTaskFloatingButton: some View {
         Button {
-            createSheetPreset = CreateSessionPreset()
+            showCreateSheet = true
         } label: {
-            Label("新建任务", systemImage: "plus")
-                .font(PipiTypography.secondary.weight(.semibold))
-                .foregroundStyle(PipiColor.accent)
-                .padding(.horizontal, PipiSpacing.large)
-                .frame(height: 46)
-                .pipiGlass(in: Capsule(), interactive: true)
+            Image(systemName: "plus")
+                .font(.title2.weight(.medium))
+                .pipiActionCircle(diameter: 50, fill: .primary, ink: PipiColor.bgCanvas)
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("新建托管任务")
+        .accessibilityLabel("新建任务")
     }
 
     private var hostsIndicatorColor: Color {
@@ -316,9 +296,9 @@ struct HomeView: View {
     private var subtitleSummaryText: String {
         if appStore.hosts.count == 1, let single = appStore.hosts.first {
             let status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
-            return "\(single.hostName) · \(status) · E2EE"
+            return "\(single.hostName) · \(status)"
         }
-        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线 · E2EE"
+        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线"
     }
 
     private func showScanner() {
@@ -379,7 +359,7 @@ struct EmptyOnboardingView: View {
                     .font(PipiTypography.heading1)
                     .foregroundStyle(PipiColor.textPrimary)
 
-                Text("通过端到端加密通道，在手机上随时审批计划与远程操控本地 Agent。")
+                Text("在手机上查看任务、发送消息和审阅计划。")
                     .font(PipiTypography.secondary)
                     .foregroundStyle(PipiColor.textSecondary)
                     .multilineTextAlignment(.center)

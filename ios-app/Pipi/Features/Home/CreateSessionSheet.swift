@@ -3,26 +3,11 @@ import PipiRuntime
 import PipiStorage
 import SwiftUI
 
-/// 预设新建任务参数（用于从首页项目分组 header 的 `+` 一键创建同项目/随手聊会话）。
-struct CreateSessionPreset: Identifiable, Equatable {
-    let id = UUID()
-    let hostId: String?
-    let initialCwd: String?
-    let isScratchpad: Bool
-
-    init(hostId: String? = nil, initialCwd: String? = nil, isScratchpad: Bool = false) {
-        self.hostId = hostId
-        self.initialCwd = initialCwd
-        self.isScratchpad = isScratchpad
-    }
-}
-
-/// 新建托管任务 Sheet（支持多机动态切换在线主机、项目目录远程浏览与 Scratchpad 随手聊模式）。
+/// 新建任务 Sheet（支持多机动态切换在线主机、项目目录远程浏览与 Scratchpad 随手聊模式）。
 struct CreateSessionSheet: View {
     @Environment(AppStore.self) private var appStore
     @Environment(\.dismiss) private var dismiss
 
-    let preset: CreateSessionPreset?
     let onOpenHosts: () -> Void
     let onCreated: (SessionKey) -> Void
 
@@ -40,11 +25,9 @@ struct CreateSessionSheet: View {
     @State private var errorMessage: String?
 
     init(
-        preset: CreateSessionPreset? = nil,
         onOpenHosts: @escaping () -> Void,
         onCreated: @escaping (SessionKey) -> Void
     ) {
-        self.preset = preset
         self.onOpenHosts = onOpenHosts
         self.onCreated = onCreated
     }
@@ -58,7 +41,7 @@ struct CreateSessionSheet: View {
                     formContent
                 }
             }
-            .navigationTitle("新建托管任务")
+            .navigationTitle("新建任务")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -103,7 +86,7 @@ struct CreateSessionSheet: View {
             ContentUnavailableView {
                 Label("暂无在线主机", systemImage: "wifi.slash")
             } description: {
-                Text("请确认电脑已开机且 pipid 正在运行，然后前往主机管理触发重连。")
+                Text("请检查电脑连接后重试。")
             } actions: {
                 Button("查看主机状态", action: onOpenHosts)
                     .buttonStyle(.borderedProminent)
@@ -173,15 +156,13 @@ struct CreateSessionSheet: View {
             Section {
                 Toggle(isOn: $isPlanOnly) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Plan-Only 安全模式")
-                        Text("仅只读分析代码并输出计划，禁止改文件与执行命令")
+                        Text("只生成计划")
+                        Text("不修改文件或执行命令")
                             .font(PipiTypography.caption)
                             .foregroundStyle(PipiColor.textSecondary)
                     }
                 }
                 .disabled(isCreating)
-            } footer: {
-                Text("默认值跟随「设置 → 审批与交互习惯」。")
             }
 
             if let errorMessage {
@@ -223,10 +204,10 @@ struct CreateSessionSheet: View {
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("无项目临时会话（Scratchpad）")
+                    Text("随手聊")
                         .font(PipiTypography.secondary.weight(.semibold))
                         .foregroundStyle(PipiColor.textPrimary)
-                    Text("宿主机将分配独立隔离的临时目录，不读取任何项目仓库上下文，适合头脑风暴、方案讨论与快速问答。")
+                    Text("使用独立临时目录，不关联项目。")
                         .font(PipiTypography.caption)
                         .foregroundStyle(PipiColor.textSecondary)
                         .lineSpacing(3)
@@ -237,28 +218,16 @@ struct CreateSessionSheet: View {
     }
 
     private func syncInitialSelection() {
-        if let presetHostId = preset?.hostId,
-           onlineHosts.contains(where: { $0.hostId == presetHostId }) {
-            selectedHostId = presetHostId
-        } else if let filterId = appStore.selectedHostFilterId,
+        if let filterId = appStore.selectedHostFilterId,
                   onlineHosts.contains(where: { $0.hostId == filterId }) {
             selectedHostId = filterId
         } else if let first = onlineHosts.first {
             selectedHostId = first.hostId
         }
 
-        isScratchpad = preset?.isScratchpad ?? false
         isPlanOnly = appStore.preferences.defaultPlanOnly
 
-        if let initialCwd = preset?.initialCwd, !initialCwd.isEmpty {
-            selectedPath = initialCwd
-            if !availableRoots.contains(initialCwd) {
-                browsingPath = initialCwd
-                loadDirectory(path: initialCwd)
-            }
-        } else {
-            selectedPath = availableRoots.first ?? ""
-        }
+        selectedPath = availableRoots.first ?? ""
     }
 
     private func resetBrowserAndSyncRoot() {

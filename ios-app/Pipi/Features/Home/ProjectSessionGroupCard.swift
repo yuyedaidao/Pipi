@@ -4,7 +4,7 @@ import SwiftUI
 
 /// 首页项目分组卡片（对标 Codex / Antigravity，对齐 `docs/ios-design.md §2.6` 与交互原型 v3）。
 ///
-/// 采用纯净语义底色（不使用 Liquid Glass），头部支持折叠/展开与一键在该项目/随手聊下新建任务。
+/// 采用纯净语义底色（不使用 Liquid Glass），头部支持折叠/展开。
 struct ProjectSessionGroupCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -13,7 +13,6 @@ struct ProjectSessionGroupCard: View {
     let showHostTag: Bool
     let hasDraft: (SessionKey) -> Bool
     let onToggleCollapse: () -> Void
-    let onQuickCreate: () -> Void
     let onSelectSession: (SessionKey) -> Void
 
     var body: some View {
@@ -50,7 +49,7 @@ struct ProjectSessionGroupCard: View {
                 HStack(spacing: PipiSpacing.small) {
                     Image(systemName: group.isScratchpad ? "sparkles" : "folder.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(group.isScratchpad ? PipiColor.accent : PipiColor.textSecondary)
+                        .foregroundStyle(PipiColor.textSecondary)
 
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 6) {
@@ -90,16 +89,6 @@ struct ProjectSessionGroupCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Button(action: onQuickCreate) {
-                Image(systemName: "plus")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.accent)
-                    .frame(width: 28, height: 28)
-                    .background(PipiColor.accent.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(group.isScratchpad ? "新建随手聊" : "在 \(group.projectName) 新建会话")
         }
         .padding(.horizontal, PipiSpacing.xSmall)
     }
@@ -111,6 +100,8 @@ struct ProjectSessionGroupCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: PipiSpacing.small) {
                     PipiStatusDot(color: stateColor(item.summary.state), size: 8)
+                        .accessibilityElement()
+                        .accessibilityLabel(stateLabel(item.summary.state))
 
                     Text(rowTitle(item))
                         .font(PipiTypography.secondary.weight(.semibold))
@@ -149,19 +140,19 @@ struct ProjectSessionGroupCard: View {
     @ViewBuilder
     private func rowBadges(_ item: WorkspaceSessionItem) -> some View {
         if item.summary.source == .terminal {
-            badge("终端同步", color: PipiColor.accent)
+            badge("终端同步")
         }
         if item.summary.mode == .planOnly {
-            badge("Plan-Only", color: PipiColor.semanticSuccess)
+            badge("仅计划")
         }
         if item.hasPendingReview {
-            badge("待审", color: PipiColor.semanticPending)
+            badge("待审")
         }
         if item.hasPendingUIRequest {
-            badge("待确认", color: PipiColor.accent)
+            badge("待确认")
         }
         if hasDraft(item.key) {
-            badge("草稿", color: PipiColor.semanticPending)
+            badge("草稿")
         }
     }
 
@@ -179,14 +170,11 @@ struct ProjectSessionGroupCard: View {
             )
     }
 
-    private func badge(_ text: String, color: Color) -> some View {
+    private func badge(_ text: String) -> some View {
         Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
-            .fixedSize()
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.14), in: .rect(cornerRadius: 6, style: .continuous))
+            .font(.caption2)
+            .foregroundStyle(PipiColor.textSecondary)
+            .lineLimit(1)
     }
 
     private func rowTitle(_ item: WorkspaceSessionItem) -> String {
@@ -208,7 +196,18 @@ struct ProjectSessionGroupCard: View {
         if !title.isEmpty, title != rowTitle(item) {
             return title
         }
-        return "会话已就绪，点击进入流式对话。"
+        return "暂无消息"
+    }
+
+    private func stateLabel(_ state: SessionState) -> String {
+        switch state {
+        case .running: "运行中"
+        case .waitingReview: "待审阅"
+        case .waitingUI: "待确认"
+        case .idle: "空闲"
+        case .error: "异常"
+        case .closed: "已关闭"
+        }
     }
 
     private func stateColor(_ state: SessionState) -> Color {
@@ -218,7 +217,7 @@ struct ProjectSessionGroupCard: View {
         case .waitingReview, .waitingUI:
             return PipiColor.semanticPending
         case .idle:
-            return PipiColor.semanticSuccess
+            return PipiColor.textSecondary
         case .error:
             return PipiColor.semanticDanger
         case .closed:
