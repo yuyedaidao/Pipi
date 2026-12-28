@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -160,6 +161,129 @@ func quoteSystemdArg(arg string) string {
 	return `"` + escaped + `"`
 }
 
+// parseLaunchdPlistBinaryPath 从 launchd plist 内容中提取 ProgramArguments 的首个可执行文件路径。
+func parseLaunchdPlistBinaryPath(content string) string {
+	dec := xml.NewDecoder(strings.NewReader(content))
+	awaitArray := false
+	inArray := false
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "key":
+				var keyName string
+				if decErr := dec.DecodeElement(&keyName, &t); decErr != nil {
+					return ""
+				}
+				awaitArray = strings.TrimSpace(keyName) == "ProgramArguments"
+			case "array":
+				if awaitArray {
+					inArray = true
+					awaitArray = false
+				}
+			case "string":
+				if inArray {
+					var binPath string
+					if decErr := dec.DecodeElement(&binPath, &t); decErr != nil {
+						return ""
+					}
+					return strings.TrimSpace(binPath)
+				}
+				awaitArray = false
+			default:
+				if awaitArray {
+					awaitArray = false
+				}
+			}
+		case xml.EndElement:
+			if inArray && t.Name.Local == "array" {
+				return ""
+			}
+		}
+	}
+}
+
+// parseSystemdUnitBinaryPath 从 systemd unit 文件的 [Service] 段解析 ExecStart 的首个可执行文件路径。
+func parseSystemdUnitBinaryPath(content string) string {
+	inServiceSection := false
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inServiceSection = strings.EqualFold(line, "[Service]")
+			continue
+		}
+		if !inServiceSection {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "ExecStart" {
+			continue
+		}
+		if parsed := parseFirstSystemdArg(val); parsed != "" {
+			return parsed
+		}
+	}
+	return ""
+}
+
+// parseFirstSystemdArg 提取 ExecStart 右侧的第一个参数（支持双引号与反斜杠转义）。
+func parseFirstSystemdArg(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if s[0] == '"' {
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			ch := s[i]
+			if escaped {
+				b.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				return strings.TrimSpace(b.String())
+			}
+			b.WriteByte(ch)
+		}
+		return strings.TrimSpace(b.String())
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// resolveConfiguredBinaryPath 读取已安装服务文件中实际记录的 binaryPath；若文件缺失或解析失败则回退到 fallback。
+func resolveConfiguredBinaryPath(serviceFile string, parser func(string) string, fallback string) string {
+	raw, err := os.ReadFile(serviceFile) // #nosec G304 -- serviceFile 来自用户 HOME 下受控固定路径
+	if err != nil {
+		return fallback
+	}
+	parsed := strings.TrimSpace(parser(string(raw)))
+	if parsed == "" {
+		return fallback
+	}
+	if resolved, symErr := filepath.EvalSymlinks(parsed); symErr == nil {
+		return resolved
+	}
+	return filepath.Clean(parsed)
+}
+
 func runDarwinService(ctx context.Context, action, home, execPath, configPath string, jsonOutput bool, stdout, stderr io.Writer) int {
 	plistPath := filepath.Join(home, "Library", "LaunchAgents", launchdPlistName)
 	logPath := filepath.Join(home, "Library", "Logs", "pipid.log")
@@ -170,7 +294,9 @@ func runDarwinService(ctx context.Context, action, home, execPath, configPath st
 		_, statErr := os.Stat(plistPath)
 		installed := statErr == nil
 		running := false
+		configuredBin := execPath
 		if installed {
+			configuredBin = resolveConfiguredBinaryPath(plistPath, parseLaunchdPlistBinaryPath, execPath)
 			cmd := exec.CommandContext(ctx, "launchctl", "print", serviceTarget) // #nosec G204 -- fixed launchctl subcommand with numeric uid domain
 			if out, runErr := cmd.CombinedOutput(); runErr == nil && strings.Contains(string(out), "state = running") {
 				running = true
@@ -181,7 +307,7 @@ func runDarwinService(ctx context.Context, action, home, execPath, configPath st
 			Running:     running,
 			Platform:    "darwin",
 			ServicePath: plistPath,
-			BinaryPath:  execPath,
+			BinaryPath:  configuredBin,
 		}
 	}
 
@@ -237,7 +363,9 @@ func runLinuxService(ctx context.Context, action, home, execPath, configPath str
 		_, statErr := os.Stat(unitPath)
 		installed := statErr == nil
 		running := false
+		configuredBin := execPath
 		if installed {
+			configuredBin = resolveConfiguredBinaryPath(unitPath, parseSystemdUnitBinaryPath, execPath)
 			cmd := exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", systemdServiceName) // #nosec G204 -- fixed systemctl args
 			if err := cmd.Run(); err == nil {
 				running = true
@@ -248,7 +376,7 @@ func runLinuxService(ctx context.Context, action, home, execPath, configPath str
 			Running:     running,
 			Platform:    "linux",
 			ServicePath: unitPath,
-			BinaryPath:  execPath,
+			BinaryPath:  configuredBin,
 		}
 	}
 

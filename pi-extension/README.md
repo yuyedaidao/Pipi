@@ -14,7 +14,9 @@ Start `pi` in any project directory and run:
 /pipi pair
 ```
 
-On first run, `pi-pipi` automatically downloads the matching `pipid` static binary (`darwin/arm64`, `linux/amd64`, `linux/arm64`) from GitHub Releases, verifies its `SHA256SUMS` digest before installing to `~/.local/share/pipi/bin/pipid`, records the current directory in `allowed_roots`, and renders a compact **51×26** QR overlay (`pipi://p/<base64url>`).
+On first run of any `/pipi` command (including `/pipi pair` and `/pipi status`), `pi-pipi` automatically downloads and version-locks the matching `pipid` static binary (`darwin/arm64`, `linux/amd64`, `linux/arm64`) from GitHub Releases, verifies its `SHA256SUMS` digest before atomically installing to `~/.local/share/pipi/bin/pipid`, and automatically hot-reloads any existing `launchd`/`systemd` service or running background daemon upon upgrade. When offline or when a release asset is unavailable, it falls back only to locally installed `pipid` binaries that pass capability checks (`service` and `config` subcommands), avoiding breakage from outdated binaries in `~/.local/bin` or `PATH`.
+
+When running `/pipi pair`, it also initializes `~/.config/pipi/config.toml` automatically, records the current directory in `allowed_roots`, and renders a compact **51×26** QR overlay (`pipi://p/<base64url>`).
 
 After the first successful pairing, it asks once whether to install the `launchd`/`systemd --user` background service so your iPhone can connect even when `pi` is closed. If declined, `pipid` is auto-started detached when `pi` opens.
 

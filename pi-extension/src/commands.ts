@@ -220,21 +220,59 @@ async function handlePair(
 }
 
 async function handleStatus(ctx: PiCommandContext, manager: DaemonManager): Promise<void> {
-  const existing = manager.findExistingBinary();
-  if (!existing) {
+  const onProgress = (m: string): void => notify(ctx, m, "info");
+  const bin =
+    typeof manager.resolveBinary === "function"
+      ? await manager.resolveBinary(onProgress)
+      : manager.findExistingBinary();
+  if (!bin) {
     notify(ctx, "pipid is not installed yet. Run /pipi pair to download and set up automatically.", "info");
     return;
   }
-  const [doctor, service] = await Promise.all([
-    manager.runDoctor(false).catch(() => manager.runDoctor(true)),
-    manager.runService("status"),
+
+  const [probe, doctor, service] = await Promise.all([
+    typeof manager.probeBinary === "function" ? manager.probeBinary(bin) : Promise.resolve(null),
+    manager.runDoctor(false, onProgress).catch(() => manager.runDoctor(true, onProgress)),
+    manager.runService("status", onProgress),
   ]);
+
+  // 全新安装尚未执行 /pipi pair 时，config.toml 尚未生成：给出友好初始化引导而非生硬红字报错。
+  const configCheck = doctor.checks.find((c) => c.name === "config");
+  const isPaired = typeof manager.isPaired === "function" ? manager.isPaired() : true;
+  const hasConfig = typeof manager.hasConfigFile === "function" ? manager.hasConfigFile() : true;
+  const isUninitialized =
+    !doctor.ok &&
+    !isPaired &&
+    !hasConfig &&
+    configCheck?.status === "FAIL" &&
+    /no such file|not found|does not exist/i.test(configCheck.detail);
+
+  const versionLabel = probe?.rawVersion ?? (probe?.version ? `v${probe.version}` : "unknown");
+  const serviceState = service.running
+    ? "running"
+    : service.installed
+      ? "stopped (installed)"
+      : "not installed";
+
+  if (isUninitialized) {
+    const lines = [
+      "Pipi Status: ready (not paired yet)",
+      `Version: ${versionLabel}`,
+      `Binary:  ${bin}`,
+      `Service: ${serviceState} (${service.platform})`,
+      "Hint:    尚未完成首次配对初始化，运行 `/pipi pair`（或在 `/pipi` 菜单选择「配对手机」）即可自动初始化配置并生成配对二维码。",
+    ];
+    notify(ctx, lines.join("\n"), "info");
+    return;
+  }
+
   const lines = [
     `Pipi Status: ${doctor.ok ? "healthy" : "issues detected"}`,
-    `Binary:  ${existing}`,
+    `Version: ${versionLabel}`,
+    `Binary:  ${bin}`,
     `Relay:   ${doctor.relayUrl ?? "unknown"}`,
     `Devices: ${doctor.pairedDevices}`,
-    `Service: ${service.running ? "running" : service.installed ? "stopped (installed)" : "not installed"} (${service.platform})`,
+    `Service: ${serviceState} (${service.platform})`,
   ];
   const plannotatorCheck = doctor.checks.find(
     (c) => c.name === "plannotator" || c.name === "plannotator_binary",
@@ -251,7 +289,7 @@ async function handleStatus(ctx: PiCommandContext, manager: DaemonManager): Prom
 }
 
 async function handleDevices(ctx: PiCommandContext, manager: DaemonManager): Promise<void> {
-  const devices = await manager.runDevicesList(false);
+  const devices = await manager.runDevicesList(false, (m) => notify(ctx, m, "info"));
   if (devices.length === 0) {
     notify(ctx, "No paired iOS devices. Run /pipi pair to pair one.", "info");
     return;
@@ -270,24 +308,24 @@ async function handleService(args: string[], ctx: PiCommandContext, manager: Dae
     notify(ctx, "Usage: /pipi service [install|uninstall|restart|status]", "warning");
     return;
   }
-  const report = await manager.runService(raw as ServiceAction);
+  const report = await manager.runService(raw as ServiceAction, (m) => notify(ctx, m, "info"));
   const state = report.running ? "running" : report.installed ? "stopped" : "not installed";
-  notify(ctx, `pipid service (${report.platform}): ${state}\nPath: ${report.servicePath}`, "info");
+  notify(ctx, `pipid service (${report.platform}): ${state}\nPath: ${report.servicePath}\nBinary: ${report.binaryPath}`, "info");
 }
 
 async function handleAllow(args: string[], ctx: PiCommandContext, manager: DaemonManager): Promise<void> {
   const target = args[0] ?? ctx.cwd ?? ctx.sessionManager?.getCwd?.() ?? process.cwd();
-  const report = await manager.runConfigAllow(target);
+  const report = await manager.runConfigAllow(target, (m) => notify(ctx, m, "info"));
   notify(ctx, `Allowed roots updated (${report.allowedRoots.length}): ${report.allowedRoots.join(", ")}`, "info");
 }
 
 async function handleRelay(args: string[], ctx: PiCommandContext, manager: DaemonManager): Promise<void> {
   if (args.length === 0) {
-    const cfg = await manager.runConfigShow();
+    const cfg = await manager.runConfigShow((m) => notify(ctx, m, "info"));
     notify(ctx, `Current relay URL: ${cfg.relayUrl}`, "info");
     return;
   }
-  const report = await manager.runConfigSetRelay(args[0]);
+  const report = await manager.runConfigSetRelay(args[0], (m) => notify(ctx, m, "info"));
   notify(ctx, `Relay URL updated: ${report.relayUrl}`, "info");
 }
 

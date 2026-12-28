@@ -43,6 +43,25 @@
 
 ## 3. Session Handoff Log
 
+### 2026-12-28 — `pi-pipi` 托管 `pipid` 版本锁定、热重载与零配置开箱体验彻底修复
+
+- **Completed**:
+  - **Go 守护进程（`daemon/`）**：
+    - [service.go](../daemon/cmd/pipid/service.go)：新增 `parseLaunchdPlistBinaryPath`（基于 `encoding/xml`）与 `parseSystemdUnitBinaryPath`（支持带引号/转义 `ExecStart`），修复 `pipid service status --json` 在服务已安装时返回真实 plist/unit 中配置的 `binaryPath`（而非调用方自身 `execPath`），使扩展能精准发现历史服务路径漂移。
+    - [config.go](../daemon/internal/config/config.go) & [start.go](../daemon/cmd/pipid/start.go)：`DefaultConfig` 优先通过 `exec.LookPath("pi")` / `exec.LookPath("plannotator")` 探测真实可执行路径；`pipid start` 新增 `resolvePiBinary` 在配置路径失效时自动回退 `PATH` 中的 `pi`，确保 Homebrew/npm/nvm 环境下零配置配对后可直接远程新建会话。
+    - [main_test.go](../daemon/cmd/pipid/main_test.go)：新增 `TestParseServiceBinaryPaths`、`TestServiceStatusReadsConfiguredBinaryPath`、`TestResolvePiBinaryFallback`。
+  - **TypeScript 扩展（`pi-extension/`）**：
+    - [daemon-manager.ts](../pi-extension/src/daemon-manager.ts)：
+      - `PIPI_PACKAGE_VERSION` 改为运行期从 `package.json` 单一事实源读取；新增 `parsePipidVersion`、`hasRequiredSubcommands`（校验 `service`/`config`）与带 `(mtimeMs, size)` 缓存的 `probeBinary`。
+      - `resolveBinary()` 改为**托管优先 + 版本锁定 + 并发去重（`inFlightResolve`）**：除显式 `PIPI_DAEMON_BIN` 外，优先校验并自动同步 `~/.local/share/pipi/bin/pipid` 至扩展对应版本；升级完成后自动热重载已安装 `launchd`/`systemd` 服务或重启运行中的 detached 进程（未安装且未运行时不打扰）；托管版已最新时自动巡检并迁移指向旧路径的系统服务；离线/下载失败时仅回退至通过能力探针的兼容本地版本，彻底杜绝旧版 `~/.local/bin/pipid` 引发 `unknown subcommand "service"`。
+    - [commands.ts](../pi-extension/src/commands.ts)、[menu.ts](../pi-extension/src/menu.ts)、[index.ts](../pi-extension/src/index.ts)、[README.md](../pi-extension/README.md)：`/pipi status` 纳入统一按需就绪流程、展示 `Version` 与服务 `Binary` 路径，并在全新安装未配对时输出友好初始化引导而非 `[FAIL] config`。
+    - [daemon-manager.test.ts](../pi-extension/test/daemon-manager.test.ts)、[commands.test.ts](../pi-extension/test/commands.test.ts)、[menu.test.ts](../pi-extension/test/menu.test.ts)、[plannotator-bridge.test.ts](../pi-extension/test/plannotator-bridge.test.ts)：补齐版本锁定、旧版拦截、热重载、路径漂移自愈、并发去重、离线回退与未配对状态引导等单元测试（共 27 项）。
+- **Verification**:
+  - 本机实测（保留旧版 `/Users/wyq/.local/bin/pipid` `f75ed06-dirty` 现场）：执行 `/pipi status` 自动下载校验 `pipid v0.2.2` 至 `~/.local/share/pipi/bin/pipid`、热重启后台进程并正常输出 `Pipi Status: healthy`。
+  - 全仓 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH" && make verify` **100% 全绿**（`[base]` 通过、`relay` & `daemon` `-race` + `golangci-lint` `0 issues`、`pi-extension` `27/27` PASS、`ios-app` SwiftLint / Swift Testing / Simulator `Build Succeeded`）。
+- **Next Session Notes**:
+  - 下次发布 `pi-pipi`（如打 tag `v0.2.3`）后，所有通过 `pi install npm:pi-pipi` / `pi update` 安装的用户都将自动享受托管版版本锁定、无缝热升级与零配置开箱体验。
+
 ### 2026-12-27 — `@plannotator/pi-extension` 原生事件总线直连与双源审阅发现（`M3-02` 增量强化）
 
 - **Completed**:

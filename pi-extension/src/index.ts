@@ -26,7 +26,16 @@ export {
   resolveBridgeConfig,
 } from "./bridge-client.js";
 export { getPipiArgumentCompletions, handlePipiCommand, registerPipiCommands } from "./commands.js";
-export { DEFAULT_RELAY_URL, DaemonManager, parseSha256Sums } from "./daemon-manager.js";
+export {
+  DEFAULT_RELAY_URL,
+  DaemonManager,
+  PIPI_PACKAGE_VERSION,
+  REQUIRED_PIPID_SUBCOMMANDS,
+  hasRequiredSubcommands,
+  loadPackageVersion,
+  parsePipidVersion,
+  parseSha256Sums,
+} from "./daemon-manager.js";
 export { runPipiInteractiveMenu } from "./menu.js";
 export { runPairWithOverlay } from "./pair-overlay.js";
 export {

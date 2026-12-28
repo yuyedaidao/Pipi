@@ -14,6 +14,15 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");
 
+if (args[0] === "version") {
+  console.log("pipid v0.2.2");
+  process.exit(0);
+}
+if (args[0] === "--help" || args[0] === "help") {
+  console.log("Commands:\\n  start  Start\\n  pair  Pair\\n  devices  Devices\\n  service  Service\\n  config  Config\\n  doctor  Doctor\\n  version  Version");
+  process.exit(0);
+}
+
 if (args[0] === "config" && args[1] === "show") {
   console.log(JSON.stringify({
     configPath: "/tmp/config.toml",

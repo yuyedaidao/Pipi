@@ -281,7 +281,17 @@ describe("PlannotatorEventBridge & Lightweight RPC forwarding", () => {
   it("/pipi status explicitly displays matched Plannotator PASS source", async () => {
     const notifications: string[] = [];
     const fakeManager = {
-      findExistingBinary: () => "/Users/wyq/.local/bin/pipid",
+      findExistingBinary: () => "/Users/wyq/.local/share/pipi/bin/pipid",
+      resolveBinary: async () => "/Users/wyq/.local/share/pipi/bin/pipid",
+      probeBinary: async () => ({
+        path: "/Users/wyq/.local/share/pipi/bin/pipid",
+        version: "0.2.2",
+        rawVersion: "v0.2.2",
+        compatible: true,
+        missingSubcommands: [],
+      }),
+      isPaired: () => true,
+      hasConfigFile: () => true,
       runDoctor: async () => ({
         ok: true,
         relayUrl: "https://relay.pipi.896745231.xyz",

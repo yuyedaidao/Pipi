@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -101,8 +102,15 @@ func DefaultConfig(configDir string) (Config, error) {
 		defaultRoot = wd
 	}
 
+	// 优先从当前 PATH 探测真实 pi 路径，避免 Homebrew/npm/nvm 环境下写死 ~/.local/bin/pi 导致远程新建会话失败。
 	piBin := filepath.Join(home, ".local", "bin", "pi")
+	if lookedUp, lookErr := exec.LookPath("pi"); lookErr == nil && strings.TrimSpace(lookedUp) != "" {
+		piBin = lookedUp
+	}
 	planBin := filepath.Join(home, ".local", "bin", "plannotator")
+	if lookedUp, lookErr := exec.LookPath("plannotator"); lookErr == nil && strings.TrimSpace(lookedUp) != "" {
+		planBin = lookedUp
+	}
 
 	return Config{
 		Host: HostConfig{

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -122,8 +124,9 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Logger:    logger,
 	})
 
+	piBinary := resolvePiBinary(cfg.Paths.PiBinary, logger)
 	provider := agent.NewPiRPCProvider(agent.PiRPCOptions{
-		PiBinary:     cfg.Paths.PiBinary,
+		PiBinary:     piBinary,
 		AllowedRoots: cfg.Paths.AllowedRoots,
 		Logger:       logger,
 	})
@@ -346,4 +349,22 @@ func parseLogLevel(raw string) (slog.Level, error) {
 	default:
 		return slog.LevelInfo, fmt.Errorf("invalid --log-level %q (expected debug|info|warn|error)", raw)
 	}
+}
+
+// resolvePiBinary 优先校验配置中的 pi_binary 是否可执行；若文件不存在（如早期默认配置残留 ~/.local/bin/pi），
+// 自动兜底从 PATH 查找真实 pi 可执行文件，确保远程新建会话零配置开箱可用。
+func resolvePiBinary(configured string, logger *slog.Logger) string {
+	trimmed := strings.TrimSpace(configured)
+	if trimmed != "" {
+		if info, err := os.Stat(trimmed); err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0 {
+			return trimmed
+		}
+	}
+	if lookedUp, err := exec.LookPath("pi"); err == nil && strings.TrimSpace(lookedUp) != "" {
+		if logger != nil && trimmed != "" && lookedUp != trimmed {
+			logger.Info("resolved pi binary from PATH fallback", "configured", trimmed, "resolved", lookedUp)
+		}
+		return lookedUp
+	}
+	return trimmed
 }

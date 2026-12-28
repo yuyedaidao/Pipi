@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -796,4 +797,115 @@ func decodePairCodeForTest(t *testing.T, link string) string {
 		t.Fatalf("DecodeCompactPairingLink: %v", err)
 	}
 	return payload.PairCode
+}
+
+func TestParseServiceBinaryPaths(t *testing.T) {
+	t.Run("launchd plist standard and escaped paths", func(t *testing.T) {
+		plist := renderLaunchdPlist("/Users/alice/.local/share/pipi/bin/pipid", "/tmp/pipid.log", "/usr/bin:/bin", "/tmp/cfg.toml")
+		if got := parseLaunchdPlistBinaryPath(plist); got != "/Users/alice/.local/share/pipi/bin/pipid" {
+			t.Fatalf("unexpected plist binaryPath: got %q", got)
+		}
+
+		escapedPlist := renderLaunchdPlist("/Users/alice/My Apps & Tools/pipid", "/tmp/pipid.log", "/usr/bin:/bin", "")
+		if got := parseLaunchdPlistBinaryPath(escapedPlist); got != "/Users/alice/My Apps & Tools/pipid" {
+			t.Fatalf("unexpected escaped plist binaryPath: got %q", got)
+		}
+
+		if got := parseLaunchdPlistBinaryPath("<plist><dict><key>Label</key><string>x</string></dict></plist>"); got != "" {
+			t.Fatalf("expected empty path when ProgramArguments missing, got %q", got)
+		}
+	})
+
+	t.Run("systemd unit plain and quoted paths", func(t *testing.T) {
+		unit := renderSystemdUnit("/home/alice/.local/share/pipi/bin/pipid", "/usr/bin:/bin", "/tmp/cfg.toml")
+		if got := parseSystemdUnitBinaryPath(unit); got != "/home/alice/.local/share/pipi/bin/pipid" {
+			t.Fatalf("unexpected systemd binaryPath: got %q", got)
+		}
+
+		quotedUnit := renderSystemdUnit("/home/alice/my dir/pipid", "/usr/bin:/bin", "")
+		if got := parseSystemdUnitBinaryPath(quotedUnit); got != "/home/alice/my dir/pipid" {
+			t.Fatalf("unexpected quoted systemd binaryPath: got %q", got)
+		}
+
+		ignoredSection := "[Unit]\nExecStart=/wrong/bin/pipid start\n[Service]\n# comment\nExecStart=\"/opt/pipi \\\"v2\\\"/pipid\" start\n"
+		if got := parseSystemdUnitBinaryPath(ignoredSection); got != `/opt/pipi "v2"/pipid` {
+			t.Fatalf("unexpected escaped systemd binaryPath: got %q", got)
+		}
+	})
+}
+
+func TestServiceStatusReadsConfiguredBinaryPath(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	legacyBin := filepath.Join(tmpHome, ".local", "bin", "pipid")
+	if err := os.MkdirAll(filepath.Dir(legacyBin), 0o700); err != nil {
+		t.Fatalf("mkdir legacy bin: %v", err)
+	}
+	if err := os.WriteFile(legacyBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write legacy bin: %v", err)
+	}
+	expectedLegacy := legacyBin
+	if resolved, err := filepath.EvalSymlinks(legacyBin); err == nil {
+		expectedLegacy = resolved
+	}
+
+	var serviceFile string
+	var content string
+	if runtime.GOOS == "darwin" {
+		serviceFile = filepath.Join(tmpHome, "Library", "LaunchAgents", launchdPlistName)
+		content = renderLaunchdPlist(legacyBin, filepath.Join(tmpHome, "pipid.log"), "/usr/bin:/bin", "")
+	} else {
+		serviceFile = filepath.Join(tmpHome, ".config", "systemd", "user", systemdServiceName)
+		content = renderSystemdUnit(legacyBin, "/usr/bin:/bin", "")
+	}
+	if err := os.MkdirAll(filepath.Dir(serviceFile), 0o700); err != nil {
+		t.Fatalf("mkdir service dir: %v", err)
+	}
+	if err := os.WriteFile(serviceFile, []byte(content), 0o600); err != nil {
+		t.Fatalf("write service file: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"service", "status", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("service status failed: code=%d err=%q", code, errBuf.String())
+	}
+	var rep serviceStatusReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal service status: %v (%q)", err, out.String())
+	}
+	if !rep.Installed {
+		t.Fatalf("expected service installed=true, got %+v", rep)
+	}
+	if rep.BinaryPath != expectedLegacy {
+		t.Fatalf("expected binaryPath=%q from service file, got %q", expectedLegacy, rep.BinaryPath)
+	}
+}
+
+func TestResolvePiBinaryFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	pathDir := filepath.Join(tmpDir, "bin")
+	if err := os.MkdirAll(pathDir, 0o700); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	pathPi := filepath.Join(pathDir, "pi")
+	if err := os.WriteFile(pathPi, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake pi: %v", err)
+	}
+	t.Setenv("PATH", pathDir)
+
+	// 配置路径缺失时自动回退 PATH 中的 pi
+	missingConfigured := filepath.Join(tmpDir, "missing", "pi")
+	if got := resolvePiBinary(missingConfigured, nil); got != pathPi {
+		t.Fatalf("expected fallback to %q, got %q", pathPi, got)
+	}
+
+	// 配置路径有效且可执行时优先使用配置路径
+	explicitPi := filepath.Join(tmpDir, "custom-pi")
+	if err := os.WriteFile(explicitPi, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write explicit pi: %v", err)
+	}
+	if got := resolvePiBinary(explicitPi, nil); got != explicitPi {
+		t.Fatalf("expected explicit %q, got %q", explicitPi, got)
+	}
 }

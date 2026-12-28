@@ -232,9 +232,12 @@ async function handleServiceSubmenu(ctx: PiCommandContext, manager: DaemonManage
   const action = actionMap[picked];
   if (!action) return;
 
-  const report = await manager.runService(action);
+  const report = await manager.runService(action, (m) => ctx.ui?.notify?.(m, "info"));
   const state = report.running ? "运行中" : report.installed ? "已安装（未运行）" : "未安装";
-  ctx.ui?.notify?.(`pipid 服务 (${report.platform})：${state}\n路径：${report.servicePath}`, "info");
+  ctx.ui?.notify?.(
+    `pipid 服务 (${report.platform})：${state}\n服务文件：${report.servicePath}\n可执行文件：${report.binaryPath}`,
+    "info",
+  );
 }
 
 async function handleRelaySubmenu(ctx: PiCommandContext, manager: DaemonManager): Promise<void> {
