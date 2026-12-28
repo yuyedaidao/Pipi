@@ -197,16 +197,6 @@ struct MessageRowView: View {
 
     private func userBubble(delivery: ChatDeliveryMode) -> some View {
         VStack(alignment: .trailing, spacing: PipiSpacing.xSmall) {
-            if let badge = delivery.badgeLabel {
-                let badgeColor = delivery == .followUp ? PipiColor.accent : PipiColor.semanticPending
-                Text(badge)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(badgeColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(badgeColor.opacity(0.14), in: Capsule())
-            }
-
             Text(message.text)
                 .font(PipiTypography.body)
                 .foregroundStyle(PipiColor.textPrimary)
@@ -226,10 +216,15 @@ struct MessageRowView: View {
                 )
                 .frame(maxWidth: 320, alignment: .trailing)
 
-            Text(HomeFormatters.shortTime(timestampMs: message.timestampMs))
-                .font(.caption2)
-                .foregroundStyle(PipiColor.textSecondary)
-                .padding(.horizontal, PipiSpacing.xSmall)
+                .contextMenu {
+                    Text(HomeFormatters.shortTime(timestampMs: message.timestampMs))
+                    if let label = delivery.badgeLabel {
+                        Text("发送方式：\(label)")
+                    }
+                    Button("复制", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = message.text
+                    }
+                }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -353,7 +348,7 @@ struct ToolCallCard: View {
                         .font(PipiTypography.codeBlock.weight(.semibold))
                         .foregroundStyle(PipiColor.textPrimary)
 
-                    Text(tool.summary)
+                    Text(tool.status == .failed ? "失败 · " + tool.summary : tool.summary)
                         .font(PipiTypography.codeBlock)
                         .foregroundStyle(PipiColor.textSecondary)
                         .lineLimit(1)
@@ -361,7 +356,7 @@ struct ToolCallCard: View {
 
                     Spacer()
 
-                    if let durationMs = tool.durationMs {
+                    if expanded, let durationMs = tool.durationMs {
                         Text("\(durationMs)ms")
                             .font(.caption2.monospaced())
                             .foregroundStyle(PipiColor.textSecondary)
@@ -392,12 +387,9 @@ struct ToolCallCard: View {
                 .background(PipiColor.bgSurface)
             }
         }
-        .background(PipiColor.bgElevated, in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
+        .background(expanded ? PipiColor.bgSurface : Color.clear,
+                    in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
         .clipShape(.rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PipiRadius.codeBlock, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-        )
     }
 
     @ViewBuilder
@@ -407,7 +399,7 @@ struct ToolCallCard: View {
             ProgressView()
                 .controlSize(.mini)
         case .succeeded:
-            PipiStatusDot(color: PipiColor.semanticSuccess, size: 7)
+            Image(systemName: "checkmark").foregroundStyle(PipiColor.textSecondary)
         case .failed:
             PipiStatusDot(color: PipiColor.semanticDanger, size: 7)
         }
