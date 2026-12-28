@@ -23,11 +23,11 @@ enum APNsRegistrationState: Equatable, Sendable {
         case .permissionDenied:
             return "系统通知权限已关闭"
         case .registeringWithRelay:
-            return "正在上报至中继…"
+            return "正在开启通知…"
         case let .registered(hostCount, _):
-            return hostCount > 0 ? "APNs 推送已就绪" : "已获取令牌（待配对主机）"
+            return hostCount > 0 ? "通知已开启" : "等待配对"
         case .failed:
-            return "推送注册异常"
+            return "通知设置失败"
         }
     }
 

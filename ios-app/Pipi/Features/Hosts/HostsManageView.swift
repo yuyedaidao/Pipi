@@ -19,10 +19,6 @@ struct HostsManageView: View {
     var body: some View {
         List {
             Section {
-                relayBannerRow
-            }
-
-            Section {
                 if appStore.hosts.isEmpty {
                     emptyHostsRow
                         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
@@ -70,8 +66,6 @@ struct HostsManageView: View {
                 }
             } header: {
                 Text("已配对主机（\(appStore.hosts.count)）")
-            } footer: {
-                Text("左滑任意主机可重命名或解绑。解绑后将立即清除本机 Keychain 密钥与持久化 epoch。")
             }
         }
         .navigationTitle("主机管理")
@@ -115,28 +109,11 @@ struct HostsManageView: View {
         }
     }
 
-    private var relayBannerRow: some View {
-        HStack(spacing: PipiSpacing.medium) {
-            Image(systemName: "lock.shield")
-                .font(.title3)
-                .foregroundStyle(PipiColor.semanticSuccess)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("443 WSS · 零明文盲转")
-                    .font(PipiTypography.secondary.weight(.semibold))
-                    .foregroundStyle(PipiColor.textPrimary)
-                Text("X25519 + HKDF-SHA256 + AES-256-GCM · 持久化 epoch 防重放")
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-        }
-        .padding(.vertical, PipiSpacing.xSmall)
-    }
-
     private var emptyHostsRow: some View {
         ContentUnavailableView {
-            Label("暂未配对任何开发机", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
+            Label("尚未配对主机", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
         } description: {
-            Text("在电脑终端运行 pipid pair 后，点击下方按钮扫码完成端到端加密配对。")
+            Text("在电脑终端运行 pipid pair，然后扫码配对。")
         }
         .padding(.vertical, PipiSpacing.small)
     }
@@ -171,6 +148,7 @@ struct HostRowView: View {
     var showSessionsAction = false
     var onViewSessions: (() -> Void)?
     let onReconnect: () -> Void
+    @State private var showDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.small) {
@@ -194,8 +172,14 @@ struct HostRowView: View {
 
                 Spacer()
 
+                Button("连接详情", systemImage: "info.circle") { showDetails = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .tint(PipiColor.textSecondary)
+                    .sheet(isPresented: $showDetails) { connectionDetails }
+
                 if runtime.isOnline, showSessionsAction, let onViewSessions {
-                    Button("看会话", action: onViewSessions)
+                    Button("会话", action: onViewSessions)
                         .font(PipiTypography.caption.weight(.semibold))
                         .buttonStyle(.bordered)
                         .tint(PipiColor.accent)
@@ -207,31 +191,41 @@ struct HostRowView: View {
                 }
             }
 
-            HStack(spacing: PipiSpacing.medium) {
-                Label("epoch \(runtime.sendEpoch)/\(runtime.recvEpoch)", systemImage: "key.horizontal")
+            if !runtime.isOnline, let lastSeen = runtime.lastSeenAt ?? host.lastSeenAt {
+                Text("上次在线 \(formatRelativeTime(timestampMs: lastSeen))")
                     .font(PipiTypography.caption)
                     .foregroundStyle(PipiColor.textSecondary)
-
-                if let lastSeen = runtime.lastSeenAt ?? host.lastSeenAt {
-                    Text("上次在线 \(formatRelativeTime(timestampMs: lastSeen))")
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
-                }
             }
 
-            if let code = runtime.lastRejectedFrameCode {
-                Label("已拒绝 \(runtime.rejectedFrameCount) 帧 · \(code.rawValue)", systemImage: "lock.trianglebadge.exclamationmark")
+            if runtime.lastRejectedFrameCode != nil {
+                Label("部分消息未通过验证，请检查连接。", systemImage: "lock.trianglebadge.exclamationmark")
                     .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.semanticPending)
-            }
-
-            if let errorMessage = runtime.lastErrorMessage, !errorMessage.isEmpty {
-                Text(errorMessage)
+            } else if !runtime.isOnline, runtime.lastErrorMessage?.isEmpty == false {
+                Text("请检查电脑连接后重试。")
                     .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.semanticPending)
             }
         }
         .padding(.vertical, PipiSpacing.xSmall)
+    }
+
+    private var connectionDetails: some View {
+        NavigationStack {
+            List {
+                LabeledContent("连接状态", value: runtime.statusLabel)
+                LabeledContent("发送 / 接收 epoch", value: "\(runtime.sendEpoch) / \(runtime.recvEpoch)")
+                if let code = runtime.lastRejectedFrameCode {
+                    LabeledContent("已拒绝的消息", value: "\(runtime.rejectedFrameCount)")
+                    LabeledContent("最近错误代码", value: code.rawValue)
+                }
+                if let message = runtime.lastErrorMessage, !message.isEmpty {
+                    Text(message).textSelection(.enabled)
+                }
+            }
+            .navigationTitle(host.hostName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { showDetails = false } }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private var indicatorColor: Color {

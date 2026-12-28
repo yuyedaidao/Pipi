@@ -100,16 +100,16 @@ struct SettingsInfoSheet: View {
     private var privacyContent: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.medium) {
             privacyPoint(
-                title: "端到端加密（零知识中继）",
-                body: "所有提示词、代码输出、工具日志与 Plan 审阅内容仅在你的电脑与手机端之间加密传输，中继服务器无法解密或留存明文。"
+                title: "端到端加密",
+                body: "所有提示词、代码输出、工具日志与计划审阅内容仅在你的电脑与手机端之间加密传输，中继服务器无法解密或留存明文。"
             )
             privacyPoint(
                 title: "脱敏锁屏推送",
-                body: "APNs 推送仅传递主机名、项目名与事件类型，绝不经推送网关传输业务正文。"
+                body: "通知仅传递主机名、项目名与事件类型，绝不经推送网关传输业务正文。"
             )
             privacyPoint(
-                title: "硬件隔离密钥存储",
-                body: "设备私钥、会话对称密钥、中继令牌与防重放 epoch 严格保存在本机 Keychain（AfterFirstUnlockThisDeviceOnly），绝不同步至 iCloud。"
+                title: "密钥保存在本机",
+                body: "连接密钥和授权信息仅保存在这台设备上，不会同步到 iCloud。"
             )
             privacyPoint(
                 title: "零第三方埋点",

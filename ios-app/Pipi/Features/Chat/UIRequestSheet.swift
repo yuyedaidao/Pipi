@@ -60,7 +60,7 @@ struct UIRequestSheet: View {
                     }
                     .padding(PipiSpacing.large)
                 }
-                .navigationTitle("阻塞确认交互")
+                .navigationTitle("待确认")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

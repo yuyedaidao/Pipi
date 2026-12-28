@@ -85,33 +85,33 @@ public enum PipiErrorCode: String, Sendable, Codable, CaseIterable, Hashable {
         case .e2eeDecryptFailed:
             return "端到端加密校验失败，请检查配对状态或重新配对。"
         case .replayDetected:
-            return "检测到异常帧序号，正在自动重连并推进加密代际。"
+            return "消息验证异常，正在重新连接。"
         case .hostOffline:
-            return "目标主机当前离线，请确认电脑已开机且 pipid 正在运行。"
+            return "主机离线，请检查电脑连接后重试。"
         case .cwdNotAllowed:
-            return "目标目录不在宿主机 allowed_roots 白名单内。"
+            return "无权访问该目录，请选择其他项目目录。"
         case .cwdConcurrentActive:
             return "该目录已有运行中的会话，请确认是否继续或切换目录。"
         case .worktreeFailed:
             return "创建 Git Worktree 失败，请检查工作区状态。"
         case .planOnlyDenied:
-            return "当前会话处于 Plan-Only 安全模式，请先审批计划或切换模式。"
+            return "当前只生成计划，请先审阅计划或切换模式。"
         case .sessionNotFound:
             return "该会话不存在或已关闭，请刷新会话列表。"
         case .sessionBusy:
-            return "会话正在执行中，请改用插话（steer）或等待当前轮结束。"
+            return "任务正在执行，请排队发送或插话。"
         case .uiRequestExpired:
             return "该交互请求已超时或已在其他端处理。"
         case .piStartFailed:
             return "宿主机启动 pi 进程失败，请在电脑端运行 pipid doctor 排查。"
         case .reviewNotFound:
-            return "该 Plannotator 审批会话已关闭或不存在。"
+            return "该审阅已结束或不存在。"
         case .reviewStale:
             return "计划内容已更新，正在自动重新拉取最新版本。"
         case .reviewAdapterFailed:
-            return "宿主机读取本地 Plannotator 失败，请检查服务状态。"
+            return "无法读取计划，请检查电脑上的审阅服务。"
         case .snapshotRequired:
-            return "断线时间较长，正在拉取最新会话快照对齐状态。"
+            return "正在同步最新会话。"
         }
     }
 }

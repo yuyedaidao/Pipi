@@ -30,7 +30,7 @@ struct PairConfirmSheet: View {
 
     private var relayValidationError: String? {
         do {
-            guard let relayURL = payload.relayUrl else { return "当前仅支持通过 HTTPS 中继配对。" }
+            guard let relayURL = payload.relayUrl else { return "配对地址无效，请重新生成二维码。" }
             _ = try RelayEndpointBuilder.webSocketURL(base: relayURL)
             return nil
         } catch {
@@ -66,7 +66,7 @@ struct PairConfirmSheet: View {
                             ProgressView()
                                 .tint(.white)
                         }
-                        Text(isSubmitting ? "正在协商 E2EE 密钥..." : "确认并完成 E2EE 配对")
+                        Text(isSubmitting ? "正在配对…" : "确认配对")
                     }
                     .frame(maxWidth: .infinity)
                 }

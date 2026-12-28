@@ -38,9 +38,7 @@ struct QRScannerView: View {
                 manualPairing = nil
                 manualErrorMessage = nil
                 scannerID = UUID()
-            }) {
-                manualInputSheet
-            }
+            }, content: { manualInputSheet })
             .alert("二维码无法识别", isPresented: parseErrorBinding) {
                 Button("重新扫描", role: .cancel) {
                     scannerID = UUID()
@@ -73,7 +71,7 @@ struct QRScannerView: View {
             ContentUnavailableView(
                 "当前设备不支持实时相机扫码",
                 systemImage: "camera.viewfinder",
-                description: Text("在模拟器或未授权相机时，可直接点击下方按钮粘贴电脑端输出的 pipi://p/... 配对链接或 JSON。")
+                description: Text("也可以粘贴电脑上的配对信息。")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -81,7 +79,7 @@ struct QRScannerView: View {
 
     private var bottomManualOverlay: some View {
         VStack(spacing: PipiSpacing.small) {
-            Text("请对准 /pipi pair 或 pipid pair 生成的二维码")
+            Text("请对准电脑上的配对二维码")
                 .font(PipiTypography.caption)
                 .foregroundStyle(PipiColor.textSecondary)
                 .padding(.horizontal, PipiSpacing.medium)
@@ -91,7 +89,7 @@ struct QRScannerView: View {
             Button {
                 isShowingManualInput = true
             } label: {
-                Label("粘贴配对链接或 JSON", systemImage: "doc.on.clipboard")
+                Label("粘贴配对信息", systemImage: "doc.on.clipboard")
             }
             .buttonStyle(.glass)
             .controlSize(.large)
@@ -103,7 +101,7 @@ struct QRScannerView: View {
     private var manualInputSheet: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-                Text("粘贴 `pipi://p/...`、`pipi://pair?data=...` 或 JSON")
+                Text("粘贴电脑生成的配对信息")
                     .font(PipiTypography.secondary)
                     .foregroundStyle(PipiColor.textSecondary)
 

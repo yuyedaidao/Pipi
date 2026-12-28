@@ -83,8 +83,8 @@ struct SettingsView: View {
 
             Toggle(isOn: defaultPlanOnlyBinding) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("新建任务默认 Plan-Only")
-                    Text("外出派活防误改代码，仅读取分析并输出计划")
+                    Text("新任务默认只生成计划")
+                    Text("只分析，不修改代码")
                         .font(PipiTypography.caption)
                         .foregroundStyle(PipiColor.textSecondary)
                 }
@@ -98,23 +98,22 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 3. 通知与锁屏提醒（APNs）
+    // MARK: - 3. 通知与锁屏提醒
 
     private var notificationsSection: some View {
         Section {
             APNsStatusSummaryRow(
                 state: appStore.apnsState,
-                environmentName: AppStore.currentAPNsEnvironmentDisplayName,
                 onReRegister: {
                     Task { await appStore.reRegisterAPNs() }
                 }
             )
 
-            Toggle("Plan 待审批（含独立审批）", isOn: notifyPlanReviewBinding)
-            Toggle("阻塞型 UI 确认弹窗", isOn: notifyUIRequestBinding)
-            Toggle("长任务完成与异常报错", isOn: notifyTaskDoneBinding)
+            Toggle("计划待审阅", isOn: notifyPlanReviewBinding)
+            Toggle("任务待确认", isOn: notifyUIRequestBinding)
+            Toggle("任务完成或出错", isOn: notifyTaskDoneBinding)
         } header: {
-            Text("通知与锁屏提醒（APNs）")
+            Text("通知与锁屏提醒")
         }
     }
 
@@ -142,12 +141,6 @@ struct SettingsView: View {
                 Text(String(appStore.deviceId.prefix(12)))
                     .font(PipiTypography.codeBlock)
                     .foregroundStyle(PipiColor.textSecondary)
-            }
-
-            LabeledContent("密钥硬件隔离") {
-                Text("仅本机 Keychain · 不进 iCloud")
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.semanticSuccess)
             }
 
             Toggle("Face ID 应用锁", isOn: appLockBinding)
@@ -183,7 +176,7 @@ struct SettingsView: View {
                 Task { await appStore.runRelayDiagnostics() }
             } label: {
                 HStack {
-                    Text("中继连通性自检（iOS Doctor）")
+                    Text("检测连接")
                         .foregroundStyle(PipiColor.textPrimary)
                     Spacer()
                     if appStore.isRunningHealthCheck {
@@ -192,10 +185,6 @@ struct SettingsView: View {
                         Text("\(result.rttMs) ms")
                             .font(PipiTypography.codeBlock)
                             .foregroundStyle(result.health.isOK ? PipiColor.semanticSuccess : PipiColor.semanticDanger)
-                    } else {
-                        Text("开始检测")
-                            .font(PipiTypography.caption)
-                            .foregroundStyle(PipiColor.accent)
                     }
                 }
             }
@@ -352,10 +341,9 @@ struct SettingsView: View {
     }
 }
 
-/// 设置页第 3 分组 APNs 状态与重新注册行。
+/// 设置页第 3 分组 APNs 状态与重新同步行。
 private struct APNsStatusSummaryRow: View {
     let state: APNsRegistrationState
-    let environmentName: String
     let onReRegister: () -> Void
 
     var body: some View {
@@ -370,12 +358,6 @@ private struct APNsStatusSummaryRow: View {
                         .foregroundStyle(statusColor)
                 }
                 Spacer()
-                Text(environmentName)
-                    .font(.caption.monospaced().weight(.medium))
-                    .foregroundStyle(statusColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(statusColor.opacity(0.14), in: .rect(cornerRadius: 6, style: .continuous))
             }
 
             HStack {
@@ -393,7 +375,7 @@ private struct APNsStatusSummaryRow: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(PipiColor.accent)
                 } else {
-                    Button("重新注册", action: onReRegister)
+                    Button("重新同步", action: onReRegister)
                         .font(PipiTypography.caption.weight(.semibold))
                         .buttonStyle(.plain)
                         .foregroundStyle(PipiColor.accent)
@@ -401,7 +383,7 @@ private struct APNsStatusSummaryRow: View {
                 }
             }
 
-            Text("隐私边界：锁屏推送仅含脱敏主机/项目名与事件类型，代码与 Plan 正文永不离开 E2EE。")
+            Text("锁屏通知不显示代码或计划正文。")
                 .font(PipiTypography.caption)
                 .foregroundStyle(PipiColor.textSecondary)
                 .lineSpacing(3)
@@ -439,15 +421,15 @@ private struct APNsStatusSummaryRow: View {
         switch state {
         case let .registered(hostCount, syncedAt):
             let rel = syncedAt.formatted(.relative(presentation: .named))
-            return hostCount > 0 ? "最近上报：\(rel)（\(hostCount) 台主机）" : "已获取设备令牌，配对主机后自动上报"
+            return hostCount > 0 ? "上次同步 \(rel)（\(hostCount) 台主机）" : "配对后自动同步"
         case let .failed(message):
             return message
         case .permissionDenied:
             return "请在系统设置中开启通知权限"
         case .requestingPermission, .registeringWithRelay:
-            return "正在与 Apple / 中继同步…"
+            return "正在同步…"
         case .idle:
-            return "尚未同步到中继"
+            return "尚未同步"
         }
     }
 }
