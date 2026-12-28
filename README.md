@@ -20,6 +20,14 @@ pi install npm:pi-pipi
 
 ---
 
+## 在 iPhone 上使用 Pipi
+
+配对后，点首页右下角的 **＋**，选择主机和项目目录，或选择「随手聊」。点项目名称可以折叠或展开任务列表。
+
+- **发送消息**。任务空闲时点箭头发送。任务运行时，轻点箭头排队追问，长按至出现「松开插话」后松手即可插话。滑出按钮再松手会保留草稿。
+- **停止任务**。点方块后选择「停止任务」。如果已经输入文字，方块在发送箭头左侧。取消确认会继续执行，草稿不变。
+- **查看详情**。长按自己的消息查看时间和发送方式。遇到连接问题时，在「主机管理」中点设备旁的信息按钮查看诊断详情。
+
 ## 核心定位
 
 - **用户端零配置（Zero-Config）**：宿主机安装 `pipid` 后运行 `pipid pair`，iPhone 扫码即连；**无需装 Tailscale、无 iOS VPN 槽位冲突**（与 Loon / Surge / Shadowrocket / Clash 完全共存）、无需自备域名或配置 Apple `.p8` 推送密钥。
@@ -100,7 +108,7 @@ flowchart LR
 | 文档 | 内容说明 | 阅读对象 |
 | :--- | :--- | :--- |
 | [AGENTS.md](AGENTS.md) | 跨 Agent / 跨模型统一协作契约、8 条架构不变量与验收命令 | 所有 AI Agent / 贡献者 |
-| [docs/TASKS.md](docs/TASKS.md) | M0 ~ M2 的精简原子化任务拆解与精确 DoD | 任务认领与开发执行 |
+| [docs/TASKS.md](docs/TASKS.md) | 里程碑、iOS 界面改造任务及验收标准 | 任务认领与开发执行 |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | 实时进度状态矩阵与跨会话交接日志（Session Handoff） | 跨 Agent / 跨模型续做 |
 | [docs/prd.md](docs/prd.md) | 产品目标、精简聚焦版 M1/M2 边界、独立跨 Agent 审批、iOS 页面与原生审阅规范 | 产品设计 / iOS 开发 |
 | [docs/architecture.md](docs/architecture.md) | 架构决策（ADR 01–09）、E2EE 持久化 `epoch`、Plannotator 原生适配器、Provider 与安全模型 | 全栈架构 / Go / iOS |

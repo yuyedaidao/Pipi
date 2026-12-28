@@ -7,7 +7,7 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M3（一键分发与移动工作台体验升级）**（M0–M2 与 `M3-01` 均已达成 🎉）
-- **Last Completed Task**: **`M3-02`**（首页项目分组、Scratchpad 随手聊模式与远程目录浏览）
+- **Last Completed Task**: **`UI-06`**（iOS 六项界面精简）
 - **Next Recommended Task**: 按需规划后续增强（如 `M3-03` 图片附件加密上传）或开启日常 Dogfooding 反馈迭代
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
@@ -38,10 +38,25 @@
 | `M2-04` | 轻量 Git 状态条与原生 Diff Review | `[x]` | `bc8369c` | 第二核心护城河：对话页 Git 状态条 + 原生 Diff 列表与行级评论闭环 |
 | `M3-01` | 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2 | `[x]` | — | `pipi://p/<base64url>`（51×26 QR）、`pi install npm:pi-pipi`、`/pipi` Overlay、`pipid service`/`config`、敏感目录黑名单 |
 | `M3-02` | 首页项目分组、Scratchpad 模式与远程目录浏览 | `[x]` | — | `fs.list_dir` 远程目录浏览、Scratchpad 隔离目录、首页可折叠项目分组卡片 |
+| `UI-01` 至 `UI-06` | iOS 界面精简 | `[x]` | — | 六项实现通过自动验证，真机已安装，在线联调待验 |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2026-12-29 — iOS 界面精简（UI-01 至 UI-06）
+
+- UI-01：更新动态按钮样式和设计规范。make verify 通过。
+- UI-02：首页唯一加号，保留主机、目录和随手聊。make verify 通过。
+- UI-03：消息时间与发送方式移入菜单，精简工具卡片。make verify 通过。
+- UI-04：双键、长按插话和停止确认，新增交互单元测试。make verify 通过。
+- UI-05：审阅标题与 Git 栏精简。make verify 通过。
+- UI-06：主机详情收纳诊断参数，全局提示精简。make verify 通过。
+
+- 自动验证通过 `make verify`、`make verify-ios`、`make verify-go`、`make verify-secrets`。Swift Testing 共 51 项通过。网络模块保留一条已有的复杂度警告。
+- 真机 WYQ（iPhone 16 Plus，iOS 27.3）已安装并核对 Debug 版 0.1.0（1）。尚未验证真机触感、VoiceOver 和在线端到端收发。
+- 模拟器采用 `--ui-demo-workspace` 示例数据。SE 验证停止弹窗取消后保留草稿，iPhone 17 检查深色首页及主机详情入口。输入区改用实际安全区留白。大字号下滑出取消未触发停止，离线发送失败保留草稿。单条排队消息转插话留待独立规划。
+- 验证环境使用 Homebrew Go，PATH 排除 ~/.local/bin，避免本机 pipid 干扰模拟下载测试。
 
 ### 2026-12-28 — `pi-pipi` 托管 `pipid` 版本锁定、热重载与零配置开箱体验彻底修复
 

@@ -189,3 +189,14 @@
 为避免与官方 Pi Roam / 桌面 IDE 功能同质化，以下原任务已从主线移除（协议层保留必要前向兼容字段）：
 - **按需预留**：原 `M3-03` 截图/图片附件加密上传（`attachments`），未来有高频需求再启用。
 - **明确裁剪**：原 `M2-02` Pi JSONL 历史会话树索引、原 `M2-03` Git Worktree 并发管理、原 `M2-04` 自研 `SFSpeechRecognizer` 语音听写、原 `M2-05` 对话顶栏重型控制胶囊、原 `M3-02` 局域网 mDNS/Tailscale 多通道切换、原 `M3-04` iOS Live Activities 灵动岛 Widget。
+
+## iOS 界面精简（M3-02 后，依次实施）
+
+以下任务已实现。每项包含对应测试与进度记录，并运行 `make verify`。详见 [iOS 设计规范](ios-design.md) 和 [验收记录](PROGRESS.md)。
+
+- [x] UI-01：docs/ios-design.md 与 Pipi/DesignSystem。动态黑白主操作、主题蓝发送、独立触控区。
+- [x] UI-02：Features/Home。唯一悬浮加号，保留项目分组、主机选择及随手聊。
+- [x] UI-03：Features/Chat/MessageListView.swift。隐藏重复标签和时间，工具摘要可展开。
+- [x] UI-04：Features/Chat、SettingsView、PipiRuntime。轻点排队、长按松手插话、滑出取消，运行中有输入时并列停止和发送，停止需确认，旧偏好仅用于代码审阅。
+- [x] UI-05：Features/Chat 与 Features/PlanReview。收敛审阅和 Git 强调色，保留决策文字。
+- [x] UI-06：Features/Hosts、Settings、AppStore+Push、ProtocolConstants 中文恢复提示和其他页面文案。日常界面隐藏技术参数，保留诊断、身份验证及解绑后果。
