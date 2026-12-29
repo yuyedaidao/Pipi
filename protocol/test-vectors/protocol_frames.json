@@ -393,6 +393,51 @@
       }
     },
     {
+      "name": "session_snapshot_with_history",
+      "message": {
+        "v": 1,
+        "id": "evt_snap_hist_01",
+        "type": "session.snapshot",
+        "ts": 1797600008900,
+        "payload": {
+          "sessions": [
+            {
+              "sessionId": "sess_active_01",
+              "provider": "pi-rpc",
+              "source": "rpc",
+              "mode": "normal",
+              "cwd": "/Users/wyq/Work/Project/2026/Pipi",
+              "worktreePath": null,
+              "projectName": "Pipi",
+              "title": "Active task",
+              "state": "idle",
+              "latestSeq": 5,
+              "pendingReviewId": null,
+              "pendingUIRequestId": null,
+              "updatedAt": 1797600008800
+            },
+            {
+              "sessionId": "sess_hist_01",
+              "provider": "pi-rpc",
+              "source": "rpc",
+              "mode": "normal",
+              "cwd": "/Users/wyq/Work/Project/2026/Pipi",
+              "worktreePath": null,
+              "projectName": "Pipi",
+              "title": "Closed resumable task",
+              "state": "closed",
+              "latestSeq": 18,
+              "pendingReviewId": null,
+              "pendingUIRequestId": null,
+              "resumable": true,
+              "updatedAt": 1797600005000
+            }
+          ],
+          "reviews": []
+        }
+      }
+    },
+    {
       "name": "error_cwd_concurrent_active",
       "message": {
         "v": 1,

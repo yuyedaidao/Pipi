@@ -197,6 +197,10 @@ struct PipiProtocolTests {
     }
 
     private func verifyTypedPayloadRoundTrip(_ env: InnerEnvelope) throws {
+        if env.type == .sessionSnapshot {
+            try verifySessionSnapshotPayload(env)
+            return
+        }
         if try verifySessionPayload(env) {
             return
         }
@@ -266,6 +270,15 @@ struct PipiProtocolTests {
             #expect(typed.code == .cwdConcurrentActive)
         default:
             break
+        }
+    }
+
+    private func verifySessionSnapshotPayload(_ env: InnerEnvelope) throws {
+        let typed = try assertRoundTrip(env, as: SessionSnapshotPayload.self)
+        if typed.sessions.count == 2 {
+            #expect(!typed.sessions[0].resumable)
+            #expect(typed.sessions[1].state == .closed)
+            #expect(typed.sessions[1].resumable)
         }
     }
 

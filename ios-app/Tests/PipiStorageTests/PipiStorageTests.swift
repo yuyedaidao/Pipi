@@ -211,4 +211,65 @@ struct PipiStorageTests {
         #expect(bootSummary.count == 1)
         #expect(await restored.load(key: key) == "断网离线保存的指令草稿")
     }
+
+    @Test("SessionCacheStore 按主机缓存、截断历史 100 条、解绑清除与不备份标记")
+    func sessionCacheStorePersistenceAndTrimming() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "pipi-cache-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SessionCacheStore(persistence: FileSessionCachePersistence(directoryURL: tempDir))
+        var list: [SessionSummary] = [
+            SessionSummary(
+                sessionId: "active-1",
+                provider: "pi-rpc",
+                source: .rpc,
+                mode: .normal,
+                cwd: "/work/app",
+                worktreePath: nil,
+                projectName: "app",
+                title: "Active",
+                state: .running,
+                latestSeq: 2,
+                pendingReviewId: nil,
+                pendingUIRequestId: nil,
+                updatedAt: 500
+            )
+        ]
+        for idx in 1 ... 110 {
+            list.append(SessionSummary(
+                sessionId: "hist-\(idx)",
+                provider: "pi-rpc",
+                source: .rpc,
+                mode: .normal,
+                cwd: "/work/app",
+                worktreePath: nil,
+                projectName: "app",
+                title: "Hist \(idx)",
+                state: .closed,
+                latestSeq: 1,
+                pendingReviewId: nil,
+                pendingUIRequestId: nil,
+                resumable: idx % 2 == 0,
+                updatedAt: Int64(1000 + idx)
+            ))
+        }
+
+        await store.saveSessions(list, for: "host-1")
+        let cacheURL = tempDir.appending(path: "session_cache_v1.json").resolvingSymlinksInPath()
+        let attrs = try cacheURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(attrs.isExcludedFromBackup == true)
+
+        let reloadedStore = SessionCacheStore(persistence: FileSessionCachePersistence(directoryURL: tempDir))
+        let loaded = await reloadedStore.loadAll()
+        let hostItems = try #require(loaded["host-1"])
+        // 1 条活跃 + 最多 100 条历史 = 101 条。
+        #expect(hostItems.count == 101)
+        #expect(hostItems.contains { $0.sessionId == "active-1" })
+        #expect(hostItems.contains { $0.sessionId == "hist-110" && $0.resumable })
+        #expect(!hostItems.contains { $0.sessionId == "hist-1" })
+
+        await reloadedStore.removeHost("host-1")
+        #expect((await reloadedStore.loadAll())["host-1"] == nil)
+    }
 }

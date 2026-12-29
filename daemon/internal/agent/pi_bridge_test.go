@@ -344,6 +344,7 @@ func dialRegister(t *testing.T, ctx context.Context, conn *websocket.Conn, clien
 		"model":            "deepseek/deepseek-v4.1",
 		"thinkingLevel":    "high",
 		"state":            "idle",
+		"sessionFile":      "/tmp/pi-sessions/bridge-demo.jsonl",
 	})
 
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)

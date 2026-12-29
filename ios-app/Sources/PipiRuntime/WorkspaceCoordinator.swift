@@ -65,6 +65,7 @@ public actor WorkspaceCoordinator {
 
     let coalescer: DeltaCoalescer
     let draftStore: DraftStore
+    let sessionCacheStore: SessionCacheStore
     let requestTimeout: Duration
     let nowProvider: @Sendable () -> Int64
 
@@ -88,11 +89,13 @@ public actor WorkspaceCoordinator {
     public init(
         coalescer: DeltaCoalescer = DeltaCoalescer(interval: .milliseconds(33)),
         draftStore: DraftStore = DraftStore(),
+        sessionCacheStore: SessionCacheStore = SessionCacheStore.inMemory(),
         requestTimeout: Duration = .seconds(15),
         nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     ) {
         self.coalescer = coalescer
         self.draftStore = draftStore
+        self.sessionCacheStore = sessionCacheStore
         self.requestTimeout = requestTimeout
         self.nowProvider = nowProvider
 
@@ -155,7 +158,26 @@ public actor WorkspaceCoordinator {
         publishSnapshot()
     }
 
-    /// 注销已解绑主机并彻底清理其会话、待审项、流状态、挂起请求与离线草稿。
+    /// 冷启动从本地缓存恢复各已知主机的会话摘要，供主机离线时立即可浏览上次同步列表。
+    public func bootstrapSessionCache(for hostIds: Set<String>) async {
+        guard !hostIds.isEmpty else { return }
+        let cached = await sessionCacheStore.loadAll()
+        var didChange = false
+        for (hostId, summaries) in cached where hostIds.contains(hostId) {
+            for summary in summaries {
+                let key = SessionKey(hostId: hostId, sessionId: summary.sessionId)
+                if sessionsByKey[key] == nil {
+                    sessionsByKey[key] = summary
+                    didChange = true
+                }
+            }
+        }
+        if didChange {
+            publishSnapshot()
+        }
+    }
+
+    /// 注销已解绑主机并彻底清理其会话、待审项、流状态、挂起请求、会话缓存与离线草稿。
     public func unregisterHost(_ hostId: String) async {
         transportsByHostId.removeValue(forKey: hostId)
         connectionStatesByHostId.removeValue(forKey: hostId)
@@ -178,6 +200,7 @@ public actor WorkspaceCoordinator {
 
         reviewsByCompositeId = reviewsByCompositeId.filter { $0.value.hostId != hostId }
         uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.hostId != hostId }
+        await sessionCacheStore.removeHost(hostId)
         _ = await draftStore.removeHostDrafts(hostId: hostId)
         publishSnapshot()
     }

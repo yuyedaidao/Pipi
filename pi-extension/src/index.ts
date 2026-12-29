@@ -141,6 +141,7 @@ export default function pipiBridgeExtension(
         model: modelStr,
         thinkingLevel: ctx.thinkingLevel,
         state: ctx.isIdle?.() === false ? "running" : "idle",
+        sessionFile: sessionFile?.trim() || undefined,
       },
       onRegistered: () => {
         plannotatorBridge.resyncActiveReviews();

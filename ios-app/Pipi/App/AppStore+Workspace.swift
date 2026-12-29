@@ -30,13 +30,23 @@ extension AppStore {
         return workspace.sortedSessions(filteredByHostId: effectiveFilter)
     }
 
-    /// 工作台按项目目录（及 Scratchpad 随手聊）分组后的会话列表。
+    /// 工作台按项目目录（及 Scratchpad 随手聊）分组后的会话列表（含活跃与历史）。
     var visibleSessionGroups: [ProjectSessionGroup] {
         let effectiveFilter = isMultiHost ? selectedHostFilterId : nil
         return workspace.groupedSessions(filteredByHostId: effectiveFilter)
     }
 
-    /// 全部未筛选活跃会话数量（用于「全部 (N)」筛选芯片）。
+    /// 指定主机的待审与阻塞交互列表。
+    func pendingActions(for hostId: String) -> [PendingActionItem] {
+        workspace.pendingActions(for: hostId)
+    }
+
+    /// 指定主机按项目目录（及 Scratchpad 随手聊）分组后的全部会话列表（含活跃与历史）。
+    func sessionGroups(for hostId: String) -> [ProjectSessionGroup] {
+        workspace.groupedSessions(filteredByHostId: hostId)
+    }
+
+    /// 全部未筛选会话数量（用于「全部 (N)」筛选芯片）。
     var totalActiveSessionCount: Int {
         workspace.sortedSessions(filteredByHostId: nil).count
     }
@@ -60,6 +70,11 @@ extension AppStore {
         for host in onlineHosts {
             await workspaceCoordinator.requestSessionList(for: host.hostId)
         }
+    }
+
+    func refreshHostSessions(hostId: String) async {
+        guard runtimeByHostId[hostId]?.isOnline == true else { return }
+        await workspaceCoordinator.requestSessionList(for: hostId)
     }
 
     // MARK: - 会话生命周期操作

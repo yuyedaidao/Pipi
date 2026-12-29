@@ -3,61 +3,6 @@ import PipiRuntime
 import PipiStorage
 import SwiftUI
 
-/// 按需浮现的紧凑离线诊断轻条（在线时零占位，`docs/ios-design.md §2.6`）。
-struct OfflineBanner: View {
-    let offlineHosts: [PairedHostRecord]
-    let runtimeByHostId: [String: HostRuntimeStatus]
-    let draftCountForHost: (String) -> Int
-    let onOpenHosts: () -> Void
-
-    var body: some View {
-        Button(action: onOpenHosts) {
-            HStack(spacing: PipiSpacing.small) {
-                Image(systemName: "wifi.exclamationmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticDanger)
-
-                Text(bannerSummary)
-                    .font(PipiTypography.caption.weight(.medium))
-                    .foregroundStyle(PipiColor.semanticDanger)
-                    .lineLimit(1)
-
-                Spacer()
-
-                Text("诊断 ›")
-                    .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.semanticDanger)
-            }
-            .padding(.horizontal, PipiSpacing.medium)
-            .padding(.vertical, PipiSpacing.small + 2)
-            .background(
-                PipiColor.semanticDanger.opacity(0.11),
-                in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: PipiRadius.codeBlock, style: .continuous)
-                    .strokeBorder(PipiColor.semanticDanger.opacity(0.24), lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var bannerSummary: String {
-        guard let first = offlineHosts.first else { return "有主机离线" }
-        let lastSeenMs = runtimeByHostId[first.hostId]?.lastSeenAt ?? first.lastSeenAt
-        let lastSeenText = lastSeenMs.map(HomeFormatters.relativeTime) ?? "离线"
-        let drafts = offlineHosts.reduce(0) { $0 + draftCountForHost($1.hostId) }
-        var parts = ["\(first.hostName) 已离线（\(lastSeenText)）"]
-        if offlineHosts.count > 1 {
-            parts = ["\(first.hostName) 等 \(offlineHosts.count) 台主机离线"]
-        }
-        if drafts > 0 {
-            parts.append("\(drafts) 条草稿")
-        }
-        return parts.joined(separator: " · ")
-    }
-}
-
 /// 置顶跨主机聚合「待审批与交互快捷栏」（始终跨主机聚合，不受会话筛选芯片影响）。
 struct PendingReviewsBar: View {
     let actions: [PendingActionItem]

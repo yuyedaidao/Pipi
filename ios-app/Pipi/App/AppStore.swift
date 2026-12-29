@@ -42,6 +42,7 @@ struct HostRuntimeStatus: Sendable, Equatable {
 /// 导航目标路由（2 层扁平信息架构：`Home` -> `Chat` / `PlanReview` / `Hosts` / `Settings`）。
 enum AppRoute: Hashable {
     case hosts
+    case hostSessions(String)
     case settings
     case chat(SessionKey)
     case planReview(PlanReviewTarget)
@@ -87,6 +88,7 @@ final class AppStore {
     let hostStore: HostStore
     let preferencesStore: any PreferencesStore
     let draftStore: DraftStore
+    let sessionCacheStore: SessionCacheStore
     let workspaceCoordinator: WorkspaceCoordinator
     let pairClient: PairClient
     let pushClient: PushClient
@@ -101,6 +103,7 @@ final class AppStore {
         hostStore: HostStore = HostStore(),
         preferencesStore: any PreferencesStore = UserDefaultsPreferencesStore(),
         draftStore: DraftStore = DraftStore(),
+        sessionCacheStore: SessionCacheStore = SessionCacheStore(),
         pairClient: PairClient = PairClient(),
         pushClient: PushClient = PushClient(),
         diagnosticsClient: RelayDiagnosticsClient = RelayDiagnosticsClient(),
@@ -109,7 +112,8 @@ final class AppStore {
         self.hostStore = hostStore
         self.preferencesStore = preferencesStore
         self.draftStore = draftStore
-        workspaceCoordinator = WorkspaceCoordinator(draftStore: draftStore)
+        self.sessionCacheStore = sessionCacheStore
+        workspaceCoordinator = WorkspaceCoordinator(draftStore: draftStore, sessionCacheStore: sessionCacheStore)
         self.pairClient = pairClient
         self.pushClient = pushClient
         self.diagnosticsClient = diagnosticsClient
@@ -151,6 +155,7 @@ final class AppStore {
         do {
             deviceId = try await hostStore.loadOrCreateDeviceId()
             hosts = try await hostStore.listHosts()
+            await workspaceCoordinator.bootstrapSessionCache(for: Set(hosts.map(\.hostId)))
             appendDiagnosticLog("App 启动完成，已加载 \(hosts.count) 台配对主机")
             for host in hosts {
                 await startTransport(for: host)

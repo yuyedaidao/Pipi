@@ -11,7 +11,8 @@ extension AppStore {
         let store = AppStore(
             hostStore: HostStore(secureStore: InMemorySecureStore()),
             preferencesStore: InMemoryPreferencesStore(),
-            draftStore: DraftStore.inMemory()
+            draftStore: DraftStore.inMemory(),
+            sessionCacheStore: SessionCacheStore.inMemory()
         )
         store.deviceId = "7b8c9d0e-aaaa-4bbb-8ccc-ddddeeeeffff"
         store.isBootstrapped = true
@@ -219,10 +220,11 @@ extension AppStore {
             worktreePath: nil,
             projectName: "Pipi",
             title: "梳理 M3-02 远程目录浏览安全边界",
-            state: .idle,
+            state: .closed,
             latestSeq: 2,
             pendingReviewId: nil,
             pendingUIRequestId: nil,
+            resumable: true,
             updatedAt: nowMs - 180_000
         )
         let scratchKey = SessionKey(hostId: macId, sessionId: "sess_preview_sp")

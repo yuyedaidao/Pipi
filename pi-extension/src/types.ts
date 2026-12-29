@@ -120,6 +120,7 @@ export interface BridgeRegisterFrame {
   model?: string;
   thinkingLevel?: string;
   state?: "idle" | "running" | "waiting_review" | "waiting_ui" | "error";
+  sessionFile?: string;
 }
 
 export interface BridgeUIOption {

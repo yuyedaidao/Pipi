@@ -32,6 +32,7 @@ export interface BridgeSessionDescriptor {
   model?: string;
   thinkingLevel?: string;
   state?: "idle" | "running" | "waiting_review" | "waiting_ui" | "error";
+  sessionFile?: string;
 }
 
 export interface PipiBridgeClientOptions {
@@ -308,6 +309,7 @@ export class PipiBridgeClient {
           model: this.session.model,
           thinkingLevel: this.session.thinkingLevel,
           state: this.session.state ?? "idle",
+          ...(this.session.sessionFile?.trim() ? { sessionFile: this.session.sessionFile.trim() } : {}),
         };
         ws.sendText(JSON.stringify(registerFrame));
       },

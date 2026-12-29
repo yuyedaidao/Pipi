@@ -92,6 +92,8 @@ type SessionRecord struct {
 	PendingReviewID    *string
 	PendingUIRequestID *string
 	ClientSessionKey   *string
+	IsScratchpad       bool
+	SessionFile        string
 	CreatedAt          int64
 	UpdatedAt          int64
 }
@@ -143,6 +145,12 @@ func Open(dbPath string) (*Store, error) {
 
 	s := &Store{db: db}
 	if err := s.initSchema(isMemory); err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			return nil, fmt.Errorf("%w (close db: %w)", err, closeErr)
+		}
+		return nil, err
+	}
+	if err := s.ensureSessionColumns(); err != nil {
 		if closeErr := db.Close(); closeErr != nil {
 			return nil, fmt.Errorf("%w (close db: %w)", err, closeErr)
 		}
@@ -220,6 +228,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	pending_review_id     TEXT,
 	pending_ui_request_id TEXT,
 	client_session_key    TEXT UNIQUE,
+	is_scratchpad         INTEGER NOT NULL DEFAULT 0,
+	session_file          TEXT NOT NULL DEFAULT '',
 	created_at            INTEGER NOT NULL,
 	updated_at            INTEGER NOT NULL
 );
@@ -252,6 +262,55 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("init daemon schema: %w", err)
+	}
+	return nil
+}
+
+// ensureSessionColumns 幂等升级既有 SQLite 数据库中的 sessions 表新增列。
+func (s *Store) ensureSessionColumns() error {
+	rows, err := s.db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return fmt.Errorf("inspect sessions table info: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			return
+		}
+	}()
+
+	existing := make(map[string]struct{})
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); scanErr != nil {
+			return fmt.Errorf("scan sessions table info: %w", scanErr)
+		}
+		existing[name] = struct{}{}
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return fmt.Errorf("iterate sessions table info: %w", iterErr)
+	}
+
+	migrations := []struct {
+		column string
+		ddl    string
+	}{
+		{column: "is_scratchpad", ddl: `ALTER TABLE sessions ADD COLUMN is_scratchpad INTEGER NOT NULL DEFAULT 0`},
+		{column: "session_file", ddl: `ALTER TABLE sessions ADD COLUMN session_file TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, m := range migrations {
+		if _, ok := existing[m.column]; ok {
+			continue
+		}
+		if _, execErr := s.db.Exec(m.ddl); execErr != nil {
+			return fmt.Errorf("migrate sessions column %q: %w", m.column, execErr)
+		}
 	}
 	return nil
 }
@@ -433,13 +492,18 @@ func (s *Store) UpsertSession(ctx context.Context, rec SessionRecord) error {
 	if rec.SessionID == "" || rec.Cwd == "" {
 		return fmt.Errorf("%w: sessionId and cwd are required", ErrInvalidInput)
 	}
+	isScratchpadInt := 0
+	if rec.IsScratchpad {
+		isScratchpadInt = 1
+	}
+	sessionFile := strings.TrimSpace(rec.SessionFile)
 	_, err := s.db.ExecContext(
 		ctx,
 		`INSERT INTO sessions (
 			session_id, provider, source, mode, cwd, worktree_path, project_name, title,
 			state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
-			client_session_key, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			client_session_key, is_scratchpad, session_file, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			provider = excluded.provider,
 			source = excluded.source,
@@ -455,10 +519,13 @@ func (s *Store) UpsertSession(ctx context.Context, rec SessionRecord) error {
 			pending_review_id = excluded.pending_review_id,
 			pending_ui_request_id = excluded.pending_ui_request_id,
 			client_session_key = excluded.client_session_key,
+			is_scratchpad = CASE WHEN excluded.is_scratchpad != 0 THEN 1 ELSE sessions.is_scratchpad END,
+			session_file = CASE WHEN excluded.session_file != '' THEN excluded.session_file ELSE sessions.session_file END,
 			updated_at = excluded.updated_at`,
 		rec.SessionID, rec.Provider, rec.Source, rec.Mode, rec.Cwd, rec.WorktreePath,
 		rec.ProjectName, rec.Title, rec.State, rec.Model, rec.ThinkingLevel, rec.LatestSeq,
-		rec.PendingReviewID, rec.PendingUIRequestID, rec.ClientSessionKey, rec.CreatedAt, rec.UpdatedAt,
+		rec.PendingReviewID, rec.PendingUIRequestID, rec.ClientSessionKey, isScratchpadInt, sessionFile,
+		rec.CreatedAt, rec.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert session: %w", err)
@@ -471,50 +538,22 @@ func (s *Store) GetSessionByID(ctx context.Context, sessionID string) (*SessionR
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: sessionId is required", ErrInvalidInput)
 	}
-	var (
-		rec                SessionRecord
-		worktreePath       sql.NullString
-		pendingReviewID    sql.NullString
-		pendingUIRequestID sql.NullString
-		clientKey          sql.NullString
-	)
-	err := s.db.QueryRowContext(
+	rec, err := s.scanSessionRow(s.db.QueryRowContext(
 		ctx,
 		`SELECT session_id, provider, source, mode, cwd, worktree_path, project_name, title,
 		        state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
-		        client_session_key, created_at, updated_at
+		        client_session_key, is_scratchpad, session_file, created_at, updated_at
 		   FROM sessions
 		  WHERE session_id = ?`,
 		sessionID,
-	).Scan(
-		&rec.SessionID, &rec.Provider, &rec.Source, &rec.Mode, &rec.Cwd, &worktreePath,
-		&rec.ProjectName, &rec.Title, &rec.State, &rec.Model, &rec.ThinkingLevel,
-		&rec.LatestSeq, &pendingReviewID, &pendingUIRequestID, &clientKey,
-		&rec.CreatedAt, &rec.UpdatedAt,
-	)
+	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get session by id: %w", err)
 	}
-	if worktreePath.Valid {
-		v := worktreePath.String
-		rec.WorktreePath = &v
-	}
-	if pendingReviewID.Valid {
-		v := pendingReviewID.String
-		rec.PendingReviewID = &v
-	}
-	if pendingUIRequestID.Valid {
-		v := pendingUIRequestID.String
-		rec.PendingUIRequestID = &v
-	}
-	if clientKey.Valid {
-		v := clientKey.String
-		rec.ClientSessionKey = &v
-	}
-	return &rec, nil
+	return rec, nil
 }
 
 // GetSessionByClientKey 按终端扩展上报的稳定 clientSessionKey 查找已持久化的会话记录（用于 M2-02 幂等复用 sessionId 与 latest_seq）。
@@ -522,32 +561,88 @@ func (s *Store) GetSessionByClientKey(ctx context.Context, clientSessionKey stri
 	if clientSessionKey == "" {
 		return nil, fmt.Errorf("%w: clientSessionKey is required", ErrInvalidInput)
 	}
+	rec, err := s.scanSessionRow(s.db.QueryRowContext(
+		ctx,
+		`SELECT session_id, provider, source, mode, cwd, worktree_path, project_name, title,
+		        state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
+		        client_session_key, is_scratchpad, session_file, created_at, updated_at
+		   FROM sessions
+		  WHERE client_session_key = ?`,
+		clientSessionKey,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get session by client_session_key: %w", err)
+	}
+	return rec, nil
+}
+
+const (
+	defaultRecentSessionsLimit = 100
+	maxRecentSessionsLimit     = 500
+)
+
+// ListRecentSessions 按 updated_at 倒序查询最近持久化的会话元数据（默认 100，上限 500）。
+func (s *Store) ListRecentSessions(ctx context.Context, limit int) (out []SessionRecord, err error) {
+	if limit <= 0 {
+		limit = defaultRecentSessionsLimit
+	} else if limit > maxRecentSessionsLimit {
+		limit = maxRecentSessionsLimit
+	}
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT session_id, provider, source, mode, cwd, worktree_path, project_name, title,
+		        state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
+		        client_session_key, is_scratchpad, session_file, created_at, updated_at
+		   FROM sessions
+		  ORDER BY updated_at DESC, session_id ASC
+		  LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list recent sessions: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close recent sessions rows: %w", closeErr)
+		}
+	}()
+
+	for rows.Next() {
+		rec, scanErr := s.scanSessionRow(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan recent session: %w", scanErr)
+		}
+		out = append(out, *rec)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate recent sessions: %w", iterErr)
+	}
+	return out, nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (s *Store) scanSessionRow(row rowScanner) (*SessionRecord, error) {
 	var (
 		rec                SessionRecord
 		worktreePath       sql.NullString
 		pendingReviewID    sql.NullString
 		pendingUIRequestID sql.NullString
 		clientKey          sql.NullString
+		isScratchpadInt    int
 	)
-	err := s.db.QueryRowContext(
-		ctx,
-		`SELECT session_id, provider, source, mode, cwd, worktree_path, project_name, title,
-		        state, model, thinking_level, latest_seq, pending_review_id, pending_ui_request_id,
-		        client_session_key, created_at, updated_at
-		   FROM sessions
-		  WHERE client_session_key = ?`,
-		clientSessionKey,
-	).Scan(
+	if err := row.Scan(
 		&rec.SessionID, &rec.Provider, &rec.Source, &rec.Mode, &rec.Cwd, &worktreePath,
 		&rec.ProjectName, &rec.Title, &rec.State, &rec.Model, &rec.ThinkingLevel,
 		&rec.LatestSeq, &pendingReviewID, &pendingUIRequestID, &clientKey,
-		&rec.CreatedAt, &rec.UpdatedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get session by client_session_key: %w", err)
+		&isScratchpadInt, &rec.SessionFile, &rec.CreatedAt, &rec.UpdatedAt,
+	); err != nil {
+		return nil, err
 	}
 	if worktreePath.Valid {
 		v := worktreePath.String
@@ -565,6 +660,7 @@ func (s *Store) GetSessionByClientKey(ctx context.Context, clientSessionKey stri
 		v := clientKey.String
 		rec.ClientSessionKey = &v
 	}
+	rec.IsScratchpad = isScratchpadInt != 0
 	return &rec, nil
 }
 

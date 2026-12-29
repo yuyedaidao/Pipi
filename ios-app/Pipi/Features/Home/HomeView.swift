@@ -12,7 +12,6 @@ struct HomeView: View {
     @State private var scannerIsPresented = false
     @State private var scannedPairing: PairingRequest?
     @State private var showCreateSheet = false
-    @State private var collapsedGroupIds: Set<String> = []
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -49,10 +48,22 @@ struct HomeView: View {
                 switch route {
                 case .hosts:
                     HostsManageView(onScan: showScanner)
+                case let .hostSessions(hostId):
+                    HostSessionsView(
+                        hostId: hostId,
+                        onNavigate: { nextRoute in
+                            navigationPath.append(nextRoute)
+                        }
+                    )
                 case .settings:
                     SettingsView()
                 case let .chat(sessionKey):
-                    ChatView(sessionKey: sessionKey)
+                    ChatView(sessionKey: sessionKey) { newKey in
+                        if !navigationPath.isEmpty {
+                            navigationPath.removeLast()
+                        }
+                        navigationPath.append(AppRoute.chat(newKey))
+                    }
                 case let .planReview(target):
                     PlanReviewView(target: target)
                 case let .diffReview(route):
@@ -133,133 +144,78 @@ struct HomeView: View {
     }
 
     private var workspaceContent: some View {
-        ZStack(alignment: .bottomTrailing) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: PipiSpacing.large) {
-                    workspaceSubtitleBar
-
-                    if !appStore.offlineHosts.isEmpty {
-                        OfflineBanner(
-                            offlineHosts: appStore.offlineHosts,
-                            runtimeByHostId: appStore.runtimeByHostId,
-                            draftCountForHost: { appStore.draftCount(for: $0) },
-                            onOpenHosts: { navigationPath.append(AppRoute.hosts) }
-                        )
-                    }
-
-                    if !appStore.pendingActions.isEmpty {
-                        PendingReviewsBar(
-                            actions: appStore.pendingActions,
-                            isMultiHost: appStore.isMultiHost,
-                            onSelectReview: { review in
-                                navigationPath.append(AppRoute.planReview(PlanReviewTarget(pendingItem: review)))
-                            },
-                            onSelectUIRequest: { uiItem in
-                                appStore.pendingAutoPresentUIRequestId = uiItem.request.requestId
-                                navigationPath.append(AppRoute.chat(uiItem.sessionKey))
-                            }
-                        )
-                    }
-
-                    sessionsSection
-                }
-                .padding(.horizontal, PipiSpacing.large)
-                .padding(.top, PipiSpacing.small)
-                .padding(.bottom, 92)
-                .frame(maxWidth: PipiSpacing.maxReadableWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-            }
-            .refreshable {
+        WorkspaceSessionFeedView(
+            pendingActions: appStore.pendingActions,
+            sessionGroups: appStore.visibleSessionGroups,
+            showHostTags: appStore.isMultiHost,
+            offlineNotice: homeOfflineNotice,
+            showCreateButton: true,
+            hasDraft: { appStore.hasDraft(for: $0) },
+            onRefresh: {
                 await appStore.refreshAllOnlineHostSessions()
-            }
-
-            newTaskFloatingButton
-                .padding(.trailing, PipiSpacing.large)
-                .padding(.bottom, PipiSpacing.large)
-        }
-    }
-
-    private var workspaceSubtitleBar: some View {
-        Button {
-            navigationPath.append(AppRoute.hosts)
-        } label: {
-            HStack(spacing: PipiSpacing.small) {
-                PipiStatusDot(color: hostsIndicatorColor, size: 8)
-                Text(subtitleSummaryText)
-                    .font(PipiTypography.secondary)
-                    .foregroundStyle(PipiColor.textSecondary)
-                    .lineLimit(1)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var sessionsSection: some View {
-        VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-            if appStore.isMultiHost {
-                HostFilterChips(
-                    hosts: appStore.hosts,
-                    runtimeByHostId: appStore.runtimeByHostId,
-                    selectedHostId: appStore.selectedHostFilterId,
-                    totalCount: appStore.totalActiveSessionCount,
-                    countForHost: { appStore.activeSessionCount(for: $0) },
-                    onSelect: { appStore.selectedHostFilterId = $0 }
-                )
-            }
-
-            if appStore.visibleSessionGroups.isEmpty {
-                emptySessionsCard
-            } else {
-                LazyVStack(spacing: PipiSpacing.large) {
-                    ForEach(appStore.visibleSessionGroups) { group in
-                        ProjectSessionGroupCard(
-                            group: group,
-                            isCollapsed: collapsedGroupIds.contains(group.id),
-                            showHostTag: appStore.isMultiHost,
-                            hasDraft: { appStore.hasDraft(for: $0) },
-                            onToggleCollapse: {
-                                toggleGroupCollapsed(group.id)
-                            },
-                            onSelectSession: { key in
-                                navigationPath.append(AppRoute.chat(key))
-                            }
-                        )
-                    }
+            },
+            onSelectReview: { review in
+                navigationPath.append(AppRoute.planReview(PlanReviewTarget(pendingItem: review)))
+            },
+            onSelectUIRequest: { uiItem in
+                appStore.pendingAutoPresentUIRequestId = uiItem.request.requestId
+                navigationPath.append(AppRoute.chat(uiItem.sessionKey))
+            },
+            onSelectSession: { key in
+                navigationPath.append(AppRoute.chat(key))
+            },
+            onTapCreate: {
+                showCreateSheet = true
+            },
+            header: {
+                if appStore.isMultiHost {
+                    HostFilterChips(
+                        hosts: appStore.hosts,
+                        runtimeByHostId: appStore.runtimeByHostId,
+                        selectedHostId: appStore.selectedHostFilterId,
+                        totalCount: appStore.totalActiveSessionCount,
+                        countForHost: { appStore.activeSessionCount(for: $0) },
+                        onSelect: { appStore.selectedHostFilterId = $0 }
+                    )
                 }
+            },
+            emptyContent: {
+                emptySessionsCard
             }
-        }
+        )
     }
 
-    private func toggleGroupCollapsed(_ id: String) {
-        if collapsedGroupIds.contains(id) {
-            collapsedGroupIds.remove(id)
-        } else {
-            collapsedGroupIds.insert(id)
+    private var homeOfflineNotice: String? {
+        if let offlineHost = selectedOfflineHost {
+            return "\(offlineHost.hostName) 当前离线 · 显示上次同步的会话"
         }
+        if appStore.onlineHostCount == 0, !appStore.hosts.isEmpty {
+            return "当前无在线主机 · 显示上次同步的会话"
+        }
+        return nil
     }
 
     private var emptySessionsCard: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.medium) {
             HStack(spacing: PipiSpacing.small) {
-                Image(systemName: "bubble.left.and.text.bubble.right")
-                    .foregroundStyle(PipiColor.accent)
-                Text("暂无活跃会话")
+                Image(systemName: emptyStateIconName)
+                    .foregroundStyle(emptyStateIconColor)
+                Text(emptyStateTitle)
                     .font(PipiTypography.heading3)
                     .foregroundStyle(PipiColor.textPrimary)
             }
-            Text(
-                appStore.onlineHostCount > 0
-                    ? "点右下角的加号开始任务。"
-                    : "暂无在线主机，请检查电脑连接后刷新。"
-            )
-            .font(PipiTypography.secondary)
-            .foregroundStyle(PipiColor.textSecondary)
-            .lineSpacing(4)
+            Text(emptyStateMessage)
+                .font(PipiTypography.secondary)
+                .foregroundStyle(PipiColor.textSecondary)
+                .lineSpacing(4)
+
+            if selectedOfflineHost != nil || appStore.onlineHostCount == 0 {
+                Button("查看主机") {
+                    navigationPath.append(AppRoute.hosts)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
         .padding(PipiSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -270,35 +226,59 @@ struct HomeView: View {
         )
     }
 
-    private var newTaskFloatingButton: some View {
-        Button {
-            showCreateSheet = true
-        } label: {
-            Image(systemName: "plus")
-                .font(.title2.weight(.medium))
-                .pipiActionCircle(diameter: 50, fill: .primary, ink: PipiColor.bgCanvas)
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+    private var selectedOfflineHost: PairedHostRecord? {
+        guard appStore.isMultiHost,
+              let filterId = appStore.selectedHostFilterId,
+              let host = appStore.hosts.first(where: { $0.hostId == filterId }),
+              appStore.runtimeByHostId[filterId]?.isOnline != true else {
+            return nil
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("新建任务")
+        return host
+    }
+
+    private var emptyStateIconName: String {
+        if selectedOfflineHost != nil || appStore.onlineHostCount == 0 {
+            return "desktopcomputer"
+        }
+        return "bubble.left.and.text.bubble.right"
+    }
+
+    private var emptyStateIconColor: Color {
+        if selectedOfflineHost != nil || appStore.onlineHostCount == 0 {
+            return PipiColor.textSecondary
+        }
+        return PipiColor.accent
+    }
+
+    private var emptyStateTitle: String {
+        if let host = selectedOfflineHost {
+            return "\(host.hostName) 已离线"
+        }
+        if appStore.onlineHostCount == 0 {
+            return "暂无在线主机"
+        }
+        return "暂无活跃会话"
+    }
+
+    private var emptyStateMessage: String {
+        if let host = selectedOfflineHost {
+            let lastSeenMs = appStore.runtimeByHostId[host.hostId]?.lastSeenAt ?? host.lastSeenAt
+            if let lastSeenMs {
+                return "上次在线于 \(HomeFormatters.relativeTime(timestampMs: lastSeenMs))，电脑联网后即可恢复使用。"
+            }
+            return "电脑联网后即可恢复使用。"
+        }
+        if appStore.onlineHostCount == 0 {
+            return "请检查电脑连接后下拉刷新，或前往主机管理查看状态。"
+        }
+        return "点右下角的加号开始任务。"
     }
 
     private var hostsIndicatorColor: Color {
         if appStore.hosts.isEmpty {
             return PipiColor.textSecondary
         }
-        if appStore.onlineHostCount > 0 {
-            return appStore.offlineHosts.isEmpty ? PipiColor.semanticSuccess : PipiColor.semanticPending
-        }
-        return PipiColor.semanticPending
-    }
-
-    private var subtitleSummaryText: String {
-        if appStore.hosts.count == 1, let single = appStore.hosts.first {
-            let status = appStore.runtimeByHostId[single.hostId]?.statusLabel ?? "连接中"
-            return "\(single.hostName) · \(status)"
-        }
-        return "\(appStore.onlineHostCount)/\(appStore.hosts.count) 台主机在线"
+        return appStore.onlineHostCount > 0 ? PipiColor.semanticSuccess : PipiColor.textSecondary
     }
 
     private func showScanner() {

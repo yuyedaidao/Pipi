@@ -239,6 +239,7 @@ describe("PipiBridgeClient & pi-extension (M2-02)", () => {
         pid: process.pid,
         cwd: tmpDir,
         title: "DemoRepo",
+        sessionFile: path.join(tmpDir, "session.jsonl"),
       },
       onRegistered: (f) => registrations.push(f),
     });
@@ -254,6 +255,8 @@ describe("PipiBridgeClient & pi-extension (M2-02)", () => {
 
     await waitUntil(() => registrations.length === 1, 2000);
     assert.equal(registrations[0].reused, false);
+    const firstRegFrame = srv1.receivedFrames.find((f) => f.type === "bridge.register");
+    assert.equal(firstRegFrame?.sessionFile, path.join(tmpDir, "session.jsonl"));
     const firstSessionId = registrations[0].sessionId;
     assert.ok(firstSessionId.startsWith("sess_br_"));
 

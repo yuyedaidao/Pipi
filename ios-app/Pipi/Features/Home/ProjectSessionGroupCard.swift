@@ -99,9 +99,7 @@ struct ProjectSessionGroupCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: PipiSpacing.small) {
-                    PipiStatusDot(color: stateColor(item.summary.state), size: 8)
-                        .accessibilityElement()
-                        .accessibilityLabel(stateLabel(item.summary.state))
+                    sessionStateIndicator(item.summary.state)
 
                     Text(rowTitle(item))
                         .font(PipiTypography.secondary.weight(.semibold))
@@ -199,6 +197,21 @@ struct ProjectSessionGroupCard: View {
         return "暂无消息"
     }
 
+    @ViewBuilder
+    private func sessionStateIndicator(_ state: SessionState) -> some View {
+        if state == .closed {
+            Circle()
+                .strokeBorder(PipiColor.textSecondary.opacity(0.55), lineWidth: 1.5)
+                .frame(width: 8, height: 8)
+                .accessibilityElement()
+                .accessibilityLabel(stateLabel(state))
+        } else {
+            PipiStatusDot(color: stateColor(state), size: 8)
+                .accessibilityElement()
+                .accessibilityLabel(stateLabel(state))
+        }
+    }
+
     private func stateLabel(_ state: SessionState) -> String {
         switch state {
         case .running: "运行中"
@@ -206,7 +219,7 @@ struct ProjectSessionGroupCard: View {
         case .waitingUI: "待确认"
         case .idle: "空闲"
         case .error: "异常"
-        case .closed: "已关闭"
+        case .closed: "历史会话"
         }
     }
 
@@ -217,7 +230,7 @@ struct ProjectSessionGroupCard: View {
         case .waitingReview, .waitingUI:
             return PipiColor.semanticPending
         case .idle:
-            return PipiColor.textSecondary
+            return PipiColor.semanticSuccess
         case .error:
             return PipiColor.semanticDanger
         case .closed:

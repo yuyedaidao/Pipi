@@ -536,6 +536,7 @@ type SessionSummary struct {
 	PendingUIRequestID *string           `json:"pendingUIRequestId"`
 	GitStatus          *GitStatusSummary `json:"gitStatus,omitempty"`
 	IsScratchpad       bool              `json:"isScratchpad,omitempty"`
+	Resumable          bool              `json:"resumable,omitempty"`
 	UpdatedAt          int64             `json:"updatedAt"`
 }
 

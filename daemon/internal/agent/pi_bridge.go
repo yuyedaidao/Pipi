@@ -98,8 +98,9 @@ type PiBridgeProvider struct {
 }
 
 var (
-	_ Provider      = (*PiBridgeProvider)(nil)
-	_ SessionHandle = (*piBridgeSession)(nil)
+	_ Provider            = (*PiBridgeProvider)(nil)
+	_ SessionHandle       = (*piBridgeSession)(nil)
+	_ SessionFileProvider = (*piBridgeSession)(nil)
 )
 
 // NewPiBridgeProvider 构造 PiBridgeProvider 并严格校验监听地址必须为本机回环地址。
@@ -307,6 +308,7 @@ type bridgeInboundFrame struct {
 	Model            string `json:"model,omitempty"`
 	ThinkingLevel    string `json:"thinkingLevel,omitempty"`
 	State            string `json:"state,omitempty"`
+	SessionFile      string `json:"sessionFile,omitempty"`
 
 	// bridge.event 字段
 	Kind              string                            `json:"kind,omitempty"`
@@ -575,7 +577,7 @@ func (p *PiBridgeProvider) registerOrReuse(
 	p.mu.Lock()
 	if existing, ok := p.byClientID[clientKey]; ok {
 		p.mu.Unlock()
-		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, frame.Model, frame.ThinkingLevel, state, nowMs)
+		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, frame.Model, frame.ThinkingLevel, state, frame.SessionFile, nowMs)
 		p.notifyActiveCount()
 		if p.onSessionAttach != nil {
 			p.onSessionAttach(existing, clientKey)
@@ -607,6 +609,7 @@ func (p *PiBridgeProvider) registerOrReuse(
 		provider:         p,
 		conn:             conn,
 		pid:              frame.PID,
+		sessionFile:      strings.TrimSpace(frame.SessionFile),
 		eventsCh:         make(chan NormalizedEvent, defaultEventChanCapacity),
 		pendingUI:        make(map[string]struct{}),
 		seq:              initSeq,
@@ -634,7 +637,7 @@ func (p *PiBridgeProvider) registerOrReuse(
 	// 并发 double-check：若在 lookupSession 期间已有同 key 注册，直接复用。
 	if existing, ok := p.byClientID[clientKey]; ok {
 		p.mu.Unlock()
-		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, frame.Model, frame.ThinkingLevel, state, nowMs)
+		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, frame.Model, frame.ThinkingLevel, state, frame.SessionFile, nowMs)
 		p.notifyActiveCount()
 		if p.onSessionAttach != nil {
 			p.onSessionAttach(existing, clientKey)
@@ -695,13 +698,14 @@ type piBridgeSession struct {
 	writeMu sync.Mutex
 	conn    *websocket.Conn
 
-	stateMu        sync.Mutex
-	pid            int
-	summary        protocol.SessionSummary
-	pendingUI      map[string]struct{}
-	seq            uint64
-	closed         bool
-	disconnectTmr  *time.Timer
+	stateMu       sync.Mutex
+	pid           int
+	sessionFile   string
+	summary       protocol.SessionSummary
+	pendingUI     map[string]struct{}
+	seq           uint64
+	closed        bool
+	disconnectTmr *time.Timer
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -710,6 +714,12 @@ type piBridgeSession struct {
 
 func (s *piBridgeSession) ID() string {
 	return s.id
+}
+
+func (s *piBridgeSession) SessionFile() string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.sessionFile
 }
 
 func (s *piBridgeSession) Events() <-chan NormalizedEvent {
@@ -738,7 +748,7 @@ func (s *piBridgeSession) Summary() protocol.SessionSummary {
 func (s *piBridgeSession) rebindConnection(
 	newConn *websocket.Conn,
 	pid int,
-	cwd, projectName, title, model, thinkingLevel, state string,
+	cwd, projectName, title, model, thinkingLevel, state, sessionFile string,
 	nowMs int64,
 ) {
 	s.writeMu.Lock()
@@ -773,6 +783,9 @@ func (s *piBridgeSession) rebindConnection(
 	}
 	if state != "" {
 		s.summary.State = state
+	}
+	if sf := strings.TrimSpace(sessionFile); sf != "" {
+		s.sessionFile = sf
 	}
 	s.summary.UpdatedAt = nowMs
 	summaryCopy := s.summary
@@ -1250,11 +1263,13 @@ func (s *piBridgeSession) emitUserMessage(text, delivery string, nowMs int64) {
 
 func (s *piBridgeSession) emitSummary(summary protocol.SessionSummary, nowMs int64) {
 	cp := summary
+	sessionFile := s.SessionFile()
 	s.emit(NormalizedEvent{
-		Kind:      EventKindSessionUpdated,
-		SessionID: s.id,
-		TS:        nowMs,
-		Summary:   &cp,
+		Kind:        EventKindSessionUpdated,
+		SessionID:   s.id,
+		TS:          nowMs,
+		Summary:     &cp,
+		SessionFile: sessionFile,
 	})
 }
 

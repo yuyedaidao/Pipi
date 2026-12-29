@@ -543,3 +543,126 @@ func TestPiRPCProviderScratchpadSession(t *testing.T) {
 		t.Fatalf("expected scratchpad dir to exist: err=%v", err)
 	}
 }
+
+func TestPiRPCProviderSessionFileAndInitialSeqAndTrustedResume(t *testing.T) {
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "allowed")
+	piSessionsDir := filepath.Join(tmp, "pi-sessions")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatalf("mkdir allowedRoot: %v", err)
+	}
+	if err := os.MkdirAll(piSessionsDir, 0o700); err != nil {
+		t.Fatalf("mkdir piSessionsDir: %v", err)
+	}
+	sessionFile := filepath.Join(piSessionsDir, "session-abc.jsonl")
+	if err := os.WriteFile(sessionFile, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write sessionFile: %v", err)
+	}
+	outsideFile := filepath.Join(tmp, "outside.jsonl")
+	if err := os.WriteFile(outsideFile, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write outsideFile: %v", err)
+	}
+	symlinkEscape := filepath.Join(piSessionsDir, "escape.jsonl")
+	if err := os.Symlink(outsideFile, symlinkEscape); err != nil {
+		t.Fatalf("symlink escape: %v", err)
+	}
+
+	argsLog := filepath.Join(tmp, "args.log")
+	fakePi := filepath.Join(tmp, "fake-pi-resume.sh")
+	script := `#!/bin/sh
+printf "%s\n" "$@" > "` + argsLog + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"get_state"'*)
+      echo '{"id":"req_state","type":"response","command":"get_state","success":true,"data":{"sessionFile":"` + sessionFile + `","thinkingLevel":"medium","isStreaming":false}}'
+      ;;
+    *'"type":"prompt"'*)
+      echo '{"type":"turn_end","stopReason":"end_turn"}'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake-pi-resume.sh: %v", err)
+	}
+
+	provider := NewPiRPCProvider(PiRPCOptions{
+		PiBinary:      fakePi,
+		AllowedRoots:  []string{allowedRoot},
+		PiSessionsDir: piSessionsDir,
+		ShutdownGrace: 150 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. ValidateResumeSessionFile rejects symlink escape and non-.jsonl files.
+	if _, err := ValidateResumeSessionFile(symlinkEscape, []string{allowedRoot}, piSessionsDir); err == nil {
+		t.Fatal("expected symlink escape to be rejected")
+	}
+	nonJSONL := filepath.Join(piSessionsDir, "notes.txt")
+	if err := os.WriteFile(nonJSONL, []byte("hi"), 0o600); err != nil {
+		t.Fatalf("write nonJSONL: %v", err)
+	}
+	if _, err := ValidateResumeSessionFile(nonJSONL, []string{allowedRoot}, piSessionsDir); err == nil {
+		t.Fatal("expected non-.jsonl file to be rejected")
+	}
+
+	// 2. TrustedResumeFile allows .jsonl inside piSessionsDir and seeds InitialSeq.
+	handle, err := provider.Start(ctx, SessionSpec{
+		SessionID:         "sess_resume_01",
+		Cwd:               allowedRoot,
+		ResumeSessionPath: sessionFile,
+		TrustedResumeFile: true,
+		InitialSeq:        10,
+	})
+	if err != nil {
+		t.Fatalf("Start trusted resume: %v", err)
+	}
+	defer func() {
+		if closeErr := handle.Close(context.Background()); closeErr != nil {
+			t.Errorf("close handle: %v", closeErr)
+		}
+	}()
+
+	if sfp, ok := handle.(SessionFileProvider); !ok || sfp.SessionFile() == "" {
+		t.Fatalf("expected SessionFileProvider to expose resumed session file")
+	}
+
+	if promptErr := handle.Prompt(ctx, "continue", nil); promptErr != nil {
+		t.Fatalf("prompt: %v", promptErr)
+	}
+
+	var gotUserSeq uint64
+	var gotSessionFile string
+	var gotTurnEnd bool
+	deadline := time.After(3 * time.Second)
+	for gotUserSeq == 0 || gotSessionFile == "" || !gotTurnEnd {
+		select {
+		case ev := <-handle.Events():
+			if ev.Kind == EventKindSessionEvent && ev.SessionEvent != nil {
+				if ev.SessionEvent.Kind == "user_message" {
+					gotUserSeq = ev.SessionEvent.Seq
+				}
+				if ev.SessionEvent.Kind == "turn_end" {
+					gotTurnEnd = true
+				}
+			}
+			if ev.Kind == EventKindSessionUpdated && ev.SessionFile != "" {
+				gotSessionFile = ev.SessionFile
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for resumed events (seq=%d sessionFile=%q turnEnd=%v)", gotUserSeq, gotSessionFile, gotTurnEnd)
+		}
+	}
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil || !strings.Contains(string(rawArgs), "--session") {
+		t.Fatalf("expected --session flag in args, got %q err=%v", string(rawArgs), err)
+	}
+	if gotUserSeq <= 10 {
+		t.Fatalf("expected resumed event seq > 10, got %d", gotUserSeq)
+	}
+	if gotSessionFile != sessionFile {
+		t.Fatalf("expected sessionFile %q, got %q", sessionFile, gotSessionFile)
+	}
+}

@@ -2,6 +2,7 @@ import Foundation
 import OSLog
 import PipiNetwork
 import PipiProtocol
+import PipiStorage
 
 extension WorkspaceCoordinator {
     /// 消费单台宿主机传输层发出的事件并更新工作台状态机。
@@ -48,9 +49,9 @@ extension WorkspaceCoordinator {
         case .hostStatus:
             await handleHostStatus(inner, for: hostId)
         case .sessionSnapshot:
-            handleSessionSnapshot(inner, for: hostId)
+            await handleSessionSnapshot(inner, for: hostId)
         case .sessionUpdated:
-            handleSessionUpdated(inner, for: hostId)
+            await handleSessionUpdated(inner, for: hostId)
         case .sessionEvent:
             await handleSessionEvent(inner, for: hostId)
         case .sessionEventsPage:
@@ -58,11 +59,11 @@ extension WorkspaceCoordinator {
         case .sessionUIRequest:
             handleUIRequest(inner, for: hostId)
         default:
-            handleReviewOrControlMessage(inner, for: hostId)
+            await handleReviewOrControlMessage(inner, for: hostId)
         }
     }
 
-    private func handleReviewOrControlMessage(_ inner: InnerEnvelope, for hostId: String) {
+    private func handleReviewOrControlMessage(_ inner: InnerEnvelope, for hostId: String) async {
         switch inner.type {
         case .plannotatorOpened:
             handlePlannotatorOpened(inner, for: hostId)
@@ -73,7 +74,7 @@ extension WorkspaceCoordinator {
         case .ack:
             handleAck(inner)
         case .error:
-            handleError(inner, for: hostId)
+            await handleError(inner, for: hostId)
         default:
             break
         }
@@ -98,7 +99,7 @@ extension WorkspaceCoordinator {
         }
     }
 
-    private func handleSessionSnapshot(_ inner: InnerEnvelope, for hostId: String) {
+    private func handleSessionSnapshot(_ inner: InnerEnvelope, for hostId: String) async {
         guard let payload = try? inner.decodePayload(SessionSnapshotPayload.self) else {
             Self.logger.warning("failed to decode session.snapshot payload")
             return
@@ -114,7 +115,9 @@ extension WorkspaceCoordinator {
         for summary in payload.sessions {
             let key = SessionKey(hostId: hostId, sessionId: summary.sessionId)
             sessionsByKey[key] = summary
-            activeSessionIds.insert(summary.sessionId)
+            if summary.state != .closed {
+                activeSessionIds.insert(summary.sessionId)
+            }
         }
 
         // 2. 替换该主机的活跃 Plannotator 待审列表（含 sessionId == nil 独立审批）
@@ -136,10 +139,11 @@ extension WorkspaceCoordinator {
             return false
         }
 
+        await sessionCacheStore.saveSessions(payload.sessions, for: hostId)
         publishSnapshot()
     }
 
-    private func handleSessionUpdated(_ inner: InnerEnvelope, for hostId: String) {
+    private func handleSessionUpdated(_ inner: InnerEnvelope, for hostId: String) async {
         guard let summary = try? inner.decodePayload(SessionSummary.self) else {
             Self.logger.warning("failed to decode session.updated payload")
             return
@@ -150,10 +154,8 @@ extension WorkspaceCoordinator {
         if summary.pendingUIRequestId == nil || summary.state == .closed {
             uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.sessionKey != key }
         }
-        if summary.state == .closed, attachedSessionKey == key {
-            attachedSessionKey = nil
-        }
 
+        await sessionCacheStore.upsertSession(summary, for: hostId)
         publishSnapshot()
     }
 
@@ -253,7 +255,7 @@ extension WorkspaceCoordinator {
         resolvePendingReply(messageId: ack.replyTo, envelope: inner)
     }
 
-    private func handleError(_ inner: InnerEnvelope, for hostId: String) {
+    private func handleError(_ inner: InnerEnvelope, for hostId: String) async {
         guard let errorPayload = try? inner.decodePayload(ErrorPayload.self) else { return }
 
         if errorPayload.code == .snapshotRequired, let sessionId = inner.sessionId {
@@ -270,6 +272,7 @@ extension WorkspaceCoordinator {
             let key = SessionKey(hostId: hostId, sessionId: sessionId)
             sessionsByKey.removeValue(forKey: key)
             uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.sessionKey != key }
+            await sessionCacheStore.removeSession(sessionId: sessionId, for: hostId)
             publishSnapshot()
         }
 

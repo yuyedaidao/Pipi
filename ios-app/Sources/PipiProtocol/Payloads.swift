@@ -311,6 +311,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
     public let pendingUIRequestId: String?
     public let gitStatus: GitStatusSummary?
     public let isScratchpad: Bool
+    public let resumable: Bool
     public let updatedAt: Int64
 
     public init(
@@ -331,6 +332,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         pendingUIRequestId: String?,
         gitStatus: GitStatusSummary? = nil,
         isScratchpad: Bool = false,
+        resumable: Bool = false,
         updatedAt: Int64
     ) {
         self.sessionId = sessionId
@@ -350,13 +352,14 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         self.pendingUIRequestId = pendingUIRequestId
         self.gitStatus = gitStatus
         self.isScratchpad = isScratchpad
+        self.resumable = resumable
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionId, provider, source, mode, cwd, worktreePath, projectName
         case title, state, model, thinkingLevel, usage, latestSeq
-        case pendingReviewId, pendingUIRequestId, gitStatus, isScratchpad, updatedAt
+        case pendingReviewId, pendingUIRequestId, gitStatus, isScratchpad, resumable, updatedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -378,6 +381,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         pendingUIRequestId = try container.decodeIfPresent(String.self, forKey: .pendingUIRequestId)
         gitStatus = try container.decodeIfPresent(GitStatusSummary.self, forKey: .gitStatus)
         isScratchpad = try container.decodeIfPresent(Bool.self, forKey: .isScratchpad) ?? false
+        resumable = try container.decodeIfPresent(Bool.self, forKey: .resumable) ?? false
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
     }
 
@@ -401,6 +405,9 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         try container.encodeIfPresent(gitStatus, forKey: .gitStatus)
         if isScratchpad {
             try container.encode(isScratchpad, forKey: .isScratchpad)
+        }
+        if resumable {
+            try container.encode(resumable, forKey: .resumable)
         }
         try container.encode(updatedAt, forKey: .updatedAt)
     }

@@ -15,6 +15,7 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let sessionKey: SessionKey
+    var onOpenSession: ((SessionKey) -> Void)?
 
     @State private var draftText = ""
     @State private var stopRequested = false
@@ -29,6 +30,8 @@ struct ChatView: View {
     @State private var dismissedUIRequestId: String?
     @State private var abortFeedbackTrigger = 0
     @State private var sendFeedbackTrigger = 0
+    @State private var showCreateReplacementSheet = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -37,7 +40,7 @@ struct ChatView: View {
 
             VStack(spacing: 0) {
                 if let review = activePendingReview {
-                    pendingPlanBanner(review)
+                    ChatPendingPlanBanner(review: review)
                         .padding(.horizontal, PipiSpacing.medium)
                         .padding(.top, PipiSpacing.small)
                 }
@@ -75,36 +78,46 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .trailing, spacing: PipiSpacing.small) {
                 if !isNearBottom {
-                    scrollToBottomButton
-                        .padding(.trailing, PipiSpacing.large)
-                        .transition(.scale.combined(with: .opacity))
+                    ChatScrollToBottomButton {
+                        scrollToBottomSignal += 1
+                    }
+                    .padding(.trailing, PipiSpacing.large)
+                    .transition(.scale.combined(with: .opacity))
                 }
 
-                ComposerBar(
-                    text: $draftText,
-                    interaction: interaction,
-                    isAborting: isAborting,
-                    haptics: appStore.preferences.hapticsEnabled,
-                    requestStop: {
-                        requestedTurn = interaction
-                        stopRequested = true
-                    },
-                    isHostOffline: !isHostOnline,
-                    isSending: isSending,
-                    errorMessage: sendErrorMessage,
-                    onDismissError: { sendErrorMessage = nil },
-                    onSend: submitMessage
-                )
-                .id(sessionKey)
-                .alert("停止当前任务？", isPresented: $stopRequested) {
-                    Button("停止任务", role: .destructive) {
-                        guard requestedTurn?.canStop(current: interaction, enabled: isHostOnline) == true else { return }
-                        triggerAbort()
+                if isReadOnlyHistoricalSession {
+                    ReadOnlyHistoricalSessionBar {
+                        showCreateReplacementSheet = true
                     }
-                    Button("取消", role: .cancel) {}
+                    .padding(.horizontal, PipiSpacing.medium)
+                    .padding(.bottom, PipiSpacing.small)
+                } else {
+                    ComposerBar(
+                        text: $draftText,
+                        interaction: interaction,
+                        isAborting: isAborting,
+                        haptics: appStore.preferences.hapticsEnabled,
+                        requestStop: {
+                            requestedTurn = interaction
+                            stopRequested = true
+                        },
+                        isHostOffline: !isHostOnline,
+                        isSending: isSending,
+                        errorMessage: sendErrorMessage,
+                        onDismissError: { sendErrorMessage = nil },
+                        onSend: submitMessage
+                    )
+                    .id(sessionKey)
+                    .alert("停止当前任务？", isPresented: $stopRequested) {
+                        Button("停止任务", role: .destructive) {
+                            guard requestedTurn?.canStop(current: interaction, enabled: isHostOnline) == true else { return }
+                            triggerAbort()
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
+                    .padding(.horizontal, PipiSpacing.medium)
+                    .padding(.bottom, PipiSpacing.small)
                 }
-                .padding(.horizontal, PipiSpacing.medium)
-                .padding(.bottom, PipiSpacing.small)
             }
             .animation(PipiMotion.standard(reduceMotion: reduceMotion), value: isNearBottom)
         }
@@ -167,6 +180,23 @@ struct ChatView: View {
                 }
             )
         }
+        .sheet(isPresented: $showCreateReplacementSheet) {
+            CreateSessionSheet(
+                lockedHostId: sessionKey.hostId,
+                onOpenHosts: {
+                    showCreateReplacementSheet = false
+                    dismiss()
+                },
+                onCreated: { newKey in
+                    showCreateReplacementSheet = false
+                    if let onOpenSession {
+                        onOpenSession(newKey)
+                    } else {
+                        dismiss()
+                    }
+                }
+            )
+        }
         .sensoryFeedback(.warning, trigger: abortFeedbackTrigger)
         .sensoryFeedback(.selection, trigger: sendFeedbackTrigger)
     }
@@ -195,6 +225,14 @@ struct ChatView: View {
 
     private var isHostOnline: Bool {
         appStore.runtimeByHostId[sessionKey.hostId]?.isOnline ?? false
+    }
+
+    private var isHistoricalSession: Bool {
+        sessionSummary?.state == .closed
+    }
+
+    private var isReadOnlyHistoricalSession: Bool {
+        isHostOnline && isHistoricalSession && sessionSummary?.resumable != true
     }
 
     private var isSessionRunning: Bool {
@@ -234,6 +272,8 @@ struct ChatView: View {
             return PipiColor.semanticPending
         case .error:
             return PipiColor.semanticDanger
+        case .closed:
+            return PipiColor.textSecondary
         default:
             return PipiColor.semanticSuccess
         }
@@ -256,49 +296,13 @@ struct ChatView: View {
         if sessionSummary?.mode == .planOnly {
             parts.append("仅计划")
         }
+        if isHistoricalSession, isHostOnline {
+            parts.append("历史会话")
+        }
         if !isHostOnline {
             parts.append("离线")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private func pendingPlanBanner(_ review: PendingReviewItem) -> some View {
-        NavigationLink(value: AppRoute.planReview(PlanReviewTarget(pendingItem: review))) {
-            HStack(spacing: PipiSpacing.medium) {
-                PipiStatusDot(color: PipiColor.semanticPending, size: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("待审阅")
-                        .font(PipiTypography.caption.weight(.semibold))
-                        .foregroundStyle(PipiColor.textPrimary)
-                    Text(review.review.title.isEmpty ? review.projectDisplayName : review.review.title)
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-            .padding(.horizontal, PipiSpacing.medium + 2)
-            .padding(.vertical, PipiSpacing.small + 2)
-            .pipiGlass(in: RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous), interactive: true)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var scrollToBottomButton: some View {
-        Button {
-            scrollToBottomSignal += 1
-        } label: {
-            Image(systemName: "arrow.down")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(PipiColor.textPrimary)
-                .frame(width: 38, height: 38)
-                .pipiGlass(in: Circle(), interactive: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("回到底部")
     }
 
     // MARK: - 交互动作
@@ -375,6 +379,74 @@ struct ChatView: View {
             }
             isAborting = false
         }
+    }
+}
+
+private struct ChatPendingPlanBanner: View {
+    let review: PendingReviewItem
+
+    var body: some View {
+        NavigationLink(value: AppRoute.planReview(PlanReviewTarget(pendingItem: review))) {
+            HStack(spacing: PipiSpacing.medium) {
+                PipiStatusDot(color: PipiColor.semanticPending, size: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("待审阅")
+                        .font(PipiTypography.caption.weight(.semibold))
+                        .foregroundStyle(PipiColor.textPrimary)
+                    Text(review.review.title.isEmpty ? review.projectDisplayName : review.review.title)
+                        .font(PipiTypography.caption)
+                        .foregroundStyle(PipiColor.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PipiColor.textSecondary)
+            }
+            .padding(.horizontal, PipiSpacing.medium + 2)
+            .padding(.vertical, PipiSpacing.small + 2)
+            .pipiGlass(in: RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous), interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ChatScrollToBottomButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(PipiColor.textPrimary)
+                .frame(width: 38, height: 38)
+                .pipiGlass(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("回到底部")
+    }
+}
+
+private struct ReadOnlyHistoricalSessionBar: View {
+    let onCreateSession: () -> Void
+
+    var body: some View {
+        HStack(spacing: PipiSpacing.medium) {
+            Text("历史会话（仅可查看）")
+                .font(PipiTypography.caption)
+                .foregroundStyle(PipiColor.textSecondary)
+            Spacer()
+            Button("新建会话", action: onCreateSession)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, PipiSpacing.medium)
+        .padding(.vertical, PipiSpacing.small + 2)
+        .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
+                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
+        )
     }
 }
 

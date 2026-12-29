@@ -36,6 +36,7 @@ type PiRPCOptions struct {
 	PiBinary           string
 	AllowedRoots       []string
 	ScratchpadRoot     string
+	PiSessionsDir      string
 	ExtraArgs          []string
 	MaxLineBytes       int
 	ShutdownGrace      time.Duration
@@ -50,6 +51,7 @@ type PiRPCProvider struct {
 	piBinary           string
 	allowedRoots       []string
 	scratchpadRoot     string
+	piSessionsDir      string
 	extraArgs          []string
 	maxLineBytes       int
 	shutdownGrace      time.Duration
@@ -62,10 +64,11 @@ type PiRPCProvider struct {
 	sessions map[string]*piRPCSession
 }
 
-// 编译期断言：PiRPCProvider 实现 agent.Provider，piRPCSession 实现 agent.SessionHandle。
+// 编译期断言：PiRPCProvider 实现 agent.Provider，piRPCSession 实现 agent.SessionHandle 与 SessionFileProvider。
 var (
-	_ Provider      = (*PiRPCProvider)(nil)
-	_ SessionHandle = (*piRPCSession)(nil)
+	_ Provider            = (*PiRPCProvider)(nil)
+	_ SessionHandle       = (*piRPCSession)(nil)
+	_ SessionFileProvider = (*piRPCSession)(nil)
 )
 
 // NewPiRPCProvider 创建 PiRPCProvider 实例。
@@ -95,6 +98,7 @@ func NewPiRPCProvider(opts PiRPCOptions) *PiRPCProvider {
 		piBinary:           opts.PiBinary,
 		allowedRoots:       roots,
 		scratchpadRoot:     strings.TrimSpace(opts.ScratchpadRoot),
+		piSessionsDir:      strings.TrimSpace(opts.PiSessionsDir),
 		extraArgs:          extra,
 		maxLineBytes:       opts.MaxLineBytes,
 		shutdownGrace:      opts.ShutdownGrace,
@@ -104,6 +108,13 @@ func NewPiRPCProvider(opts PiRPCOptions) *PiRPCProvider {
 		onActiveCount:      opts.OnActiveCount,
 		sessions:           make(map[string]*piRPCSession),
 	}
+}
+
+func (p *PiRPCProvider) effectivePiSessionsDir() string {
+	if p.piSessionsDir != "" {
+		return p.piSessionsDir
+	}
+	return DefaultPiSessionsDir()
 }
 
 // Kind 返回该 Provider 的协议标识 "pi-rpc"。
@@ -187,7 +198,11 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 
 	var canonicalResume string
 	if strings.TrimSpace(spec.ResumeSessionPath) != "" {
-		canonicalResume, err = ValidateAllowedPath(spec.ResumeSessionPath, p.allowedRoots)
+		if spec.TrustedResumeFile {
+			canonicalResume, err = ValidateResumeSessionFile(spec.ResumeSessionPath, p.allowedRoots, p.effectivePiSessionsDir())
+		} else {
+			canonicalResume, err = ValidateAllowedPath(spec.ResumeSessionPath, p.allowedRoots)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resumeSessionPath denied: %w", err)
 		}
@@ -246,14 +261,16 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 
 	nowMs := p.now().UnixMilli()
 	sess := &piRPCSession{
-		id:        sessionID,
-		provider:  p,
-		cmd:       cmd,
-		pgid:      cmd.Process.Pid,
-		stdin:     stdin,
-		eventsCh:  make(chan NormalizedEvent, defaultEventChanCapacity),
-		waitDone:  make(chan struct{}),
-		pendingUI: make(map[string]string),
+		id:          sessionID,
+		provider:    p,
+		cmd:         cmd,
+		pgid:        cmd.Process.Pid,
+		stdin:       stdin,
+		eventsCh:    make(chan NormalizedEvent, defaultEventChanCapacity),
+		waitDone:    make(chan struct{}),
+		pendingUI:   make(map[string]string),
+		sessionFile: canonicalResume,
+		seq:         spec.InitialSeq,
 		summary: protocol.SessionSummary{
 			SessionID:    sessionID,
 			Provider:     ProviderKindPiRPC,
@@ -263,6 +280,7 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 			ProjectName:  projectName,
 			Title:        title,
 			State:        protocol.SessionStateIdle,
+			LatestSeq:    spec.InitialSeq,
 			IsScratchpad: spec.Scratchpad,
 			UpdatedAt:    nowMs,
 		},
@@ -328,13 +346,14 @@ type piRPCSession struct {
 	stdinMu sync.Mutex
 	stdin   io.WriteCloser
 
-	stateMu   sync.Mutex
-	summary   protocol.SessionSummary
-	pendingUI map[string]string // requestId -> Pi method ("confirm"|"select"|"input"|"editor")
-	seq       uint64
-	turnSeq   uint64
-	curTurnID string
-	closed    bool
+	stateMu     sync.Mutex
+	summary     protocol.SessionSummary
+	sessionFile string
+	pendingUI   map[string]string // requestId -> Pi method ("confirm"|"select"|"input"|"editor")
+	seq         uint64
+	turnSeq     uint64
+	curTurnID   string
+	closed      bool
 
 	cmdCounter   atomic.Uint64
 	emitMu       sync.RWMutex
@@ -346,6 +365,12 @@ type piRPCSession struct {
 
 func (s *piRPCSession) ID() string {
 	return s.id
+}
+
+func (s *piRPCSession) SessionFile() string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.sessionFile
 }
 
 func (s *piRPCSession) Events() <-chan NormalizedEvent {
@@ -829,6 +854,9 @@ func (s *piRPCSession) handleRPCResponse(msg map[string]any) {
 	if streaming, okStr := data["isStreaming"].(bool); okStr && streaming {
 		s.summary.State = protocol.SessionStateRunning
 	}
+	if sf, okSF := data["sessionFile"].(string); okSF && strings.TrimSpace(sf) != "" {
+		s.sessionFile = strings.TrimSpace(sf)
+	}
 	s.summary.UpdatedAt = s.provider.now().UnixMilli()
 	s.stateMu.Unlock()
 	s.provider.notifyActiveCount()
@@ -947,11 +975,13 @@ func (s *piRPCSession) emitSessionEvent(kind string, data any) {
 
 func (s *piRPCSession) emitSummaryUpdate() {
 	sum := s.Summary()
+	sessionFile := s.SessionFile()
 	s.tryEmit(NormalizedEvent{
-		Kind:      EventKindSessionUpdated,
-		SessionID: s.id,
-		TS:        s.provider.now().UnixMilli(),
-		Summary:   &sum,
+		Kind:        EventKindSessionUpdated,
+		SessionID:   s.id,
+		TS:          s.provider.now().UnixMilli(),
+		Summary:     &sum,
+		SessionFile: sessionFile,
 	})
 }
 

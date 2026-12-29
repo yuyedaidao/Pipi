@@ -77,10 +77,10 @@
 
 | 页面 | 视觉布局规范 | 关键交互与性能要求 |
 | :--- | :--- | :--- |
-| **1. 工作台首页（`Home`）** | 大标题 `Pipi` + 副标题在线状态 + 右上角系统原生 **`ToolbarItemGroup`** 双按钮（左：主机管理图标叠极简状态点；右：独立设置图标，由系统自动提供单层 Liquid Glass）；**置顶「待审批与交互快捷栏」**（局部琥珀色提示，**始终跨主机聚合**，显式标注「独立审批」`sessionId == nil`、关联会话 Plan 或阻塞型 UI 弹窗）；下方「活跃会话列表」（按最近活跃倒排，M2 叠加 `终端同步` 徽标）；右下角唯一黑白圆形加号 | **单机极简、多机自适应聚合**：仅配对 1 台主机时自动隐藏筛选芯片与每行主机副标签；≥ 2 台主机时浮现主机筛选芯片（`全部 / 各主机`）与轻量主机标签；存在离线主机时按需浮现紧凑离线诊断轻条（在线零占位）；**0 台主机空态**直接在首页呈现两步扫码引导（`pipid pair` → 扫码）；「新建任务」Sheet 在多机时支持顶部切换在线主机并联动刷新 `allowed_roots`（M2 叠加 `Plan-Only` 开关） |
+| **1. 工作台首页（`Home`）** | 大标题 `Pipi` + 右上角系统原生 **`ToolbarItemGroup`** 双按钮（左：主机管理图标叠极简状态点，有在线主机为绿、全离线为灰；右：独立设置图标，由系统自动提供单层 Liquid Glass）；复用 `WorkspaceSessionFeedView`：**置顶「待审批与交互快捷栏」**（局部琥珀色提示，**始终跨主机聚合**，显式标注「独立审批」`sessionId == nil`、关联会话 Plan 或阻塞型 UI 弹窗）；下方按项目/随手聊分组的可折叠卡片（同一卡片内统一按最近活跃时间倒排混合展示活跃与历史会话，历史会话用静音空心圆环标识，M2 叠加 `终端同步` 徽标）；右下角唯一 `45×45` 液态玻璃圆形加号 | **单机极简、多机自适应聚合 + 离线摘要缓存**：仅配对 1 台主机时自动隐藏筛选芯片与每行主机副标签；≥ 2 台主机时浮现主机筛选芯片（`全部 / 各主机`）与轻量主机标签；离线时借助 `SessionCacheStore` 展示上次同步会话摘要与轻量离线提示条，仍支持点进 `ChatView` 预先编辑草稿；**0 台主机空态**直接在首页呈现两步扫码引导（`pipid pair` → 扫码）；「新建任务」Sheet 在多机时支持顶部切换在线主机并联动刷新 `allowed_roots`（M2 叠加 `Plan-Only` 开关） |
 | **2. 极简流式对话页（`Chat`）** | 从 `Home` 1 步直达、返回回 `Home`。**用户消息**右对齐 `bgSurface` 圆角气泡；**Agent 回复**无气泡左对齐通栏排版；思考过程与工具调用默认单行可折叠微胶囊；顶栏保留项目名 + 所属主机（M2 叠加轻量 Git 改动数胶囊）；悬浮「待审阅」横幅；底部悬浮玻璃输入胶囊（Composer Pill） | 后台 `actor` 33ms 节流合帧；用户一旦上滑浏览历史**绝不抢滚动条**并浮现「回到底部」玻璃小圆钮；代码块排版遵循设置页「横向滚动 / 自动换行」偏好；空闲发 `prompt` / 运行中轻点 `follow_up`，长按松手 `steer`；离线自动落盘草稿；阻塞型 `session.ui_request` 弹出半屏原生 Sheet；语音复用系统键盘听写 |
 | **3. 纯原生计划审阅页（`PlanReviewView`）** | 从 `Home` 待审栏、Chat 横幅或锁屏 DeepLink 1 步直达。原生导航栏（返回、标题、独立/会话来源与批注计数、刷新）+ 纯原生分块 Markdown 正文（标题/段落/列表/代码块）+ **`:::question` 原生单/多选卡片**（标出 `Recommended`）+ 底部常驻 `GlassEffectContainer` 双操作栏（「退回修改 (N)」与「批准执行」） | **零 WebView，目标打开耗时 <50ms**；轻点任意段落弹出原生批注输入框，已批注段落左侧显示 `3pt` 琥珀竖条与内联批注气泡（支持编辑/删除）；点击「批准执行」遵循设置页防误触二次确认开关（可附备注 `note`）；独立审批与关联会话审批体验一致；`REVIEW_STALE` 保留本地未提交批注并自动刷新；完成或收到 `plannotator.closed` 触发 `.success` 触觉并自动返回；M2 扩展原生 Diff Review |
-| **4. 主机管理与配对（`Hosts`，独立二级页）** | 从首页右上角系统原生双按钮左侧进入；顶部导航返回工作台 + 居中标题 `主机管理` + 右上角系统原生 `ToolbarItem` 扫码按钮；已配对主机列表展示名称、状态和离线时的上次在线时间，连接详情按需展示诊断参数 | 专注设备运维，**不混放全局应用设置**；支持一键跳转该主机筛选后的会话列表、离线主机手动重试探测、左滑重命名/本机解绑及相机扫码配对 |
+| **4. 主机管理与主机专属会话页（`Hosts` / `HostSessionsView`）** | 从首页右上角系统原生双按钮左侧进入；顶部导航返回工作台 + 居中标题 `主机管理` + 右上角系统原生 `ToolbarItem` 扫码按钮；单组列表直接展示各主机名称、状态和离线时的上次在线时间（无冗余分组标题、行内详情或会话按钮），整行点击进入 **`HostSessionsView`**；`HostSessionsView` 复用 `WorkspaceSessionFeedView` 展示该主机待处理项与按项目分组的全部会话（活跃 + 历史），右上角原生 `info.circle` 按钮弹出 `HostConnectionDetailsSheet` 查看连接状态与诊断参数 | 专注设备运维与单机工作台，**不混放全局应用设置**；主机列表与主机专属会话页均支持下拉刷新（未在线主机触发立即重连探测，在线主机刷新会话快照）；主机专属会话页在线时右下角 `+` 锁定当前主机新建会话；离线时仍可浏览上次同步的缓存会话并点进 `ChatView` 写离线草稿；列表左滑重命名/本机解绑及相机扫码配对 |
 | **5. 应用设置（`Settings`，独立二级页）** | 从首页右上角融合按钮右侧进入；标准原生分组列表，收敛为 **6 大极简分组**：<br>1. **外观与阅读**：外观模式（`跟随系统 / 浅色 / 深色`）、代码块自动换行、触觉反馈开关；<br>2. **审批与交互习惯**：「批准执行」防误触二次确认、工具卡片默认状态（M2 叠加默认 `Plan-Only` 与代码审阅反馈默认发送方式）；<br>3. **通知与锁屏提醒（APNs）**：推送授权与重新同步、脱敏隐私边界说明、3 类事件提醒偏好；<br>4. **安全、设备与本地数据**：本机设备名（可改）与 `deviceId` 短指纹、可选 Face ID 应用锁、`DraftStore` 离线草稿计数与清空；<br>5. **连接与诊断**：一键中继连通性自检（iOS Doctor 测 `/healthz` RTT）、导出脱敏 `OSLog` 诊断日志；<br>6. **关于**：极简三行等高列表——左侧 `Pipi` / 右侧 `<版本号> (<构建号>) ›`、`问题反馈与建议 ›`、`隐私政策 ›`（不加多余副标题与底部重复注脚） | 全部设置项与全局页面实时联动；点击「关于」三行分别打开原生 Sheet：关于详情（展示完整版本号、构建号、Bundle ID、`Protocol v1` 与加密套件，支持复制环境信息）、问题反馈（GitHub Issues 与脱敏模板复制）、隐私政策（零知识 E2EE、脱敏推送、Keychain 隔离与零第三方埋点承诺） |
 
 ---
@@ -121,7 +121,7 @@ ios-app/
     ├── App/                          # PipiApp.swift, AppDelegate (APNs), AppStore, DeepLinkRouter
     ├── DesignSystem/                 # PipiColor, PipiTypography, PipiSpacing, PipiGlass, 原子组件
     ├── Features/
-    │   ├── Home/                     # HomeView, PendingReviewsBar, HostFilterChips, OfflineBanner, CreateSessionSheet, EmptyOnboardingView
+    │   ├── Home/                     # HomeView, PendingReviewsBar, HostFilterChips, CreateSessionSheet, EmptyOnboardingView
     │   ├── Chat/                     # ChatView, MessageListView, ToolCallCard, ComposerBar, UIRequestSheet
     │   ├── PlanReview/               # PlanReviewView, PlanBlockView, QuestionCardView, CommentSheet, ApprovalDock
     │   ├── Hosts/                    # HostsManageView, HostRowView, QRScannerView, PairConfirmSheet
@@ -217,7 +217,7 @@ ios-app/
 
 ## iOS 工作台精简规范
 
-首页使用系统动态背景和项目卡片。唯一的新建按钮为右下角 50 pt 黑白圆形加号，辅助功能名称为「新建任务」。运行、待处理、异常分别用蓝、橙、红色小圆点。空闲与关闭用灰色，空闲本身不能证明执行成功。主机在线可用绿色。
+首页使用系统动态背景和项目卡片。唯一的新建按钮为右下角 `45×45` 液态玻璃圆形加号（与对话页回到底部玻璃圆钮风格一致），辅助功能名称为「新建任务」。运行、待处理、异常分别用蓝、橙、红色小圆点。空闲与关闭用灰色，空闲本身不能证明执行成功。主机在线可用绿色。
 
 ### 输入区行为
 

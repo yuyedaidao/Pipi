@@ -274,13 +274,28 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         }
     }
 
+    /// 返回按 `hostId` 筛选的待审与阻塞交互项。
+    public func pendingActions(for hostId: String) -> [PendingActionItem] {
+        allPendingActions.filter { action in
+            switch action {
+            case let .review(item):
+                return item.hostId == hostId
+            case let .uiRequest(item):
+                return item.hostId == hostId
+            }
+        }
+    }
+
     /// 返回按最近活跃时间倒排的会话列表；可按 `hostId` 筛选（`nil` 表示全部主机）。
-    public func sortedSessions(filteredByHostId hostId: String? = nil) -> [WorkspaceSessionItem] {
+    public func sortedSessions(
+        filteredByHostId hostId: String? = nil,
+        includeClosed: Bool = true
+    ) -> [WorkspaceSessionItem] {
         let reviewSessionKeys = Set(pendingReviews.compactMap(\.linkedSessionKey))
         let uiSessionKeys = Set(pendingUIRequests.map(\.sessionKey))
 
         let items: [WorkspaceSessionItem] = sessionsByKey.compactMap { key, summary in
-            if summary.state == .closed {
+            if !includeClosed, summary.state == .closed {
                 return nil
             }
             if let hostId, key.hostId != hostId {

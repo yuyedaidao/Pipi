@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -298,4 +300,116 @@ func seqAt(list []SessionEventRecord, idx int) uint64 {
 		return 0
 	}
 	return list[idx].Seq
+}
+
+func TestStoreLegacyMigrationPreservesSessionFileAndListsRecent(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// 1. 先创建不含 is_scratchpad / session_file 的旧表结构。
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy raw db: %v", err)
+	}
+	const legacyDDL = `
+CREATE TABLE sessions (
+	session_id            TEXT PRIMARY KEY,
+	provider              TEXT NOT NULL,
+	source                TEXT NOT NULL,
+	mode                  TEXT NOT NULL,
+	cwd                   TEXT NOT NULL,
+	worktree_path         TEXT,
+	project_name          TEXT NOT NULL,
+	title                 TEXT NOT NULL,
+	state                 TEXT NOT NULL,
+	model                 TEXT NOT NULL DEFAULT '',
+	thinking_level        TEXT NOT NULL DEFAULT '',
+	latest_seq            INTEGER NOT NULL DEFAULT 0,
+	pending_review_id     TEXT,
+	pending_ui_request_id TEXT,
+	client_session_key    TEXT UNIQUE,
+	created_at            INTEGER NOT NULL,
+	updated_at            INTEGER NOT NULL
+);`
+	if _, err = rawDB.ExecContext(ctx, legacyDDL); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if closeErr := rawDB.Close(); closeErr != nil {
+		t.Fatalf("close legacy raw db: %v", closeErr)
+	}
+
+	// 2. 使用 store.Open 触发幂等迁移。
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open migrated store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close migrated store: %v", closeErr)
+		}
+	}()
+
+	// 3. UpsertSession 保存 session_file 与 is_scratchpad，后续空值更新不可覆盖丢失。
+	if err = st.UpsertSession(ctx, SessionRecord{
+		SessionID:    "sess_keep",
+		Provider:     "pi-rpc",
+		Source:       "rpc",
+		Mode:         "normal",
+		Cwd:          "/tmp/scratch",
+		ProjectName:  "Scratchpad",
+		Title:        "Keep",
+		State:        "idle",
+		IsScratchpad: true,
+		SessionFile:  "/tmp/pi/sess_keep.jsonl",
+		CreatedAt:    100,
+		UpdatedAt:    200,
+	}); err != nil {
+		t.Fatalf("upsert initial: %v", err)
+	}
+	if err = st.UpsertSession(ctx, SessionRecord{
+		SessionID:   "sess_keep",
+		Provider:    "pi-rpc",
+		Source:      "rpc",
+		Mode:        "normal",
+		Cwd:         "/tmp/scratch",
+		ProjectName: "Scratchpad",
+		Title:       "Keep Updated",
+		State:       "closed",
+		CreatedAt:   100,
+		UpdatedAt:   300,
+	}); err != nil {
+		t.Fatalf("upsert empty fields: %v", err)
+	}
+	got, err := st.GetSessionByID(ctx, "sess_keep")
+	if err != nil {
+		t.Fatalf("GetSessionByID: %v", err)
+	}
+	if !got.IsScratchpad || got.SessionFile != "/tmp/pi/sess_keep.jsonl" || got.State != "closed" {
+		t.Fatalf("expected preserved scratchpad & sessionFile, got %+v", got)
+	}
+
+	// 4. ListRecentSessions 按 updated_at DESC, session_id ASC 排序并遵循 limit。
+	for i := 1; i <= 5; i++ {
+		if err = st.UpsertSession(ctx, SessionRecord{
+			SessionID:   fmt.Sprintf("sess_%d", i),
+			Provider:    "pi-rpc",
+			Source:      "rpc",
+			Mode:        "normal",
+			Cwd:         "/tmp/work",
+			ProjectName: "work",
+			Title:       "t",
+			State:       "closed",
+			CreatedAt:   100,
+			UpdatedAt:   int64(1000 + i),
+		}); err != nil {
+			t.Fatalf("upsert %d: %v", i, err)
+		}
+	}
+	recent, err := st.ListRecentSessions(ctx, 3)
+	if err != nil {
+		t.Fatalf("ListRecentSessions: %v", err)
+	}
+	if len(recent) != 3 || recent[0].SessionID != "sess_5" || recent[1].SessionID != "sess_4" || recent[2].SessionID != "sess_3" {
+		t.Fatalf("unexpected recent ordering: %+v", recent)
+	}
 }

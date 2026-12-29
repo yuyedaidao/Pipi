@@ -69,6 +69,64 @@ extension AppStore {
         }
     }
 
+    /// 主机管理页下拉刷新：对所有未在线主机触发立即重连探测，已在线主机保持连接并顺带刷新会话列表。
+    func refreshHostsOnPull() async {
+        guard !hosts.isEmpty else { return }
+
+        let offlineIds = hosts
+            .map(\.hostId)
+            .filter { runtimeByHostId[$0]?.isOnline != true }
+        let onlineIds = hosts
+            .map(\.hostId)
+            .filter { runtimeByHostId[$0]?.isOnline == true }
+
+        for hostId in offlineIds {
+            guard !Task.isCancelled else { return }
+            await reconnectHost(hostId: hostId)
+        }
+        for hostId in onlineIds {
+            guard !Task.isCancelled else { return }
+            await workspaceCoordinator.requestSessionList(for: hostId)
+        }
+
+        await waitForHostsToSettle(offlineIds)
+    }
+
+    /// 单机专属会话页下拉刷新：在线时刷新会话列表，离线时触发重连探测并等待收敛。
+    func refreshHostOnPull(hostId: String) async {
+        if runtimeByHostId[hostId]?.isOnline == true {
+            await workspaceCoordinator.requestSessionList(for: hostId)
+            return
+        }
+        await reconnectHost(hostId: hostId)
+        await waitForHostsToSettle([hostId])
+    }
+
+    private func waitForHostsToSettle(_ offlineIds: [String]) async {
+        guard !offlineIds.isEmpty else { return }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let minFeedback: Duration = .milliseconds(450)
+        let maxWait: Duration = .seconds(2.5)
+
+        while !Task.isCancelled {
+            let elapsed = start.duration(to: clock.now)
+            let allSettled = offlineIds.allSatisfy { hostId in
+                switch runtimeByHostId[hostId]?.connectionState {
+                case .connected, .hostOffline, .unauthorized:
+                    return true
+                case .connecting, .reconnecting, .disconnected, .none:
+                    return false
+                }
+            }
+            if (allSettled && elapsed >= minFeedback) || elapsed >= maxWait {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
     /// 停止并清理指定宿主机的 WSS 连接任务。
     func stopTransport(for hostId: String) async {
         eventTasks[hostId]?.cancel()
@@ -83,21 +141,7 @@ extension AppStore {
 
         switch event {
         case .stateChanged(let newState):
-            status.connectionState = newState
-            if case .hostOffline(let lastSeenAt) = newState {
-                if let lastSeenAt {
-                    status.lastSeenAt = lastSeenAt
-                    try? await hostStore.updateLastSeen(hostId: hostId, timestamp: lastSeenAt)
-                    hosts = (try? await hostStore.listHosts()) ?? hosts
-                }
-            } else if case .connected = newState {
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                status.lastSeenAt = nowMs
-                status.lastErrorMessage = nil
-            } else if case .unauthorized(let message) = newState {
-                status.lastErrorMessage = message
-            }
-            runtimeByHostId[hostId] = status
+            await applyConnectionState(newState, status: &status, for: hostId)
 
         case .epochUpdated(let sendEpoch, let recvEpoch):
             status.sendEpoch = sendEpoch
@@ -125,17 +169,55 @@ extension AppStore {
         await workspaceCoordinator.handleTransportEvent(event, for: hostId)
     }
 
+    private func applyConnectionState(
+        _ newState: TransportConnectionState,
+        status: inout HostRuntimeStatus,
+        for hostId: String
+    ) async {
+        switch newState {
+        case .connected:
+            // 仅中继 WS 建连并发出 host.hello 尚不能证明宿主机在线，保持 connecting 直至收到宿主机首帧 E2EE 业务消息，
+            // 避免离线主机在 50ms 内出现「连接中 -> 假在线 -> 主机离线」闪动。
+            if status.connectionState != .connected {
+                status.connectionState = .connecting
+            }
+        case .hostOffline(let lastSeenAt):
+            status.connectionState = newState
+            if let lastSeenAt {
+                let changed = status.lastSeenAt != lastSeenAt
+                status.lastSeenAt = lastSeenAt
+                if changed {
+                    try? await hostStore.updateLastSeen(hostId: hostId, timestamp: lastSeenAt)
+                    hosts = (try? await hostStore.listHosts()) ?? hosts
+                }
+            }
+        case .unauthorized(let message):
+            status.connectionState = newState
+            status.lastErrorMessage = message
+        case .disconnected, .connecting, .reconnecting:
+            status.connectionState = newState
+        }
+        runtimeByHostId[hostId] = status
+    }
+
     private func applyInnerRuntimeStatus(
         _ inner: InnerEnvelope,
         status: inout HostRuntimeStatus,
         for hostId: String
     ) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if status.connectionState != .connected {
+            status.connectionState = .connected
+            status.lastSeenAt = nowMs
+            status.lastErrorMessage = nil
+            runtimeByHostId[hostId] = status
+        }
+
         if inner.type == .error, let err = try? inner.decodePayload(ErrorPayload.self) {
             status.lastErrorMessage = err.code.localizedRecoveryHint
             runtimeByHostId[hostId] = status
             appendDiagnosticLog("收到宿主机错误：\(err.code.rawValue)")
         } else if inner.type == .hostStatus {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             status.lastSeenAt = nowMs
             status.lastErrorMessage = nil
             runtimeByHostId[hostId] = status

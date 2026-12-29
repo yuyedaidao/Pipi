@@ -8,6 +8,7 @@ struct CreateSessionSheet: View {
     @Environment(AppStore.self) private var appStore
     @Environment(\.dismiss) private var dismiss
 
+    let lockedHostId: String?
     let onOpenHosts: () -> Void
     let onCreated: (SessionKey) -> Void
 
@@ -25,9 +26,11 @@ struct CreateSessionSheet: View {
     @State private var errorMessage: String?
 
     init(
+        lockedHostId: String? = nil,
         onOpenHosts: @escaping () -> Void,
         onCreated: @escaping (SessionKey) -> Void
     ) {
+        self.lockedHostId = lockedHostId
         self.onOpenHosts = onOpenHosts
         self.onCreated = onCreated
     }
@@ -62,7 +65,10 @@ struct CreateSessionSheet: View {
     }
 
     private var onlineHosts: [PairedHostRecord] {
-        appStore.onlineHosts
+        if let lockedHostId {
+            return appStore.onlineHosts.filter { $0.hostId == lockedHostId }
+        }
+        return appStore.onlineHosts
     }
 
     private var activeHost: PairedHostRecord? {
@@ -84,7 +90,10 @@ struct CreateSessionSheet: View {
     private var offlineUnavailableState: some View {
         VStack(spacing: PipiSpacing.large) {
             ContentUnavailableView {
-                Label("暂无在线主机", systemImage: "wifi.slash")
+                Label(
+                    lockedHostId.map { "\(appStore.hostName(for: $0)) 当前离线" } ?? "暂无在线主机",
+                    systemImage: "wifi.slash"
+                )
             } description: {
                 Text("请检查电脑连接后重试。")
             } actions: {
@@ -107,7 +116,7 @@ struct CreateSessionSheet: View {
                 .disabled(isCreating)
             }
 
-            if onlineHosts.count >= 2 {
+            if lockedHostId == nil, onlineHosts.count >= 2 {
                 Section("目标在线主机") {
                     Picker("主机", selection: $selectedHostId) {
                         ForEach(onlineHosts) { host in
@@ -218,7 +227,9 @@ struct CreateSessionSheet: View {
     }
 
     private func syncInitialSelection() {
-        if let filterId = appStore.selectedHostFilterId,
+        if let lockedHostId {
+            selectedHostId = lockedHostId
+        } else if let filterId = appStore.selectedHostFilterId,
                   onlineHosts.contains(where: { $0.hostId == filterId }) {
             selectedHostId = filterId
         } else if let first = onlineHosts.first {

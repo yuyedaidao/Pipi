@@ -5,11 +5,10 @@ import SwiftUI
 
 /// 独立二级页：主机管理与配对（`docs/ios-design.md §2.6`）。
 ///
-/// 专注设备运维，不混放全局应用设置：展示中继 E2EE 通道状态、每台宿主机的在线/离线诊断与上次在线时间、
-/// 持久化 `epoch` 状态、手动重连探测、左滑重命名/解绑及扫码配对入口。
+/// 专注设备运维，不混放全局应用设置：展示中继 E2EE 通道状态、每台宿主机的在线/离线状态与上次在线时间、
+/// 持久化 `epoch` 详情、下拉刷新重连探测、左滑重命名/解绑及扫码配对入口。
 struct HostsManageView: View {
     @Environment(AppStore.self) private var appStore
-    @Environment(\.dismiss) private var dismiss
 
     let onScan: () -> Void
     @State private var hostPendingRename: PairedHostRecord?
@@ -35,18 +34,12 @@ struct HostsManageView: View {
                     .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                 } else {
                     ForEach(appStore.hosts) { host in
-                        HostRowView(
-                            host: host,
-                            runtime: appStore.runtimeByHostId[host.hostId] ?? HostRuntimeStatus(),
-                            showSessionsAction: appStore.isMultiHost,
-                            onViewSessions: {
-                                appStore.selectedHostFilterId = host.hostId
-                                dismiss()
-                            },
-                            onReconnect: {
-                                Task { await appStore.reconnectHost(hostId: host.hostId) }
-                            }
-                        )
+                        NavigationLink(value: AppRoute.hostSessions(host.hostId)) {
+                            HostRowView(
+                                host: host,
+                                runtime: appStore.runtimeByHostId[host.hostId] ?? HostRuntimeStatus()
+                            )
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 hostPendingDelete = host
@@ -64,10 +57,13 @@ struct HostsManageView: View {
                         }
                     }
                 }
-            } header: {
-                Text("已配对主机（\(appStore.hosts.count)）")
             }
         }
+        .refreshable {
+            await appStore.refreshHostsOnPull()
+        }
+        .animation(.default, value: appStore.runtimeByHostId)
+        .animation(.default, value: appStore.hosts)
         .navigationTitle("主机管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -141,14 +137,10 @@ struct HostsManageView: View {
     }
 }
 
-/// 单个宿主机诊断与状态行组件。
+/// 单个宿主机状态行组件（整行可点击进入 `HostSessionsView`）。
 struct HostRowView: View {
     let host: PairedHostRecord
     let runtime: HostRuntimeStatus
-    var showSessionsAction = false
-    var onViewSessions: (() -> Void)?
-    let onReconnect: () -> Void
-    @State private var showDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.small) {
@@ -171,24 +163,6 @@ struct HostRowView: View {
                 }
 
                 Spacer()
-
-                Button("连接详情", systemImage: "info.circle") { showDetails = true }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .tint(PipiColor.textSecondary)
-                    .sheet(isPresented: $showDetails) { connectionDetails }
-
-                if runtime.isOnline, showSessionsAction, let onViewSessions {
-                    Button("会话", action: onViewSessions)
-                        .font(PipiTypography.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(PipiColor.accent)
-                } else if !runtime.isOnline {
-                    Button("重试", action: onReconnect)
-                        .font(PipiTypography.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
-                        .tint(PipiColor.accent)
-                }
             }
 
             if !runtime.isOnline, let lastSeen = runtime.lastSeenAt ?? host.lastSeenAt {
@@ -201,31 +175,11 @@ struct HostRowView: View {
                 Label("部分消息未通过验证，请检查连接。", systemImage: "lock.trianglebadge.exclamationmark")
                     .font(PipiTypography.caption)
             } else if !runtime.isOnline, runtime.lastErrorMessage?.isEmpty == false {
-                Text("请检查电脑连接后重试。")
+                Text("请检查电脑连接后下拉刷新。")
                     .font(PipiTypography.caption)
             }
         }
         .padding(.vertical, PipiSpacing.xSmall)
-    }
-
-    private var connectionDetails: some View {
-        NavigationStack {
-            List {
-                LabeledContent("连接状态", value: runtime.statusLabel)
-                LabeledContent("发送 / 接收 epoch", value: "\(runtime.sendEpoch) / \(runtime.recvEpoch)")
-                if let code = runtime.lastRejectedFrameCode {
-                    LabeledContent("已拒绝的消息", value: "\(runtime.rejectedFrameCount)")
-                    LabeledContent("最近错误代码", value: code.rawValue)
-                }
-                if let message = runtime.lastErrorMessage, !message.isEmpty {
-                    Text(message).textSelection(.enabled)
-                }
-            }
-            .navigationTitle(host.hostName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { showDetails = false } }
-        }
-        .presentationDetents([.medium, .large])
     }
 
     private var indicatorColor: Color {

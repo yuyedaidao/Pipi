@@ -44,6 +44,8 @@ type SessionSpec struct {
 	Mode              string
 	Scratchpad        bool
 	ResumeSessionPath string
+	TrustedResumeFile bool
+	InitialSeq        uint64
 }
 
 // NormalizedEventKind 区分 Provider 向上游 Hub 派发的事件类别。
@@ -63,6 +65,12 @@ type NormalizedEvent struct {
 	SessionEvent *protocol.SessionEventPayload
 	UIRequest    *protocol.SessionUIRequestPayload
 	Summary      *protocol.SessionSummary
+	SessionFile  string
+}
+
+// SessionFileProvider 为可选扩展接口：向 Hub 暴露当前会话对应的本地 Pi JSONL 路径，供重启/关闭后透明续聊。
+type SessionFileProvider interface {
+	SessionFile() string
 }
 
 // Provider 抽象底层编码 Agent 引擎（pi-rpc / pi-bridge / 未来 ACP），对齐 docs/architecture.md §4.2。

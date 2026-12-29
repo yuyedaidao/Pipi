@@ -169,11 +169,53 @@ struct WorkspaceGroupingAndFileSystemTests {
         #expect(got == expected)
     }
 
+    @Test("历史会话与活跃会话统一分组排序，缓存恢复/解绑清理及 attachedSessionKey 保持")
+    func historicalSessionsGroupingCacheAndAttachPersistence() async throws {
+        let cacheStore = SessionCacheStore.inMemory()
+        let hostA = "host-cache-a"
+        let active = makeSummary(id: "s_active", cwd: "/work/Pipi", project: "Pipi", updatedAt: 200)
+        let closedNewer = makeSummary(
+            id: "s_closed_new",
+            cwd: "/work/Pipi",
+            project: "Pipi",
+            state: .closed,
+            resumable: true,
+            updatedAt: 300
+        )
+        await cacheStore.saveSessions([active, closedNewer], for: hostA)
+
+        let coordinator = WorkspaceCoordinator(
+            draftStore: DraftStore.inMemory(),
+            sessionCacheStore: cacheStore,
+            requestTimeout: .seconds(5)
+        )
+        await coordinator.bootstrapSessionCache(for: [hostA])
+        let bootSnap = await coordinator.snapshot()
+        let groups = bootSnap.groupedSessions(filteredByHostId: hostA)
+        #expect(groups.count == 1)
+        #expect(groups[0].sessions.map(\.summary.sessionId) == ["s_closed_new", "s_active"])
+        #expect(bootSnap.sortedSessions(filteredByHostId: hostA, includeClosed: false).count == 1)
+
+        // 挂载历史会话后收到 session.updated(.closed) 不应清空 attachedSessionKey。
+        let closedKey = SessionKey(hostId: hostA, sessionId: "s_closed_new")
+        await coordinator.attachSession(closedKey)
+        let updEnv = try InnerEnvelope.make(type: .sessionUpdated, sessionId: closedKey.sessionId, payload: closedNewer)
+        await coordinator.handleTransportEvent(.innerMessage(updEnv), for: hostA)
+        #expect((await coordinator.snapshot()).attachedSessionKey == closedKey)
+
+        // 解绑主机应清空内存快照与本地缓存。
+        await coordinator.unregisterHost(hostA)
+        #expect((await coordinator.snapshot()).sessionsByKey.isEmpty)
+        #expect((await cacheStore.loadAll())[hostA] == nil)
+    }
+
     private func makeSummary(
         id: String,
         cwd: String,
         project: String,
+        state: SessionState = .idle,
         isScratchpad: Bool = false,
+        resumable: Bool = false,
         updatedAt: Int64
     ) -> SessionSummary {
         SessionSummary(
@@ -185,11 +227,12 @@ struct WorkspaceGroupingAndFileSystemTests {
             worktreePath: nil,
             projectName: project,
             title: "Title \(id)",
-            state: .idle,
+            state: state,
             latestSeq: 1,
             pendingReviewId: nil,
             pendingUIRequestId: nil,
             isScratchpad: isScratchpad,
+            resumable: resumable,
             updatedAt: updatedAt
         )
     }

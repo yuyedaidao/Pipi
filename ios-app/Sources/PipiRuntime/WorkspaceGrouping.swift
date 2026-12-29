@@ -34,9 +34,12 @@ public struct ProjectSessionGroup: Sendable, Equatable, Identifiable {
 }
 
 public extension WorkspaceSnapshot {
-    /// 将活跃会话按 `(hostId, normalizedCwd)` 或统一的 `"scratchpad"` 分组，按最新活跃时间倒序排列。
-    func groupedSessions(filteredByHostId hostId: String? = nil) -> [ProjectSessionGroup] {
-        let sorted = sortedSessions(filteredByHostId: hostId)
+    /// 将活跃与历史会话按 `(hostId, normalizedCwd)` 或统一的 `"scratchpad"` 分组，按最新活跃时间倒序排列。
+    func groupedSessions(
+        filteredByHostId hostId: String? = nil,
+        includeClosed: Bool = true
+    ) -> [ProjectSessionGroup] {
+        let sorted = sortedSessions(filteredByHostId: hostId, includeClosed: includeClosed)
         guard !sorted.isEmpty else { return [] }
 
         var scratchpadItems: [WorkspaceSessionItem] = []

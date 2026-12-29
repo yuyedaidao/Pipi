@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1113,4 +1114,184 @@ func TestHubGitStatusSyncAndOpenDiffReview(t *testing.T) {
 		}
 		return false
 	}, "turn_end refreshes gitStatus and broadcasts session.updated")
+}
+
+type mockResumeProvider struct {
+	mu      sync.Mutex
+	specs   []agent.SessionSpec
+	handles []*fakeSessionHandle
+}
+
+func (m *mockResumeProvider) Kind() string { return agent.ProviderKindPiRPC }
+
+func (m *mockResumeProvider) Start(_ context.Context, spec agent.SessionSpec) (agent.SessionHandle, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.specs = append(m.specs, spec)
+	sid := spec.SessionID
+	if sid == "" {
+		sid = "sess_mock_resumed"
+	}
+	fh := newFakeSessionHandle(sid, spec.Cwd, filepath.Base(spec.Cwd))
+	fh.summary.Mode = spec.Mode
+	fh.summary.Title = spec.Title
+	fh.summary.LatestSeq = spec.InitialSeq
+	fh.summary.IsScratchpad = spec.Scratchpad
+	fh.summary.UpdatedAt = 5000
+	m.handles = append(m.handles, fh)
+	return fh, nil
+}
+
+func (m *mockResumeProvider) ListActive() []protocol.SessionSummary { return nil }
+
+func TestHubHistoricalSessionsListAttachAndResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "work")
+	piSessionsDir := filepath.Join(tmp, "pi-sessions")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatalf("mkdir allowedRoot: %v", err)
+	}
+	if err := os.MkdirAll(piSessionsDir, 0o700); err != nil {
+		t.Fatalf("mkdir piSessionsDir: %v", err)
+	}
+	resumeFile := filepath.Join(piSessionsDir, "hist-1.jsonl")
+	if err := os.WriteFile(resumeFile, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write resumeFile: %v", err)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	// 写入 1 条带 sessionFile 的历史会话（模拟进程崩溃前的 running 残留态 -> list 应归一化为 closed + resumable=true）。
+	if err = st.UpsertSession(ctx, store.SessionRecord{
+		SessionID:   "sess_hist_resumable",
+		Provider:    agent.ProviderKindPiRPC,
+		Source:      protocol.SessionSourceRPC,
+		Mode:        protocol.SessionModeNormal,
+		Cwd:         allowedRoot,
+		ProjectName: "work",
+		Title:       "Resumable History",
+		State:       protocol.SessionStateRunning,
+		LatestSeq:   12,
+		SessionFile: resumeFile,
+		CreatedAt:   1000,
+		UpdatedAt:   2000,
+	}); err != nil {
+		t.Fatalf("upsert resumable session: %v", err)
+	}
+	if err = st.AppendSessionEvent(ctx, store.SessionEventRecord{
+		SessionID: "sess_hist_resumable",
+		Seq:       12,
+		Kind:      "user_message",
+		DataJSON:  `{"text":"old msg","delivery":"prompt"}`,
+		TS:        2000,
+	}); err != nil {
+		t.Fatalf("append event: %v", err)
+	}
+
+	// 写入 1 条无 sessionFile 的历史会话（应为 closed + resumable=false）。
+	if err = st.UpsertSession(ctx, store.SessionRecord{
+		SessionID:   "sess_hist_readonly",
+		Provider:    agent.ProviderKindPiRPC,
+		Source:      protocol.SessionSourceRPC,
+		Mode:        protocol.SessionModeNormal,
+		Cwd:         allowedRoot,
+		ProjectName: "work",
+		Title:       "ReadOnly History",
+		State:       protocol.SessionStateClosed,
+		LatestSeq:   5,
+		CreatedAt:   900,
+		UpdatedAt:   1500,
+	}); err != nil {
+		t.Fatalf("upsert readonly session: %v", err)
+	}
+
+	prov := &mockResumeProvider{}
+	h := New(Options{
+		HostID:        "host-1",
+		HostName:      "Mac",
+		AllowedRoots:  []string{allowedRoot},
+		PiSessionsDir: piSessionsDir,
+		Store:         st,
+		Provider:      prov,
+		Now:           func() time.Time { return time.UnixMilli(5000) },
+	})
+	h.Start(ctx)
+	defer func() {
+		if closeErr := h.Close(context.Background()); closeErr != nil {
+			t.Errorf("close hub: %v", closeErr)
+		}
+	}()
+
+	// 1. session.list 合并历史会话并正确归一化状态与 resumable。
+	listEnv := mustNewEnvelope(t, "m_list_hist", protocol.TypeSessionList, nil, 3000, map[string]any{})
+	listResps, err := h.HandleMessage(ctx, "ios-1", listEnv)
+	if err != nil || len(listResps) != 1 {
+		t.Fatalf("session.list failed: err=%v len=%d", err, len(listResps))
+	}
+	var snap protocol.SessionSnapshotPayload
+	if decErr := listResps[0].DecodePayload(&snap); decErr != nil {
+		t.Fatalf("decode snapshot: %v", decErr)
+	}
+	if len(snap.Sessions) != 2 {
+		t.Fatalf("expected 2 historical sessions, got %+v", snap.Sessions)
+	}
+	if snap.Sessions[0].SessionID != "sess_hist_resumable" || snap.Sessions[0].State != protocol.SessionStateClosed || !snap.Sessions[0].Resumable {
+		t.Fatalf("unexpected resumable summary: %+v", snap.Sessions[0])
+	}
+	if snap.Sessions[1].SessionID != "sess_hist_readonly" || snap.Sessions[1].State != protocol.SessionStateClosed || snap.Sessions[1].Resumable {
+		t.Fatalf("unexpected readonly summary: %+v", snap.Sessions[1])
+	}
+
+	// 2. session.attach 可挂载 SQLite 历史会话并回放事件。
+	resumableID := "sess_hist_resumable"
+	attachEnv := mustNewEnvelope(t, "m_attach_hist", protocol.TypeSessionAttach, &resumableID, 3001, protocol.SessionAttachPayload{LastSeq: 0})
+	attachResps, err := h.HandleMessage(ctx, "ios-1", attachEnv)
+	if err != nil || len(attachResps) < 3 {
+		t.Fatalf("session.attach historical failed: err=%v len=%d", err, len(attachResps))
+	}
+	if attachResps[0].Type != protocol.TypeAck || attachResps[1].Type != protocol.TypeSessionUpdated || attachResps[2].Type != protocol.TypeSessionEvent {
+		t.Fatalf("unexpected attach sequence: %s %s %s", attachResps[0].Type, attachResps[1].Type, attachResps[2].Type)
+	}
+
+	// 3. 向不可恢复历史会话发送 prompt 必须返回 PI_START_FAILED（不可返回 SESSION_NOT_FOUND）。
+	roID := "sess_hist_readonly"
+	roPromptEnv := mustNewEnvelope(t, "m_prompt_ro", protocol.TypeSessionPrompt, &roID, 3002, protocol.SessionPromptPayload{Text: "hi"})
+	roResps, err := h.HandleMessage(ctx, "ios-1", roPromptEnv)
+	if err != nil || len(roResps) != 1 || roResps[0].Type != protocol.TypeError {
+		t.Fatalf("expected error for readonly prompt, got err=%v resps=%+v", err, roResps)
+	}
+	var roErr protocol.ErrorPayload
+	if decErr := roResps[0].DecodePayload(&roErr); decErr != nil || roErr.Code != protocol.ErrPiStartFailed {
+		t.Fatalf("expected PI_START_FAILED, got %+v err=%v", roErr, decErr)
+	}
+
+	// 4. 向可恢复历史会话发送 prompt 应透明唤醒原 sessionId 并携带 InitialSeq=12 与 TrustedResumeFile=true。
+	resumePromptEnv := mustNewEnvelope(t, "m_prompt_res", protocol.TypeSessionPrompt, &resumableID, 3003, protocol.SessionPromptPayload{Text: "resume now"})
+	resResps, err := h.HandleMessage(ctx, "ios-1", resumePromptEnv)
+	if err != nil || len(resResps) < 2 {
+		t.Fatalf("resume prompt failed: err=%v resps=%+v", err, resResps)
+	}
+	if resResps[0].Type != protocol.TypeAck || resResps[1].Type != protocol.TypeSessionUpdated {
+		t.Fatalf("unexpected resume response types: %s %s", resResps[0].Type, resResps[1].Type)
+	}
+	prov.mu.Lock()
+	if len(prov.specs) != 1 {
+		prov.mu.Unlock()
+		t.Fatalf("expected 1 Start call, got %d", len(prov.specs))
+	}
+	gotSpec := prov.specs[0]
+	prov.mu.Unlock()
+	if gotSpec.SessionID != resumableID || !gotSpec.TrustedResumeFile || gotSpec.InitialSeq != 12 || gotSpec.ResumeSessionPath != resumeFile {
+		t.Fatalf("unexpected resume spec: %+v", gotSpec)
+	}
 }

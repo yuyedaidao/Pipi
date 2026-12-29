@@ -44,6 +44,34 @@
 
 ## 3. Session Handoff Log
 
+### 2026-12-29 — 主机专属会话页、SQLite 历史会话（含无缝续聊）与首页项目列表复用
+
+- **Completed**:
+  - **协议单一事实源与黄金向量（`protocol/`）**：
+    - `protocol/PROTOCOL.md`：更新 §3.2 `session.list` / `session.attach` / `session.prompt`（返回全部活跃 + 最近 100 条 SQLite 历史会话；支持挂载历史会话回放；对 `resumable: true` 的历史会话发送 `session.prompt` 透明唤醒续聊），§3.3 A `SessionSummary` 新增可选 `resumable`（默认 `false`，省略序列化），§5 `bridge.register` 新增可选 `sessionFile`。
+    - `protocol/test-vectors/protocol_frames.json`：新增 `session_snapshot_with_history` 黄金向量，同步覆盖 Go 与 Swift 双向编解码。
+  - **Go 守护进程（`daemon/`）**：
+    - `internal/protocol/types.go` & `protocol_test.go`：`SessionSummary` 新增 `Resumable bool`。
+    - `internal/store/store.go` & `store_test.go`：`sessions` 表新增 `is_scratchpad` 与 `session_file`（含幂等 `ensureSessionColumns()` 升级旧库）；`UpsertSession` 保留已有非空 `session_file` 与 `is_scratchpad`；新增 `ListRecentSessions(ctx, limit)`。
+    - `internal/agent/sandbox.go`、`provider.go`、`pi_rpc.go`、`pi_bridge.go`：新增 `DefaultPiSessionsDir()` 与 `ValidateResumeSessionFile()`（`EvalSymlinks`、`!IsSensitivePath`、常规 `.jsonl` 文件、受限目录白名单）；支持 `TrustedResumeFile`、`InitialSeq` 与 `SessionFileProvider`，`pi_rpc` 从 `get_state` 采集 `sessionFile`，`pi_bridge` 从 `bridge.register` 采集 `sessionFile`。
+    - `internal/hub/hub.go` & `hub_test.go`：`session.list` 合并活跃内存会话与 SQLite 最近 100 条历史（统一归一化为 `closed` 并计算 `resumable`）；`session.attach` 兼容 SQLite 历史回放；`session.prompt` 支持对 `resumable` 历史会话透明恢复原 `sessionId` 并延续 `latest_seq`（并发防重入），对不可恢复历史返回 `PI_START_FAILED`（避免误删条目）。
+  - **TypeScript 扩展（`pi-extension/`）**：`src/types.ts`、`src/bridge-client.ts`、`src/index.ts` 上报可选 `sessionFile`，补齐 `test/bridge-client.test.ts` 断言。
+  - **iOS Core SPM（`ios-app/Sources/`）**：
+    - `PipiProtocol`：`SessionSummary` 新增 `resumable: Bool` 并通过 `session_snapshot_with_history` 黄金向量校验。
+    - `PipiStorage`：新增 `SessionCacheStore.swift`（Swift 6 `actor`，`isExcludedFromBackup = true`，每台主机保留全部活跃 + 最近 100 条历史，解绑自动清除）与单测。
+    - `PipiRuntime`：`sortedSessions` / `groupedSessions` 默认包含历史会话；新增 `pendingActions(for:)`；`WorkspaceCoordinator` 集成缓存冷启动恢复、同步更新与解绑清理，且收到 `.closed` 时保持 `attachedSessionKey`。
+  - **iOS App UI（`ios-app/Pipi/`）**：
+    - 新增 `HostConnectionDetailsSheet.swift`、`WorkspaceSessionFeedView.swift`、`HostSessionsView.swift`；`AppRoute` 新增 `.hostSessions(String)`。
+    - `HostsManageView` 整行点击进入 `HostSessionsView`，移除行内 `info.circle` 与多机「会话」按钮；`HostSessionsView` 复用 `WorkspaceSessionFeedView` 展示当前主机待处理条与按项目分组的活跃+历史会话，右上角原生 `info.circle` 弹出主机连接详情 Sheet，支持下拉重连/刷新与锁定当前主机的 `+` 新建。
+    - `HomeView` 复用 `WorkspaceSessionFeedView`（保留多机筛选与离线缓存提示）；`ProjectSessionGroupCard` 用静音空心圆环区分历史会话；`CreateSessionSheet` 新增 `lockedHostId`；`ChatView` 支持可续聊历史直接发送唤醒、无恢复上下文旧历史在线展示只读底栏与「新建会话」按钮、离线仍可进入编辑草稿。
+  - **文档**：同步更新 `docs/ios-design.md` §2.6。
+- **Verification**:
+  - `unset GOROOT && export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" && make verify` **100% 全绿**（`ALL APPLICABLE GATES PASSED`）：
+    - `[base]`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接通过。
+    - `[go]`：`relay` 与 `daemon` 全部包 `-race` 与 `golangci-lint`（`0 issues`）通过。
+    - `[ts]`：`pi-extension` `tsc --noEmit` 0 错误、`node --test` **27/27** 通过。
+    - `[ios]`：`swiftlint` 97 文件 **0 error、1 条旧基线 warning（0 新增 warning）**、`swift test` **53 项 Swift Testing 全通过**（`7+23+5+8+5+5`）、Simulator `BUILD SUCCEEDED`。
+
 ### 2026-12-29 — iOS 界面精简（UI-01 至 UI-06）
 
 - UI-01：更新动态按钮样式和设计规范。make verify 通过。
@@ -52,6 +80,9 @@
 - UI-04：双键、长按插话和停止确认，新增交互单元测试。make verify 通过。
 - UI-05：审阅标题与 Git 栏精简。make verify 通过。
 - UI-06：主机详情收纳诊断参数，全局提示精简。make verify 通过。
+- 首页与主机管理页精简：
+  - 首页移除标题下方冗余的「N/M 台主机在线」栏与常驻红色 `OfflineBanner` 横幅，右上角主机图标改为有在线主机绿点、全离线灰点，空态卡片按需展示离线主机提示与「查看主机」入口；右下角加号改为 `45×45` 液态玻璃圆形图标。
+  - 主机管理页移除单组「已配对主机（N）」标题与行内「重试」按钮，新增列表 `.refreshable` 下拉刷新（仅重连未在线主机，已在线主机保持 E2EE 连接并顺带刷新会话快照）。
 
 - 自动验证通过 `make verify`、`make verify-ios`、`make verify-go`、`make verify-secrets`。Swift Testing 共 51 项通过。网络模块保留一条已有的复杂度警告。
 - 真机 WYQ（iPhone 16 Plus，iOS 27.3）已安装并核对 Debug 版 0.1.0（1）。尚未验证真机触感、VoiceOver 和在线端到端收发。

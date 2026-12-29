@@ -213,6 +213,18 @@ func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
 		var p SessionSummary
 		mustDecode(t, env, &p)
 		return p
+	case TypeSessionSnapshot:
+		var p SessionSnapshotPayload
+		mustDecode(t, env, &p)
+		if len(p.Sessions) == 2 {
+			if p.Sessions[0].Resumable {
+				t.Fatalf("expected active session resumable=false, got %+v", p.Sessions[0])
+			}
+			if p.Sessions[1].State != SessionStateClosed || !p.Sessions[1].Resumable {
+				t.Fatalf("expected closed resumable historical session, got %+v", p.Sessions[1])
+			}
+		}
+		return p
 	case TypePlannotatorOpened:
 		var p PlannotatorOpenedPayload
 		mustDecode(t, env, &p)
