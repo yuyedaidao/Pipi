@@ -69,6 +69,7 @@ let package = Package(
                 "PipiProtocol",
                 "PipiStorage",
                 "PipiNetwork",
+                "PipiMarkdown",
             ],
             swiftSettings: swiftSettings
         ),
@@ -108,6 +109,7 @@ let package = Package(
             name: "PipiRuntimeTests",
             dependencies: [
                 "PipiRuntime",
+                "PipiMarkdown",
                 "PipiNetwork",
                 "PipiStorage",
                 "PipiProtocol",

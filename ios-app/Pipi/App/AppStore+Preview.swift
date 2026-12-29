@@ -1,4 +1,5 @@
 import Foundation
+import PipiMarkdown
 import PipiNetwork
 import PipiProtocol
 import PipiRuntime
@@ -287,7 +288,29 @@ extension AppStore {
     }
 
     private static func makePreviewStream(key: SessionKey, nowMs: Int64) -> SessionStreamState {
-        SessionStreamState(
+        let introText = "我先读取认证刷新模块并跑一遍并发竞态测试，定位问题根因。"
+        let conclusionText = """
+        ### 并发审计结论
+
+        弱网重试携带同一 `refresh_token` 会触发并发覆盖，建议引入 `singleflight` 与 **15 秒宽限期**：
+
+        | 风险点 | 现状 | 改造方案 |
+        | :--- | :--- | :--- |
+        | 并发刷新竞态 | 无锁覆盖 | `singleflight` 合并请求 |
+        | 弱网重试掉线 | 立即失效 | 保留 `15s` 宽限期 |
+
+        ```go
+        // 使用 singleflight 合并同用户的并发刷新请求
+        res, err, _ := s.sfGroup.Do(key, func() (any, error) {
+            return s.rotateTokenWithGraceTx(ctx, oldToken)
+        })
+        ```
+
+        - [x] 已完成风险分析与测试验证
+        - [ ] 等待计划审批后开始修改代码
+        """
+
+        return SessionStreamState(
             key: key,
             messages: [
                 ChatMessageItem(
@@ -299,32 +322,50 @@ extension AppStore {
                 ChatMessageItem(
                     id: "assistant_seq_2",
                     role: .assistant,
-                    text: "已完成并发审计，核心风险集中在弱网重试同时携带同一 refresh_token 时会触发竞态覆盖。\n\n```go\nres, err, _ := s.sfGroup.Do(key, func() (any, error) {\n    return s.rotateTokenWithGraceTx(ctx, oldToken)\n})\n```\n\n我已生成结构化改造计划，等待审批放行。",
-                    thinking: "已读取 auth/refresh.go 与 store/token_repo.go，定位单用户并发刷新竞态问题…",
-                    tools: [
-                        ChatToolCall(
-                            id: "tool_1",
-                            name: "read",
-                            summary: "auth/refresh.go (L1-L186)",
-                            output: "定位 RefreshToken() 缺少 singleflight 保护。",
-                            status: .succeeded,
-                            durationMs: 42
+                    blocks: [
+                        .thinking(
+                            id: "assistant_seq_2_th_0",
+                            text: "已读取 auth/refresh.go 与 store/token_repo.go，正在核对 RefreshToken 事务隔离级别与单用户并发锁路径。",
+                            isStreaming: false
                         ),
-                        ChatToolCall(
-                            id: "tool_2",
-                            name: "bash",
-                            summary: "go test -race ./internal/auth/...",
-                            output: "PASS ok auth-service/internal/auth 0.412s",
-                            status: .succeeded,
-                            durationMs: 412
-                        )
+                        .text(
+                            id: "assistant_seq_2_tx_1",
+                            rawText: introText,
+                            markdownBlocks: ChatMarkdownParser.parse(introText, idPrefix: "assistant_seq_2_tx_1")
+                        ),
+                        .tool(
+                            ChatToolCall(
+                                id: "tool_1",
+                                name: "read",
+                                summary: "auth/refresh.go (L1-L186)",
+                                output: "定位 RefreshToken() 缺少 singleflight 保护。",
+                                status: .succeeded,
+                                durationMs: 42
+                            )
+                        ),
+                        .tool(
+                            ChatToolCall(
+                                id: "tool_2",
+                                name: "bash",
+                                summary: "go test -race ./internal/auth/...",
+                                output: "PASS ok auth-service/internal/auth 0.412s",
+                                status: .succeeded,
+                                durationMs: 412
+                            )
+                        ),
+                        .text(
+                            id: "assistant_seq_2_tx_2",
+                            rawText: conclusionText,
+                            markdownBlocks: ChatMarkdownParser.parse(conclusionText, idPrefix: "assistant_seq_2_tx_2")
+                        ),
                     ],
                     timestampMs: nowMs - 45_000,
                     isStreaming: false
-                )
+                ),
             ],
             lastAppliedSeq: 6,
-            isAttached: true
+            isAttached: true,
+            hasCompletedInitialSync: true
         )
     }
 }

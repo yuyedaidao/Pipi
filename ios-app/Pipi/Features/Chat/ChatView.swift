@@ -58,6 +58,8 @@ struct ChatView: View {
                 MessageListView(
                     messages: streamState.messages,
                     sessionState: sessionSummary?.state ?? .idle,
+                    isInitialSyncing: streamState.isInitialSyncing,
+                    prependGeneration: streamState.prependGeneration,
                     hasMoreHistory: streamState.hasMoreHistory,
                     isLoadingHistory: streamState.isLoadingHistory,
                     historyError: streamState.historyError,
@@ -65,6 +67,7 @@ struct ChatView: View {
                     hasSeqGap: streamState.hasSeqGap,
                     wrapCodeLines: appStore.preferences.wrapCodeLines,
                     toolCardDefaultState: appStore.preferences.toolCardDefaultState,
+                    hapticsEnabled: appStore.preferences.hapticsEnabled,
                     isNearBottom: $isNearBottom,
                     scrollToBottomSignal: scrollToBottomSignal,
                     onLoadOlder: {
@@ -474,4 +477,16 @@ private struct ReadOnlyHistoricalSessionBar: View {
     }
     .environment(store)
     .preferredColorScheme(.dark)
+}
+
+#Preview("对话流 - 空白会话") {
+    let store = AppStore.preview(withSampleHosts: true)
+    let key = SessionKey(
+        hostId: "9a1f2b3c-1111-4222-8333-444455556666",
+        sessionId: "sess_preview_sp"
+    )
+    NavigationStack {
+        ChatView(sessionKey: key)
+    }
+    .environment(store)
 }

@@ -16,6 +16,14 @@ enum PipiColor {
     static let semanticPending = Color.orange
     static let semanticSuccess = Color.green
     static let semanticDanger = Color.red
+
+    // 代码语法高亮语义动态色（全面基于 Apple 系统色，自动适配浅/深色与高对比度模式）
+    static let syntaxKeyword = Color(uiColor: .systemPurple)
+    static let syntaxString = Color(uiColor: .systemPink)
+    static let syntaxComment = Color(uiColor: .secondaryLabel)
+    static let syntaxNumber = Color(uiColor: .systemBlue)
+    static let syntaxType = Color(uiColor: .systemTeal)
+    static let syntaxAttribute = Color(uiColor: .systemOrange)
 }
 
 extension View {

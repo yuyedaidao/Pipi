@@ -40,7 +40,7 @@ public enum SessionStreamReducer {
             timestampMs: batch.timestampMs
         )
         if !batch.thinkingDelta.isEmpty {
-            state.messages[index].thinking.append(batch.thinkingDelta)
+            state.messages[index].appendThinking(batch.thinkingDelta)
         }
         if !batch.textDelta.isEmpty {
             state.messages[index].appendText(batch.textDelta)
@@ -54,6 +54,8 @@ public enum SessionStreamReducer {
         }
         state.lastAppliedSeq = batch.lastSeq
         state.hasSeqGap = false
+        state.isInitialSyncing = false
+        state.hasCompletedInitialSync = true
         return .applied(lastSeq: state.lastAppliedSeq)
     }
 
@@ -82,6 +84,8 @@ public enum SessionStreamReducer {
         }
         state.lastAppliedSeq = payload.seq
         state.hasSeqGap = false
+        state.isInitialSyncing = false
+        state.hasCompletedInitialSync = true
         return .applied(lastSeq: state.lastAppliedSeq)
     }
 
@@ -155,7 +159,7 @@ public enum SessionStreamReducer {
             timestampMs: timestampMs
         )
         if isThinking {
-            state.messages[idx].thinking.append(delta)
+            state.messages[idx].appendThinking(delta)
         } else {
             state.messages[idx].appendText(delta)
         }
@@ -254,11 +258,11 @@ public enum SessionStreamReducer {
             return
         }
         let msg = state.messages[lastIndex]
-        if msg.text.isEmpty, msg.thinking.isEmpty, msg.tools.isEmpty {
+        if msg.blocks.isEmpty, msg.text.isEmpty, msg.thinking.isEmpty, msg.tools.isEmpty {
             state.messages.remove(at: lastIndex)
             return
         }
-        state.messages[lastIndex].isStreaming = false
+        state.messages[lastIndex].finalizeStreaming()
     }
 
     private static func applyToolStart(
@@ -276,69 +280,47 @@ public enum SessionStreamReducer {
             turnId: payload.turnId,
             timestampMs: timestampMs
         )
-        if let toolIndex = state.messages[msgIndex].tools.firstIndex(where: { $0.id == toolId }) {
-            state.messages[msgIndex].tools[toolIndex].name = name
-            state.messages[msgIndex].tools[toolIndex].summary = summary
-            state.messages[msgIndex].tools[toolIndex].status = .running
-        } else {
-            state.messages[msgIndex].tools.append(
-                ChatToolCall(id: toolId, name: name, summary: summary, status: .running)
-            )
-        }
+        state.messages[msgIndex].upsertToolStart(id: toolId, name: name, summary: summary)
         state.messages[msgIndex].timestampMs = timestampMs
     }
 
     private static func applyToolOutput(dict: [String: JSONValue], to state: inout SessionStreamState) {
         let toolId = dict["toolCallId"]?.stringValue ?? ""
         let chunk = dict["chunk"]?.stringValue ?? ""
-        guard !chunk.isEmpty, let location = locateTool(toolId: toolId, in: state.messages) else {
-            return
-        }
-        var current = state.messages[location.messageIndex].tools[location.toolIndex].output
-        if current.count < maxToolOutputCharacters {
-            let remaining = maxToolOutputCharacters - current.count
-            if chunk.count <= remaining {
-                current.append(chunk)
-            } else {
-                current.append(String(chunk.prefix(remaining)))
-                current.append("\n…（输出过长已截断）")
+        guard !chunk.isEmpty else { return }
+        for msgIdx in state.messages.indices.reversed() {
+            let updated = state.messages[msgIdx].updateTool(toolId: toolId) { tool in
+                if tool.output.count < maxToolOutputCharacters {
+                    let remaining = maxToolOutputCharacters - tool.output.count
+                    if chunk.count <= remaining {
+                        tool.output.append(chunk)
+                    } else {
+                        tool.output.append(String(chunk.prefix(remaining)))
+                        tool.output.append("\n…（输出过长已截断）")
+                    }
+                }
             }
-            state.messages[location.messageIndex].tools[location.toolIndex].output = current
+            if updated { return }
         }
     }
 
     private static func applyToolEnd(dict: [String: JSONValue], to state: inout SessionStreamState) {
         let toolId = dict["toolCallId"]?.stringValue ?? ""
-        guard let location = locateTool(toolId: toolId, in: state.messages) else {
-            return
-        }
         let succeeded = dict["ok"]?.boolValue ?? true
         let durationMs = dict["durationMs"]?.intValue.map(Int.init)
         let preview = dict["preview"]?.stringValue
-        state.messages[location.messageIndex].tools[location.toolIndex].status = succeeded ? .succeeded : .failed
-        if let durationMs {
-            state.messages[location.messageIndex].tools[location.toolIndex].durationMs = durationMs
-        }
-        if let preview, !preview.isEmpty {
-            state.messages[location.messageIndex].tools[location.toolIndex].preview = preview
-        }
-    }
-
-    private static func locateTool(
-        toolId: String,
-        in messages: [ChatMessageItem]
-    ) -> (messageIndex: Int, toolIndex: Int)? {
-        for msgIdx in messages.indices.reversed() {
-            if !toolId.isEmpty,
-               let toolIdx = messages[msgIdx].tools.lastIndex(where: { $0.id == toolId }) {
-                return (msgIdx, toolIdx)
+        for msgIdx in state.messages.indices.reversed() {
+            let updated = state.messages[msgIdx].updateTool(toolId: toolId) { tool in
+                tool.status = succeeded ? .succeeded : .failed
+                if let durationMs {
+                    tool.durationMs = durationMs
+                }
+                if let preview, !preview.isEmpty {
+                    tool.preview = preview
+                }
             }
-            if toolId.isEmpty,
-               let runningIdx = messages[msgIdx].tools.lastIndex(where: { $0.status == .running }) {
-                return (msgIdx, runningIdx)
-            }
+            if updated { return }
         }
-        return nil
     }
 
     private static func nonEmptyString(_ raw: String?) -> String? {

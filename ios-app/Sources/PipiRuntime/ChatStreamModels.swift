@@ -1,4 +1,5 @@
 import Foundation
+import PipiMarkdown
 
 /// 用户消息发送方式（空闲 `prompt` / 运行中 `steer` / M2 `follow_up`）。
 public enum ChatDeliveryMode: String, Sendable, Equatable {
@@ -62,7 +63,7 @@ public struct ChatToolCall: Sendable, Equatable, Identifiable {
     }
 }
 
-/// 预解析的正文分块（在 Reducer 层预计算，避免在 SwiftUI `body` 内执行正则/围栏拆分）。
+/// 预解析的正文分块（兼容旧接口；新渲染路径优先使用 `ChatMarkdownBlock`）。
 public enum ChatContentSegment: Sendable, Equatable, Identifiable {
     case prose(id: String, text: String)
     case code(id: String, language: String?, code: String)
@@ -72,6 +73,45 @@ public enum ChatContentSegment: Sendable, Equatable, Identifiable {
         case let .prose(id, _):
             return id
         case let .code(id, _, _):
+            return id
+        }
+    }
+}
+
+/// 助手消息内的有序交错内容块（严格保持事件真实发生顺序）。
+public enum ChatMessageBlock: Sendable, Equatable, Identifiable {
+    case thinking(id: String, text: String, isStreaming: Bool)
+    case text(id: String, rawText: String, markdownBlocks: [ChatMarkdownBlock])
+    case tool(ChatToolCall)
+
+    public var id: String {
+        switch self {
+        case let .thinking(id, _, _):
+            return id
+        case let .text(id, _, _):
+            return id
+        case let .tool(call):
+            return "tool_\(call.id)"
+        }
+    }
+}
+
+/// 面向 UI 渲染的预聚合条目（连续 2+ 个工具自动聚合成步骤组，避免在 SwiftUI `body` 聚合）。
+public enum ChatRenderEntry: Sendable, Equatable, Identifiable {
+    case thinking(id: String, text: String, isStreaming: Bool)
+    case markdown(id: String, rawText: String, blocks: [ChatMarkdownBlock])
+    case singleTool(ChatToolCall)
+    case toolGroup(id: String, tools: [ChatToolCall])
+
+    public var id: String {
+        switch self {
+        case let .thinking(id, _, _):
+            return id
+        case let .markdown(id, _, _):
+            return id
+        case let .singleTool(call):
+            return "tool_\(call.id)"
+        case let .toolGroup(id, _):
             return id
         }
     }
@@ -89,12 +129,38 @@ public struct ChatMessageItem: Sendable, Equatable, Identifiable {
     public let role: Role
     public let turnId: String?
     public var text: String
-    public var segments: [ChatContentSegment]
     public var thinking: String
     public var tools: [ChatToolCall]
+    public var blocks: [ChatMessageBlock]
+    public internal(set) var renderEntries: [ChatRenderEntry]
     public var timestampMs: Int64
     public var isStreaming: Bool
+    var nextBlockCounter: Int = 0
 
+    /// 供向上分页滚动锚点保位使用的精确首块 ID（跨页合并进首条消息时依然指向原首块）。
+    public var firstAnchorId: String {
+        renderEntries.first?.id ?? id
+    }
+
+    /// 供助手回复「复制全文」使用的纯正文 Markdown（不含思考过程与工具输出）。
+    public var copyableResponseText: String {
+        if role != .assistant {
+            return text
+        }
+        let parts = blocks.compactMap { block -> String? in
+            if case let .text(_, rawText, _) = block {
+                let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            return nil
+        }
+        if !parts.isEmpty {
+            return parts.joined(separator: "\n\n")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 兼容初始化器：按 `thinking` → `tools` → `text` 构建初始有序块。
     public init(
         id: String,
         role: Role,
@@ -109,74 +175,54 @@ public struct ChatMessageItem: Sendable, Equatable, Identifiable {
         self.role = role
         self.turnId = turnId
         self.text = text
-        segments = Self.parseSegments(from: text, messageId: id)
         self.thinking = thinking
         self.tools = tools
         self.timestampMs = timestampMs
         self.isStreaming = isStreaming
-    }
 
-    /// 更新正文并同步刷新预解析分块缓存。
-    public mutating func appendText(_ delta: String) {
-        guard !delta.isEmpty else { return }
-        text.append(delta)
-        segments = Self.parseSegments(from: text, messageId: id)
-    }
-
-    /// 轻量围栏代码块拆分器（` ```lang ... ``` `），支持流式未闭合代码块。
-    public static func parseSegments(from text: String, messageId: String) -> [ChatContentSegment] {
-        guard !text.isEmpty else { return [] }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        var result: [ChatContentSegment] = []
-        var proseLines: [Substring] = []
-        var codeLines: [Substring] = []
-        var inCodeFence = false
-        var codeLanguage: String?
-        var segmentIndex = 0
-
-        func flushProse() {
-            let joined = proseLines.joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                result.append(.prose(id: "\(messageId)_p_\(segmentIndex)", text: joined))
-                segmentIndex += 1
+        var initialBlocks: [ChatMessageBlock] = []
+        var counter = 0
+        if role == .assistant {
+            if !thinking.isEmpty {
+                initialBlocks.append(.thinking(id: "\(id)_th_\(counter)", text: thinking, isStreaming: isStreaming))
+                counter += 1
             }
-            proseLines.removeAll(keepingCapacity: true)
-        }
-
-        func flushCode() {
-            let joined = codeLines.joined(separator: "\n")
-            result.append(.code(id: "\(messageId)_c_\(segmentIndex)", language: codeLanguage, code: joined))
-            segmentIndex += 1
-            codeLines.removeAll(keepingCapacity: true)
-            codeLanguage = nil
-        }
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCodeFence {
-                    flushCode()
-                    inCodeFence = false
-                } else {
-                    flushProse()
-                    let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    codeLanguage = lang.isEmpty ? nil : lang
-                    inCodeFence = true
-                }
-            } else if inCodeFence {
-                codeLines.append(line)
-            } else {
-                proseLines.append(line)
+            for tool in tools {
+                initialBlocks.append(.tool(tool))
+            }
+            if !text.isEmpty {
+                let blockId = "\(id)_tx_\(counter)"
+                let parsed = ChatMarkdownParser.parse(text, idPrefix: blockId)
+                initialBlocks.append(.text(id: blockId, rawText: text, markdownBlocks: parsed))
+                counter += 1
             }
         }
+        blocks = initialBlocks
+        nextBlockCounter = counter
+        renderEntries = Self.buildRenderEntries(from: initialBlocks)
+    }
 
-        if inCodeFence {
-            flushCode()
-        } else {
-            flushProse()
-        }
-        return result
+    /// 交错时间线初始化器（用于构造真实交错的测试或预览消息）。
+    public init(
+        id: String,
+        role: Role = .assistant,
+        turnId: String? = nil,
+        blocks: [ChatMessageBlock],
+        timestampMs: Int64,
+        isStreaming: Bool = false
+    ) {
+        self.id = id
+        self.role = role
+        self.turnId = turnId
+        self.blocks = blocks
+        self.timestampMs = timestampMs
+        self.isStreaming = isStreaming
+        text = ""
+        thinking = ""
+        tools = []
+        nextBlockCounter = blocks.count
+        renderEntries = []
+        rebuildDerivedState()
     }
 }
 
@@ -194,6 +240,12 @@ public struct SessionStreamState: Sendable, Equatable {
     public var hasSeqGap: Bool
     public var snapshotNotice: String?
     public var isAttached: Bool
+    /// 初次进入会话等待 `session.attach` 回放的同步态（防止闪现空会话占位）。
+    public var isInitialSyncing: Bool
+    /// 是否已完成至少一次有效同步或事件抵达。
+    public var hasCompletedInitialSync: Bool
+    /// 每次向上分页实际前置或合入历史内容时自增，用于稳定触发滚动锚点保位。
+    public var prependGeneration: UInt64
 
     public init(
         key: SessionKey,
@@ -205,7 +257,10 @@ public struct SessionStreamState: Sendable, Equatable {
         historyError: String? = nil,
         hasSeqGap: Bool = false,
         snapshotNotice: String? = nil,
-        isAttached: Bool = false
+        isAttached: Bool = false,
+        isInitialSyncing: Bool = false,
+        hasCompletedInitialSync: Bool = false,
+        prependGeneration: UInt64 = 0
     ) {
         self.key = key
         self.messages = messages
@@ -217,6 +272,9 @@ public struct SessionStreamState: Sendable, Equatable {
         self.hasSeqGap = hasSeqGap
         self.snapshotNotice = snapshotNotice
         self.isAttached = isAttached
+        self.isInitialSyncing = isInitialSyncing
+        self.hasCompletedInitialSync = hasCompletedInitialSync
+        self.prependGeneration = prependGeneration
     }
 
     /// 提取用于 Home 会话卡片展示的最近一条摘要片段。

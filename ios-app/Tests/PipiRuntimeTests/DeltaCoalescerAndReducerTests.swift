@@ -153,4 +153,84 @@ struct DeltaCoalescerAndReducerTests {
         #expect(goLang == "go")
         #expect(goCode == "fmt.Println(\"hi\")")
     }
+
+    @Test("DeltaCoalescer 与 SessionStreamReducer 严格保序交错时间线，并仅对连续 2+ 工具做步骤聚合")
+    func interleavedTimelineOrderAndToolGrouping() async throws {
+        let key = SessionKey(hostId: "host-1", sessionId: "sess-interleave")
+        let coalescer = DeltaCoalescer(interval: .milliseconds(33))
+
+        let events: [SessionEventPayload] = [
+            SessionEventPayload(seq: 1, kind: "thinking_delta", turnId: "t1", data: .object(["delta": .string("先查代码")])),
+            SessionEventPayload(seq: 2, kind: "text_delta", turnId: "t1", data: .object(["delta": .string("开始排查。")])),
+            SessionEventPayload(
+                seq: 3, kind: "tool_start", turnId: "t1",
+                data: .object(["toolCallId": .string("c1"), "name": .string("read"), "summary": .string("a.swift")])
+            ),
+            SessionEventPayload(
+                seq: 4, kind: "tool_end", turnId: "t1",
+                data: .object(["toolCallId": .string("c1"), "ok": .bool(true), "durationMs": .int(20)])
+            ),
+            SessionEventPayload(
+                seq: 5, kind: "tool_start", turnId: "t1",
+                data: .object(["toolCallId": .string("c2"), "name": .string("bash"), "summary": .string("swift test")])
+            ),
+            SessionEventPayload(
+                seq: 6, kind: "tool_end", turnId: "t1",
+                data: .object(["toolCallId": .string("c2"), "ok": .bool(true), "durationMs": .int(80)])
+            ),
+            SessionEventPayload(seq: 7, kind: "thinking_delta", turnId: "t1", data: .object(["delta": .string("整理结论")])),
+            SessionEventPayload(seq: 8, kind: "text_delta", turnId: "t1", data: .object(["delta": .string("## 完成\n\n一切正常。")])),
+            SessionEventPayload(
+                seq: 9, kind: "tool_start", turnId: "t1",
+                data: .object(["toolCallId": .string("c3"), "name": .string("grep"), "summary": .string("TODO")])
+            ),
+            SessionEventPayload(
+                seq: 10, kind: "tool_end", turnId: "t1",
+                data: .object(["toolCallId": .string("c3"), "ok": .bool(true), "durationMs": .int(15)])
+            ),
+            SessionEventPayload(seq: 11, kind: "turn_end", turnId: "t1", data: .object(["stopReason": .string("end_turn")])),
+        ]
+
+        for event in events {
+            await coalescer.push(key: key, payload: event, timestampMs: Int64(2000 + event.seq))
+        }
+        await coalescer.finish()
+
+        var state = SessionStreamState(key: key)
+        for await update in coalescer.updates {
+            switch update {
+            case let .deltaBatch(batch):
+                SessionStreamReducer.applyDeltaBatch(batch, to: &state)
+            case let .event(_, payload, timestampMs):
+                SessionStreamReducer.applyEvent(payload, timestampMs: timestampMs, to: &state)
+            }
+        }
+
+        let msg = try #require(state.messages.first)
+        #expect(!msg.isStreaming)
+        // renderEntries 应按精确时间线输出：思考 -> 正文 -> 2步工具组 -> 二次思考 -> 结论正文 -> 单个工具
+        #expect(msg.renderEntries.count == 6)
+
+        guard case let .thinking(_, th1, th1Streaming) = msg.renderEntries[0],
+              case let .markdown(_, raw1, _) = msg.renderEntries[1],
+              case let .toolGroup(_, groupTools) = msg.renderEntries[2],
+              case let .thinking(_, th2, th2Streaming) = msg.renderEntries[3],
+              case let .markdown(_, raw2, md2Blocks) = msg.renderEntries[4],
+              case let .singleTool(lastTool) = msg.renderEntries[5]
+        else {
+            Issue.record("交错 renderEntries 顺序不符: \(msg.renderEntries)")
+            return
+        }
+
+        #expect(th1 == "先查代码")
+        #expect(!th1Streaming)
+        #expect(raw1 == "开始排查。")
+        #expect(groupTools.map(\.id) == ["c1", "c2"])
+        #expect(th2 == "整理结论")
+        #expect(!th2Streaming)
+        #expect(raw2.contains("## 完成"))
+        #expect(md2Blocks.count == 2)
+        #expect(lastTool.id == "c3")
+        #expect(msg.copyableResponseText == "开始排查。\n\n## 完成\n\n一切正常。")
+    }
 }

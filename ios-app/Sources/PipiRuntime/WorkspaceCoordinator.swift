@@ -67,6 +67,7 @@ public actor WorkspaceCoordinator {
     let draftStore: DraftStore
     let sessionCacheStore: SessionCacheStore
     let requestTimeout: Duration
+    let attachSettleTimeout: Duration
     let nowProvider: @Sendable () -> Int64
 
     private let updatesContinuation: AsyncStream<WorkspaceSnapshot>.Continuation
@@ -85,18 +86,22 @@ public actor WorkspaceCoordinator {
     var pendingReplies: [String: PendingReply] = [:]
     var connectionWaiters: [UUID: ConnectionWaiter] = [:]
     var lastGapResyncSeqByKey: [SessionKey: UInt64] = [:]
+    var pendingAttachReplyIds: [String: SessionKey] = [:]
+    var attachSettleTasks: [SessionKey: Task<Void, Never>] = [:]
 
     public init(
         coalescer: DeltaCoalescer = DeltaCoalescer(interval: .milliseconds(33)),
         draftStore: DraftStore = DraftStore(),
         sessionCacheStore: SessionCacheStore = SessionCacheStore.inMemory(),
         requestTimeout: Duration = .seconds(15),
+        attachSettleTimeout: Duration = .milliseconds(600),
         nowProvider: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     ) {
         self.coalescer = coalescer
         self.draftStore = draftStore
         self.sessionCacheStore = sessionCacheStore
         self.requestTimeout = requestTimeout
+        self.attachSettleTimeout = attachSettleTimeout
         self.nowProvider = nowProvider
 
         let pair = AsyncStream.makeStream(of: WorkspaceSnapshot.self)
@@ -134,6 +139,11 @@ public actor WorkspaceCoordinator {
                 )
             }
         }
+        for task in attachSettleTasks.values {
+            task.cancel()
+        }
+        attachSettleTasks.removeAll()
+        pendingAttachReplyIds.removeAll()
         failAllConnectionWaiters()
         updatesContinuation.finish()
     }
@@ -192,8 +202,10 @@ public actor WorkspaceCoordinator {
             sessionsByKey.removeValue(forKey: key)
             streamsByKey.removeValue(forKey: key)
             lastGapResyncSeqByKey.removeValue(forKey: key)
+            attachSettleTasks.removeValue(forKey: key)?.cancel()
             await coalescer.discard(for: key)
         }
+        pendingAttachReplyIds = pendingAttachReplyIds.filter { $0.value.hostId != hostId }
         if attachedSessionKey?.hostId == hostId {
             attachedSessionKey = nil
         }
@@ -303,8 +315,14 @@ public actor WorkspaceCoordinator {
         attachedSessionKey = key
         var streamState = streamsByKey[key] ?? SessionStreamState(key: key)
         streamState.isAttached = true
+        let canExpectAttach = canExpectAttachSync(for: key.hostId)
+        let shouldShowInitialSync = canExpectAttach
+            && !streamState.hasCompletedInitialSync
+            && streamState.messages.isEmpty
+        streamState.isInitialSyncing = shouldShowInitialSync
         streamsByKey[key] = streamState
         lastGapResyncSeqByKey.removeValue(forKey: key)
+        attachSettleTasks.removeValue(forKey: key)?.cancel()
         publishSnapshot()
 
         guard let transport = transportsByHostId[key.hostId] else { return }
@@ -315,8 +333,12 @@ public actor WorkspaceCoordinator {
                 sessionId: key.sessionId,
                 payload: SessionAttachPayload(lastSeq: streamState.lastAppliedSeq)
             )
+            if shouldShowInitialSync {
+                pendingAttachReplyIds[envelope.id] = key
+            }
             try await transport.send(envelope)
         } catch {
+            clearInitialSyncing(for: key, markCompleted: false)
             Self.logger.debug("session.attach deferred until reconnect for \(key.sessionId, privacy: .private)")
         }
     }
@@ -324,11 +346,14 @@ public actor WorkspaceCoordinator {
     /// 取消订阅指定会话实时流，刷新挂起增量与草稿，避免后台继续接收无用事件。
     public func detachSession(_ key: SessionKey) async {
         await coalescer.flush(for: key)
+        attachSettleTasks.removeValue(forKey: key)?.cancel()
+        pendingAttachReplyIds = pendingAttachReplyIds.filter { $0.value != key }
         if attachedSessionKey == key {
             attachedSessionKey = nil
         }
         if var streamState = streamsByKey[key] {
             streamState.isAttached = false
+            streamState.isInitialSyncing = false
             streamsByKey[key] = streamState
         }
         lastGapResyncSeqByKey.removeValue(forKey: key)
@@ -460,28 +485,8 @@ extension WorkspaceCoordinator {
         }
     }
 
-    private func expirePendingReply(messageId: String, action: String) {
+    func expirePendingReply(messageId: String, action: String) {
         failPendingReply(messageId: messageId, error: WorkspaceCoordinatorError.requestTimedOut(action: action))
-    }
-
-    func syncHostDisplayNames(hostId: String, hostName: String) {
-        for (id, item) in reviewsByCompositeId where item.hostId == hostId {
-            reviewsByCompositeId[id] = PendingReviewItem(
-                hostId: item.hostId,
-                hostName: hostName,
-                review: item.review
-            )
-        }
-        for (id, item) in uiRequestsByCompositeId where item.hostId == hostId {
-            uiRequestsByCompositeId[id] = PendingUIRequestItem(
-                hostId: item.hostId,
-                hostName: hostName,
-                sessionId: item.sessionId,
-                projectName: item.projectName,
-                request: item.request,
-                receivedAtMs: item.receivedAtMs
-            )
-        }
     }
 
     func publishSnapshot() {

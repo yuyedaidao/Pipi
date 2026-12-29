@@ -103,4 +103,24 @@ extension WorkspaceCoordinator {
             throw error
         }
     }
+
+    func syncHostDisplayNames(hostId: String, hostName: String) {
+        for (id, item) in reviewsByCompositeId where item.hostId == hostId {
+            reviewsByCompositeId[id] = PendingReviewItem(
+                hostId: item.hostId,
+                hostName: hostName,
+                review: item.review
+            )
+        }
+        for (id, item) in uiRequestsByCompositeId where item.hostId == hostId {
+            uiRequestsByCompositeId[id] = PendingUIRequestItem(
+                hostId: item.hostId,
+                hostName: hostName,
+                sessionId: item.sessionId,
+                projectName: item.projectName,
+                request: item.request,
+                receivedAtMs: item.receivedAtMs
+            )
+        }
+    }
 }

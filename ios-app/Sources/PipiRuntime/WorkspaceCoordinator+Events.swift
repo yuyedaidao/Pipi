@@ -15,8 +15,10 @@ extension WorkspaceCoordinator {
             case .hostOffline, .unauthorized:
                 failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
                 failConnectionWaiters(for: hostId, error: .hostDisconnected(hostId: hostId))
+                clearInitialSyncingForHost(hostId)
             case .disconnected, .reconnecting:
                 failPendingReplies(for: hostId, error: .hostDisconnected(hostId: hostId))
+                clearInitialSyncingForHost(hostId)
             case .connected:
                 resolveConnectionWaiters(for: hostId)
             case .connecting:
@@ -155,6 +157,12 @@ extension WorkspaceCoordinator {
             uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.sessionKey != key }
         }
 
+        if summary.latestSeq == 0,
+           streamsByKey[key]?.isInitialSyncing == true,
+           !pendingAttachReplyIds.values.contains(key) {
+            clearInitialSyncing(for: key, markCompleted: true)
+        }
+
         await sessionCacheStore.upsertSession(summary, for: hostId)
         publishSnapshot()
     }
@@ -252,7 +260,76 @@ extension WorkspaceCoordinator {
 
     private func handleAck(_ inner: InnerEnvelope) {
         guard let ack = try? inner.decodePayload(AckPayload.self) else { return }
+        if let attachedKey = pendingAttachReplyIds.removeValue(forKey: ack.replyTo) {
+            handleAttachAck(for: attachedKey)
+        }
         resolvePendingReply(messageId: ack.replyTo, envelope: inner)
+    }
+
+    private func handleAttachAck(for key: SessionKey) {
+        attachSettleTasks.removeValue(forKey: key)?.cancel()
+        guard let stream = streamsByKey[key], stream.isInitialSyncing else { return }
+
+        if !stream.messages.isEmpty || sessionsByKey[key]?.latestSeq == 0 {
+            clearInitialSyncing(for: key, markCompleted: true)
+            return
+        }
+
+        let delay = attachSettleTimeout
+        attachSettleTasks[key] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            await self?.finishInitialSyncAfterSettle(for: key)
+        }
+    }
+
+    private func finishInitialSyncAfterSettle(for key: SessionKey) {
+        attachSettleTasks.removeValue(forKey: key)
+        clearInitialSyncing(for: key, markCompleted: true)
+    }
+
+    func canExpectAttachSync(for hostId: String) -> Bool {
+        guard transportsByHostId[hostId] != nil else { return false }
+        switch connectionStatesByHostId[hostId] {
+        case .hostOffline, .disconnected, .unauthorized:
+            return false
+        case .connected, .connecting, .reconnecting, nil:
+            return true
+        }
+    }
+
+    func clearInitialSyncing(for key: SessionKey, markCompleted: Bool) {
+        attachSettleTasks.removeValue(forKey: key)?.cancel()
+        pendingAttachReplyIds = pendingAttachReplyIds.filter { $0.value != key }
+        guard var state = streamsByKey[key] else { return }
+        let didChange = state.isInitialSyncing || (markCompleted && !state.hasCompletedInitialSync)
+        state.isInitialSyncing = false
+        if markCompleted {
+            state.hasCompletedInitialSync = true
+        }
+        streamsByKey[key] = state
+        if didChange {
+            publishSnapshot()
+        }
+    }
+
+    private func clearInitialSyncingForHost(_ hostId: String) {
+        pendingAttachReplyIds = pendingAttachReplyIds.filter { $0.value.hostId != hostId }
+        var didChange = false
+        for (key, var state) in streamsByKey where key.hostId == hostId {
+            attachSettleTasks.removeValue(forKey: key)?.cancel()
+            if state.isInitialSyncing {
+                state.isInitialSyncing = false
+                streamsByKey[key] = state
+                didChange = true
+            }
+        }
+        if didChange {
+            publishSnapshot()
+        }
     }
 
     private func handleError(_ inner: InnerEnvelope, for hostId: String) async {
@@ -277,6 +354,9 @@ extension WorkspaceCoordinator {
         }
 
         if let replyTo = errorPayload.replyTo, !replyTo.isEmpty {
+            if let attachedKey = pendingAttachReplyIds.removeValue(forKey: replyTo) {
+                clearInitialSyncing(for: attachedKey, markCompleted: true)
+            }
             failPendingReply(
                 messageId: replyTo,
                 error: WorkspaceCoordinatorError.protocolError(
@@ -310,6 +390,8 @@ extension WorkspaceCoordinator {
         switch outcome {
         case let .applied(lastSeq):
             lastGapResyncSeqByKey.removeValue(forKey: key)
+            attachSettleTasks.removeValue(forKey: key)?.cancel()
+            pendingAttachReplyIds = pendingAttachReplyIds.filter { $0.value != key }
             if attachedSessionKey == key, let transport = transportsByHostId[key.hostId] {
                 await transport.trackActiveSession(sessionId: key.sessionId, lastSeq: lastSeq)
             }

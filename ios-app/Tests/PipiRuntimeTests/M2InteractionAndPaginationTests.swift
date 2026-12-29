@@ -140,8 +140,10 @@ struct M2InteractionAndPaginationTests {
         SessionStreamReducer.applyEvent(ev11, timestampMs: 2011, to: &state)
 
         let originalFirstId = try #require(state.messages.first?.id)
+        let originalFirstAnchorId = try #require(state.messages.first?.firstAnchorId)
         #expect(state.earliestLoadedSeq == 10)
         #expect(state.hasMoreHistory)
+        #expect(state.prependGeneration == 0)
 
         // 前置历史页 seq 7..9（包含重复 seq 10 应自动忽略，且 seq 9 与 seq 10 属同 turn 应无缝合并）
         let page = SessionEventsPagePayload(
@@ -163,14 +165,129 @@ struct M2InteractionAndPaginationTests {
         #expect(state.messages[1].id == originalFirstId)
         #expect(state.messages[1].text == "前半段-后半段")
         #expect(state.messages[1].tools.count == 1)
+        #expect(state.messages[1].renderEntries.contains(where: { $0.id == originalFirstAnchorId }))
+        #expect(state.prependGeneration == 1)
         #expect(state.earliestLoadedSeq == 7)
         #expect(state.hasMoreHistory)
+
+        // 仅同消息前置合并（未新增顶层消息，messages.first?.id 不变）也必须推进 prependGeneration
+        var singleAssistantState = SessionStreamState(key: key)
+        SessionStreamReducer.applyEvent(ev10, timestampMs: 2010, to: &singleAssistantState)
+        SessionStreamReducer.applyEvent(ev11, timestampMs: 2011, to: &singleAssistantState)
+        let anchorBefore = try #require(singleAssistantState.messages.first?.firstAnchorId)
+        let sameMsgPage = SessionEventsPagePayload(
+            replyTo: "req_same",
+            events: [
+                SessionEventPayload(seq: 8, kind: "tool_start", turnId: "turn_02", timestampMs: 1008, data: .object(["toolCallId": .string("t_prev"), "name": .string("read"), "summary": .string("b.go")])),
+                SessionEventPayload(seq: 9, kind: "text_delta", turnId: "turn_02", timestampMs: 1009, data: .object(["delta": .string("早段-")])),
+            ],
+            hasMore: false,
+            earliestSeq: 8
+        )
+        SessionStreamReducer.prependHistoryPage(sameMsgPage, fallbackTimestampMs: 9999, to: &singleAssistantState)
+        #expect(singleAssistantState.messages.count == 1)
+        #expect(singleAssistantState.prependGeneration == 1)
+        #expect(singleAssistantState.messages[0].renderEntries.contains(where: { $0.id == anchorBefore }))
+        #expect(singleAssistantState.messages[0].text == "早段-后半段")
 
         // 尾页 seq 1..6（hasMore = false）
         let tailPage = SessionEventsPagePayload(replyTo: "req_2", events: [], hasMore: false, earliestSeq: 0)
         SessionStreamReducer.prependHistoryPage(tailPage, fallbackTimestampMs: 9999, to: &state)
         #expect(!state.hasMoreHistory)
         #expect(!state.isLoadingHistory)
+    }
+
+    @Test("attachSession 初载同步态防闪烁：空会话按 ack 收口、有历史按首事件收口、离线不阻塞")
+    func initialAttachSyncLifecycle() async throws {
+        let hostId = "host-sync"
+        let emptyKey = SessionKey(hostId: hostId, sessionId: "sess_empty")
+        let populatedKey = SessionKey(hostId: hostId, sessionId: "sess_pop")
+        let settleKey = SessionKey(hostId: hostId, sessionId: "sess_settle")
+
+        let transport = M2MockTransport()
+        let coordinator = WorkspaceCoordinator(
+            coalescer: DeltaCoalescer(interval: .milliseconds(10)),
+            draftStore: DraftStore.inMemory(),
+            requestTimeout: .seconds(2),
+            attachSettleTimeout: .milliseconds(60)
+        )
+        await coordinator.registerTransport(transport, for: hostId, hostName: "MacBook-Pro")
+
+        // 预置空会话 summary (latestSeq == 0)
+        let emptySummary = SessionSummary(
+            sessionId: emptyKey.sessionId, provider: "pi-rpc", source: .rpc, mode: .normal,
+            cwd: "/Users/wyq/Work/Pipi", worktreePath: nil, projectName: "Pipi", title: "新会话",
+            state: .idle, latestSeq: 0, pendingReviewId: nil, pendingUIRequestId: nil, updatedAt: 100
+        )
+        await coordinator.handleTransportEvent(
+            .innerMessage(try InnerEnvelope.make(type: .sessionUpdated, sessionId: emptyKey.sessionId, payload: emptySummary)),
+            for: hostId
+        )
+
+        // 1. 首次 attach 空会话先进入 isInitialSyncing，收到 ack 后立刻收口
+        await coordinator.attachSession(emptyKey)
+        #expect(await coordinator.snapshot().streamsByKey[emptyKey]?.isInitialSyncing == true)
+        let attachEnv1 = try #require(await transport.sentEnvelopes.last(where: { $0.type == .sessionAttach }))
+        let ack1 = try InnerEnvelope.make(type: .ack, sessionId: emptyKey.sessionId, payload: AckPayload(replyTo: attachEnv1.id))
+        await coordinator.handleTransportEvent(.innerMessage(ack1), for: hostId)
+        #expect(await coordinator.snapshot().streamsByKey[emptyKey]?.isInitialSyncing == false)
+        #expect(await coordinator.snapshot().streamsByKey[emptyKey]?.hasCompletedInitialSync == true)
+
+        // 2. 已有历史会话收到 ack 后继续等待首个事件，首事件抵达立刻收口
+        let popSummary = SessionSummary(
+            sessionId: populatedKey.sessionId, provider: "pi-rpc", source: .rpc, mode: .normal,
+            cwd: "/Users/wyq/Work/Pipi", worktreePath: nil, projectName: "Pipi", title: "旧会话",
+            state: .idle, latestSeq: 5, pendingReviewId: nil, pendingUIRequestId: nil, updatedAt: 200
+        )
+        await coordinator.handleTransportEvent(
+            .innerMessage(try InnerEnvelope.make(type: .sessionUpdated, sessionId: populatedKey.sessionId, payload: popSummary)),
+            for: hostId
+        )
+        await coordinator.attachSession(populatedKey)
+        let attachEnv2 = try #require(await transport.sentEnvelopes.last(where: { $0.type == .sessionAttach }))
+        let ack2 = try InnerEnvelope.make(type: .ack, sessionId: populatedKey.sessionId, payload: AckPayload(replyTo: attachEnv2.id))
+        await coordinator.handleTransportEvent(.innerMessage(ack2), for: hostId)
+        #expect(await coordinator.snapshot().streamsByKey[populatedKey]?.isInitialSyncing == true)
+
+        let firstEvent = try InnerEnvelope.make(
+            type: .sessionEvent,
+            sessionId: populatedKey.sessionId,
+            timestampMs: 300,
+            payload: SessionEventPayload(seq: 5, kind: "user_message", data: .object(["text": .string("hi"), "delivery": .string("prompt")]))
+        )
+        await coordinator.handleTransportEvent(.innerMessage(firstEvent), for: hostId)
+        await coordinator.flushPendingDeltas()
+        let deadline = ContinuousClock.now + .milliseconds(800)
+        while ContinuousClock.now < deadline {
+            if await coordinator.snapshot().streamsByKey[populatedKey]?.isInitialSyncing == false {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await coordinator.snapshot().streamsByKey[populatedKey]?.isInitialSyncing == false)
+        #expect(await coordinator.snapshot().streamsByKey[populatedKey]?.messages.count == 1)
+
+        // 3. ack 之后一直没有事件时，经由 settle 超时自动收口（不会永久转圈）
+        await coordinator.attachSession(settleKey)
+        let attachEnv3 = try #require(await transport.sentEnvelopes.last(where: { $0.type == .sessionAttach }))
+        let ack3 = try InnerEnvelope.make(type: .ack, sessionId: settleKey.sessionId, payload: AckPayload(replyTo: attachEnv3.id))
+        await coordinator.handleTransportEvent(.innerMessage(ack3), for: hostId)
+        let settleDeadline = ContinuousClock.now + .milliseconds(500)
+        while ContinuousClock.now < settleDeadline {
+            if await coordinator.snapshot().streamsByKey[settleKey]?.isInitialSyncing == false {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(await coordinator.snapshot().streamsByKey[settleKey]?.isInitialSyncing == false)
+
+        // 4. 宿主机离线时不进入同步加载圈
+        await coordinator.handleTransportEvent(.stateChanged(.hostOffline(lastSeenAt: 1000)), for: hostId)
+        let offlineKey = SessionKey(hostId: hostId, sessionId: "sess_offline")
+        await coordinator.attachSession(offlineKey)
+        #expect(await coordinator.snapshot().streamsByKey[offlineKey]?.isInitialSyncing == false)
+
+        await coordinator.stop()
     }
 
     @Test("WorkspaceCoordinator.loadOlderEvents 支持多页加载、并发去重与错误恢复")

@@ -2,7 +2,8 @@ import Foundation
 import PipiProtocol
 
 extension SessionStreamReducer {
-    /// 将 `session.events_page` 历史事件安全前置到当前消息流顶部（支持跨页边界消息合并，保持既有首条消息 `id` 稳定以防滚动条跳动）。
+    /// 将 `session.events_page` 历史事件安全前置到当前消息流顶部（支持跨页边界有序 `blocks` 合并，
+    /// 保持既有首块 ID 稳定并推进 `prependGeneration` 以防滚动条跳动）。
     public static func prependHistoryPage(
         _ page: SessionEventsPagePayload,
         fallbackTimestampMs: Int64,
@@ -26,7 +27,10 @@ extension SessionStreamReducer {
                 let eventTimestampMs = event.timestampMs ?? fallbackTimestampMs
                 reduceEventKind(payload: event, dict: dict, timestampMs: eventTimestampMs, to: &olderState)
             }
-            mergePrependedMessages(olderState.messages, into: &state)
+            let didModify = mergePrependedMessages(olderState.messages, into: &state)
+            if didModify {
+                state.prependGeneration &+= 1
+            }
 
             if let firstSeq = filtered.first?.seq {
                 state.earliestLoadedSeq = state.earliestLoadedSeq == 0
@@ -45,17 +49,21 @@ extension SessionStreamReducer {
         state.hasMoreHistory = page.hasMore && state.earliestLoadedSeq > 1
         state.isLoadingHistory = false
         state.historyError = nil
+        state.isInitialSyncing = false
+        state.hasCompletedInitialSync = true
     }
 
+    @discardableResult
     private static func mergePrependedMessages(
         _ olderMessages: [ChatMessageItem],
         into state: inout SessionStreamState
-    ) {
-        guard !olderMessages.isEmpty else { return }
+    ) -> Bool {
+        guard !olderMessages.isEmpty else { return false }
         var toInsert = olderMessages
+        var didModify = false
 
         // 若历史页末尾是尚未闭合的 assistant 流，且当前顶部也是同 turn 的 assistant 消息，
-        // 则合并到当前首条消息并保留其既有 id，保证 SwiftUI 滚动锚点稳定。
+        // 则前置合并其有序 blocks 到当前首条消息并保留原首块 id，保证 SwiftUI 滚动锚点稳定。
         if let olderLast = toInsert.last,
            olderLast.role == .assistant,
            olderLast.isStreaming,
@@ -63,25 +71,19 @@ extension SessionStreamReducer {
            existingFirst.role == .assistant,
            areTurnIdsCompatible(olderLast.turnId, existingFirst.turnId) {
             var merged = existingFirst
-            if !olderLast.thinking.isEmpty {
-                merged.thinking = olderLast.thinking + merged.thinking
-            }
-            if !olderLast.text.isEmpty {
-                merged.text = olderLast.text + merged.text
-                merged.segments = ChatMessageItem.parseSegments(from: merged.text, messageId: merged.id)
-            }
-            if !olderLast.tools.isEmpty {
-                merged.tools = mergeTools(older: olderLast.tools, newer: merged.tools)
-            }
+            merged.prependAssistantBlocks(from: olderLast)
             state.messages[0] = merged
             toInsert.removeLast()
+            didModify = true
         } else if let lastIdx = toInsert.indices.last, toInsert[lastIdx].role == .assistant {
-            toInsert[lastIdx].isStreaming = false
+            toInsert[lastIdx].finalizeStreaming()
         }
 
         if !toInsert.isEmpty {
             state.messages.insert(contentsOf: toInsert, at: 0)
+            didModify = true
         }
+        return didModify
     }
 
     private static func areTurnIdsCompatible(_ lhs: String?, _ rhs: String?) -> Bool {
@@ -89,26 +91,5 @@ extension SessionStreamReducer {
             return true
         }
         return lhs == rhs
-    }
-
-    private static func mergeTools(older: [ChatToolCall], newer: [ChatToolCall]) -> [ChatToolCall] {
-        var result = older
-        for item in newer {
-            if let existingIdx = result.firstIndex(where: { $0.id == item.id }) {
-                var merged = result[existingIdx]
-                merged.name = item.name
-                merged.summary = item.summary
-                if !item.output.isEmpty {
-                    merged.output = merged.output.isEmpty ? item.output : merged.output + item.output
-                }
-                merged.status = item.status
-                merged.durationMs = item.durationMs ?? merged.durationMs
-                merged.preview = item.preview ?? merged.preview
-                result[existingIdx] = merged
-            } else {
-                result.append(item)
-            }
-        }
-        return result
     }
 }

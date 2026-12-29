@@ -208,7 +208,7 @@ public enum PlanMarkdownParser {
         ]
     }
 
-    private static func convertListItem(_ item: ListItem, prefix: String) -> PlanListItem {
+    static func convertListItem(_ item: ListItem, prefix: String) -> PlanListItem {
         var textParts: [String] = []
         var markdownParts: [String] = []
         var nestedChildren: [PlanListItem] = []
@@ -266,7 +266,7 @@ public enum PlanMarkdownParser {
         return lines.joined(separator: "\n")
     }
 
-    private static func extractPlainText(from markup: any Markup) -> String {
+    static func extractPlainText(from markup: any Markup) -> String {
         var extractor = PlainTextExtractor()
         extractor.visit(markup)
         return extractor.result
@@ -275,7 +275,7 @@ public enum PlanMarkdownParser {
             .joined(separator: " ")
     }
 
-    private static func stripLeadingHeadingHashes(_ text: String) -> String {
+    static func stripLeadingHeadingHashes(_ text: String) -> String {
         var view = text[...]
         while view.first == "#" {
             view = view.dropFirst()
@@ -283,7 +283,7 @@ public enum PlanMarkdownParser {
         return view.trimmingCharacters(in: .whitespaces)
     }
 
-    private static func trimTrailingSingleNewline(_ code: String) -> String {
+    static func trimTrailingSingleNewline(_ code: String) -> String {
         if code.hasSuffix("\n") {
             return String(code.dropLast())
         }

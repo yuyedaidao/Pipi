@@ -44,6 +44,26 @@
 
 ## 3. Session Handoff Log
 
+### 2026-12-30 — 会话页消息区全面重构（交错时间线、完整 GFM 表格与语法高亮、初载防闪烁与翻页保位）
+
+- **Completed**:
+  - **`PipiMarkdown`（`ios-app/Sources/PipiMarkdown/`）**：
+    - 新增 [ChatMarkdownModels.swift](../ios-app/Sources/PipiMarkdown/ChatMarkdownModels.swift)、[ChatMarkdownParser.swift](../ios-app/Sources/PipiMarkdown/ChatMarkdownParser.swift) 与零依赖词法着色器 [CodeSyntaxHighlighter.swift](../ios-app/Sources/PipiMarkdown/CodeSyntaxHighlighter.swift)，在后台预解析标题、列表/任务框、引用、分割线、横向可滑 GFM 表格与 Swift/Go/TS/JS/Python/JSON/Bash 语义高亮 Token（>20,000 字符安全回退 `.plain`）。
+  - **`PipiRuntime`（`ios-app/Sources/PipiRuntime/`）**：
+    - [Package.swift](../ios-app/Package.swift)：`PipiRuntime` 新增对同仓 `PipiMarkdown` 的单向依赖。
+    - [DeltaCoalescer.swift](../ios-app/Sources/PipiRuntime/DeltaCoalescer.swift)：`thinking_delta ↔ text_delta` 交替时主动刷出缓冲屏障，保序不串块。
+    - [ChatStreamModels.swift](../ios-app/Sources/PipiRuntime/ChatStreamModels.swift) & [ChatStreamModels+Mutations.swift](../ios-app/Sources/PipiRuntime/ChatStreamModels+Mutations.swift)：助手消息升级为有序 `blocks` + 预聚合 `renderEntries`（连续 2+ 工具聚合成 `.toolGroup`，单工具保持 `.singleTool`），提供 `firstAnchorId` 与 `copyableResponseText`。
+    - [SessionStreamReducer.swift](../ios-app/Sources/PipiRuntime/SessionStreamReducer.swift)、[SessionStreamReducer+Pagination.swift](../ios-app/Sources/PipiRuntime/SessionStreamReducer+Pagination.swift)：支持交错事件归约、跨页同 turn 助手 `blocks` 边界合并并推进 `prependGeneration`；[WorkspaceCoordinator.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator.swift) & [WorkspaceCoordinator+Events.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator+Events.swift) 维护 `isInitialSyncing`（按空会话 `ack`、首事件抵达、离线与 600ms 兜底精确收口）。
+  - **iOS Chat UI（`ios-app/Pipi/`）**：
+    - [PipiColor.swift](../ios-app/Pipi/DesignSystem/PipiColor.swift)：新增基于 Apple 系统动态色的 `syntax*` 语义色 Token。
+    - 拆分并重塑 [ThinkingBlockView.swift](../ios-app/Pipi/Features/Chat/ThinkingBlockView.swift)（无框固定标题收起行 + 左竖线展开引文）、[ToolCallViews.swift](../ios-app/Pipi/Features/Chat/ToolCallViews.swift)（语义工具图标 + 单卡/连续步骤组 + 失败红框高亮 + 展开复制与自动换行）、[ChatMarkdownView.swift](../ios-app/Pipi/Features/Chat/ChatMarkdownView.swift)（完整 GFM + 横滑表格 + 语法高亮代码块）、[MessageRowView.swift](../ios-app/Pipi/Features/Chat/MessageRowView.swift)（交错渲染 + 已完成助手回复底部克制复制条，保持用户气泡既有精简规范）、[MessageListView.swift](../ios-app/Pipi/Features/Chat/MessageListView.swift)（初载轻加载态 + 原生 `ContentUnavailableView` 空态 + `prependGeneration` 锚点保位）、[ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift) 与 [AppStore+Preview.swift](../ios-app/Pipi/App/AppStore+Preview.swift)。
+- **Verification**:
+  - `./scripts/verify.sh base` 通过（密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接）。
+  - `swiftlint lint --config .swiftlint.yml` 106 文件 **0 error / 0 新增 warning**（仅保留旧基线 1 条 `RelayWSTransport+Lifecycle.swift` 复杂度 warning）。
+  - `cd ios-app && swift test` **58 项 Swift Testing 全通过**（`7+25+5+8+8+5`，新增 5 项覆盖 GFM 表格/高亮、交错时间线与工具聚合、跨页保位、初载态收口）。
+  - `xcodebuild -project ios-app/Pipi.xcodeproj -scheme Pipi -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build` **`BUILD SUCCEEDED`（Swift 6 严格并发 0 警告）**。
+  - 真机 WYQ（iPhone 16 Plus，`00008140-0016798C2682801C`）Debug 包编译签名并安装完成（`com.wyq.pipi`）。
+
 ### 2026-12-29 — 首页与主机专属会话列表原生 `List` 重构、系统动画与防闪动优化
 
 - **Completed**:

@@ -48,6 +48,7 @@ public actor DeltaCoalescer {
         var firstSeq: UInt64
         var lastSeq: UInt64
         var turnId: String?
+        var isThinking: Bool
         var textDelta: String
         var thinkingDelta: String
         var timestampMs: Int64
@@ -152,7 +153,8 @@ public actor DeltaCoalescer {
         if var existing = buffers[input.key] {
             let isContiguous = existing.lastSeq > 0 && input.seq == existing.lastSeq + 1
             let isSameTurn = existing.turnId == input.turnId
-            if isContiguous, isSameTurn {
+            let isSameKind = existing.isThinking == input.isThinking
+            if isContiguous, isSameTurn, isSameKind {
                 existing.lastSeq = input.seq
                 existing.timestampMs = input.timestampMs
                 if input.isThinking {
@@ -163,7 +165,7 @@ public actor DeltaCoalescer {
                 buffers[input.key] = existing
                 return
             }
-            // 非连续序号（重复或出现缺口）或切换 turnId：先刷出已有缓冲，再开启新缓冲
+            // 非连续序号、切换 turnId 或 thinking/text 交替：先刷出已有缓冲保序，再开启新缓冲
             flush(for: input.key)
         }
 
@@ -171,6 +173,7 @@ public actor DeltaCoalescer {
             firstSeq: input.seq,
             lastSeq: input.seq,
             turnId: input.turnId,
+            isThinking: input.isThinking,
             textDelta: input.isThinking ? "" : input.delta,
             thinkingDelta: input.isThinking ? input.delta : "",
             timestampMs: input.timestampMs
