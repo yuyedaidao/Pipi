@@ -24,7 +24,7 @@ struct HostSessionsView: View {
             showHostTags: false,
             offlineNotice: offlineNotice,
             showCreateButton: runtime.isOnline,
-            hasDraft: { appStore.hasDraft(for: $0) },
+            draftKeys: appStore.draftSummary.activeKeys,
             onRefresh: {
                 await appStore.refreshHostOnPull(hostId: hostId)
             },
@@ -42,7 +42,7 @@ struct HostSessionsView: View {
                 showCreateSheet = true
             },
             emptyContent: {
-                emptyStateCard
+                emptyStateRow
             }
         )
         .navigationTitle(host?.hostName ?? appStore.hostName(for: hostId))
@@ -91,36 +91,36 @@ struct HostSessionsView: View {
     }
 
     private var offlineNotice: String? {
-        guard !runtime.isOnline else { return nil }
+        guard runtime.isConfirmedOffline else { return nil }
         return "主机当前离线 · 显示上次同步的会话，下拉可重连"
     }
 
-    private var emptyStateCard: some View {
-        VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-            HStack(spacing: PipiSpacing.small) {
-                Image(systemName: runtime.isOnline ? "bubble.left.and.text.bubble.right" : "desktopcomputer")
-                    .foregroundStyle(runtime.isOnline ? PipiColor.accent : PipiColor.textSecondary)
-                Text(runtime.isOnline ? "暂无会话" : "\(host?.hostName ?? appStore.hostName(for: hostId)) 已离线")
-                    .font(PipiTypography.heading3)
-                    .foregroundStyle(PipiColor.textPrimary)
-            }
+    private var emptyStateRow: some View {
+        ContentUnavailableView {
+            Label(emptyStateTitle, systemImage: runtime.isOnline ? "bubble.left.and.text.bubble.right" : "desktopcomputer")
+        } description: {
             Text(emptyStateMessage)
-                .font(PipiTypography.secondary)
-                .foregroundStyle(PipiColor.textSecondary)
-                .lineSpacing(4)
         }
-        .padding(PipiSpacing.large)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-        )
+        .padding(.vertical, PipiSpacing.small)
+    }
+
+    private var emptyStateTitle: String {
+        let name = host?.hostName ?? appStore.hostName(for: hostId)
+        if runtime.isOnline {
+            return "暂无会话"
+        }
+        if runtime.isConnecting {
+            return "正在连接 \(name)"
+        }
+        return "\(name) 已离线"
     }
 
     private var emptyStateMessage: String {
         if runtime.isOnline {
             return "点右下角的加号开始任务。"
+        }
+        if runtime.isConnecting {
+            return "连接完成后将自动同步会话列表。"
         }
         if let lastSeen = runtime.lastSeenAt ?? host?.lastSeenAt {
             return "上次在线于 \(HomeFormatters.relativeTime(timestampMs: lastSeen))，下拉可重连或点右上角查看详情。"

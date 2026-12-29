@@ -44,6 +44,20 @@
 
 ## 3. Session Handoff Log
 
+### 2026-12-29 — 首页与主机专属会话列表原生 `List` 重构、系统动画与防闪动优化
+
+- **Completed**:
+  - **原生分组列表与行级虚拟化（`ios-app/Pipi/Features/Home/`）**：
+    - `WorkspaceSessionFeedView.swift`：由 `ScrollView` + `LazyVStack` + 非懒加载内层 `VStack` 重构为系统原生 `List(.insetGrouped)`；每个项目分组对应独立可折叠 `Section`，所有待处理项与会话行直接作为 `List` 一元顶层行，支持真正行级虚拟化、原生按压反馈、自动分割线对齐与 `.contentMargins(.bottom, ...)` 避让悬浮 `+` 按钮。
+    - `ProjectSessionGroupCard.swift` & `HomeWorkspaceComponents.swift`：拆分为 `ProjectSessionSectionHeader`、`WorkspaceSessionRow`、`WorkspaceHostTag` 与一元 `PendingActionListRow`，清理未使用的 `SessionRowCard`；`HostFilterChips` 增加 `.scrollClipDisabled()` 贴合分组边距并支持平滑选中切换。
+  - **系统动画与零闪动状态流（`ios-app/Pipi/App/` & `HomeView.swift` / `HostSessionsView.swift`）**：
+    - `WorkspaceSessionFeedView.swift`：按 `FeedAnimationKey`（待处理项、分组与会话顺序/状态/徽标/草稿、离线提示、折叠状态）统一接入 `PipiMotion.standard(reduceMotion:)` 列表动画，同时隔离高频流式摘要文本的文字变形闪动，且跳过首帧出现动画。
+    - `AppStore.swift`、`AppStore+Workspace.swift`、`AppStore+Transport.swift`：新增 `HostRuntimeStatus.isConnecting` / `isConfirmedOffline` 与 `hasConnectingHosts`；`bootstrap()` 原子加载已配对主机、本地会话缓存与初始 `.connecting` 状态后再解锁首页展示；`workspace` 变更时通过 `refreshWorkspaceFeedCache` 仅在列表投影真正变化时写回缓存属性，隔离 `streamsByKey` 高频流式合帧对首页/主机页的无谓重绘。
+    - `HomeView.swift` & `HostSessionsView.swift`：冷启动等待 `isBootstrapped` 消除扫码空态闪现；区分「连接中」与「已确认离线」消除回前台闪现离线横幅；空态改为原生 `ContentUnavailableView`；首页下拉刷新统一复用 `refreshHostsOnPull()`（同时支持离线重连探测与在线快照刷新）。
+- **Verification**:
+  - `./scripts/verify.sh base` 与 `./scripts/verify.sh ios`（SwiftLint 97 文件 0 error / 0 新增 warning、53 项 Swift Testing 全通过、iOS Simulator `BUILD SUCCEEDED`）全绿。
+  - 真机 WYQ（iPhone 16 Plus，`00008140-0016798C2682801C`）Debug 包编译签名并安装完成。
+
 ### 2026-12-29 — 主机专属会话页、SQLite 历史会话（含无缝续聊）与首页项目列表复用
 
 - **Completed**:

@@ -6,6 +6,7 @@ import SwiftUI
 /// 工作台首页（2 层扁平架构顶层页，`docs/ios-design.md §2.6`）。
 struct HomeView: View {
     @Environment(AppStore.self) private var appStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var navigationPath = NavigationPath()
     @State private var isShowingScanner = false
@@ -16,7 +17,10 @@ struct HomeView: View {
     var body: some View {
         NavigationStack(path: $navigationPath) {
             Group {
-                if appStore.hosts.isEmpty {
+                if !appStore.isBootstrapped {
+                    PipiColor.bgGroupedCanvas
+                        .ignoresSafeArea()
+                } else if appStore.hosts.isEmpty {
                     EmptyOnboardingView {
                         showScanner()
                     }
@@ -24,6 +28,10 @@ struct HomeView: View {
                     workspaceContent
                 }
             }
+            .animation(
+                appStore.isBootstrapped ? PipiMotion.standard(reduceMotion: reduceMotion) : nil,
+                value: appStore.hosts.isEmpty
+            )
             .navigationTitle("Pipi")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -150,9 +158,10 @@ struct HomeView: View {
             showHostTags: appStore.isMultiHost,
             offlineNotice: homeOfflineNotice,
             showCreateButton: true,
-            hasDraft: { appStore.hasDraft(for: $0) },
+            hasHeader: appStore.isMultiHost,
+            draftKeys: appStore.draftSummary.activeKeys,
             onRefresh: {
-                await appStore.refreshAllOnlineHostSessions()
+                await appStore.refreshHostsOnPull()
             },
             onSelectReview: { review in
                 navigationPath.append(AppRoute.planReview(PlanReviewTarget(pendingItem: review)))
@@ -180,7 +189,7 @@ struct HomeView: View {
                 }
             },
             emptyContent: {
-                emptySessionsCard
+                emptySessionsRow
             }
         )
     }
@@ -189,27 +198,19 @@ struct HomeView: View {
         if let offlineHost = selectedOfflineHost {
             return "\(offlineHost.hostName) 当前离线 · 显示上次同步的会话"
         }
-        if appStore.onlineHostCount == 0, !appStore.hosts.isEmpty {
+        if appStore.onlineHostCount == 0, !appStore.hasConnectingHosts, !appStore.hosts.isEmpty {
             return "当前无在线主机 · 显示上次同步的会话"
         }
         return nil
     }
 
-    private var emptySessionsCard: some View {
-        VStack(alignment: .leading, spacing: PipiSpacing.medium) {
-            HStack(spacing: PipiSpacing.small) {
-                Image(systemName: emptyStateIconName)
-                    .foregroundStyle(emptyStateIconColor)
-                Text(emptyStateTitle)
-                    .font(PipiTypography.heading3)
-                    .foregroundStyle(PipiColor.textPrimary)
-            }
+    private var emptySessionsRow: some View {
+        ContentUnavailableView {
+            Label(emptyStateTitle, systemImage: emptyStateIconName)
+        } description: {
             Text(emptyStateMessage)
-                .font(PipiTypography.secondary)
-                .foregroundStyle(PipiColor.textSecondary)
-                .lineSpacing(4)
-
-            if selectedOfflineHost != nil || appStore.onlineHostCount == 0 {
+        } actions: {
+            if isShowingOfflineEmptyState {
                 Button("查看主机") {
                     navigationPath.append(AppRoute.hosts)
                 }
@@ -217,50 +218,58 @@ struct HomeView: View {
                 .controlSize(.small)
             }
         }
-        .padding(PipiSpacing.large)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-        )
+        .padding(.vertical, PipiSpacing.small)
     }
 
     private var selectedOfflineHost: PairedHostRecord? {
         guard appStore.isMultiHost,
               let filterId = appStore.selectedHostFilterId,
               let host = appStore.hosts.first(where: { $0.hostId == filterId }),
-              appStore.runtimeByHostId[filterId]?.isOnline != true else {
+              let runtime = appStore.runtimeByHostId[filterId],
+              runtime.isConfirmedOffline else {
             return nil
         }
         return host
     }
 
+    private var selectedConnectingHost: PairedHostRecord? {
+        guard appStore.isMultiHost,
+              let filterId = appStore.selectedHostFilterId,
+              let host = appStore.hosts.first(where: { $0.hostId == filterId }),
+              appStore.runtimeByHostId[filterId]?.isConnecting == true else {
+            return nil
+        }
+        return host
+    }
+
+    private var isShowingOfflineEmptyState: Bool {
+        selectedOfflineHost != nil || (appStore.onlineHostCount == 0 && !appStore.hasConnectingHosts)
+    }
+
     private var emptyStateIconName: String {
-        if selectedOfflineHost != nil || appStore.onlineHostCount == 0 {
+        if isShowingOfflineEmptyState || selectedConnectingHost != nil || appStore.onlineHostCount == 0 {
             return "desktopcomputer"
         }
         return "bubble.left.and.text.bubble.right"
     }
 
-    private var emptyStateIconColor: Color {
-        if selectedOfflineHost != nil || appStore.onlineHostCount == 0 {
-            return PipiColor.textSecondary
-        }
-        return PipiColor.accent
-    }
-
     private var emptyStateTitle: String {
+        if let host = selectedConnectingHost {
+            return "正在连接 \(host.hostName)"
+        }
         if let host = selectedOfflineHost {
             return "\(host.hostName) 已离线"
         }
         if appStore.onlineHostCount == 0 {
-            return "暂无在线主机"
+            return appStore.hasConnectingHosts ? "正在连接主机" : "暂无在线主机"
         }
         return "暂无活跃会话"
     }
 
     private var emptyStateMessage: String {
+        if selectedConnectingHost != nil {
+            return "连接完成后将自动同步会话列表。"
+        }
         if let host = selectedOfflineHost {
             let lastSeenMs = appStore.runtimeByHostId[host.hostId]?.lastSeenAt ?? host.lastSeenAt
             if let lastSeenMs {
@@ -269,6 +278,9 @@ struct HomeView: View {
             return "电脑联网后即可恢复使用。"
         }
         if appStore.onlineHostCount == 0 {
+            if appStore.hasConnectingHosts {
+                return "连接完成后将自动同步会话列表。"
+            }
             return "请检查电脑连接后下拉刷新，或前往主机管理查看状态。"
         }
         return "点右下角的加号开始任务。"

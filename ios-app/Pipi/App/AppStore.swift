@@ -21,6 +21,19 @@ struct HostRuntimeStatus: Sendable, Equatable {
         connectionState == .connected
     }
 
+    var isConnecting: Bool {
+        switch connectionState {
+        case .connecting, .reconnecting:
+            return true
+        case .connected, .hostOffline, .unauthorized, .disconnected:
+            return false
+        }
+    }
+
+    var isConfirmedOffline: Bool {
+        !isOnline && !isConnecting
+    }
+
     var statusLabel: String {
         switch connectionState {
         case .connected:
@@ -57,7 +70,17 @@ final class AppStore {
 
     var hosts: [PairedHostRecord] = []
     var runtimeByHostId: [String: HostRuntimeStatus] = [:]
-    var workspace: WorkspaceSnapshot = .empty
+    var workspace: WorkspaceSnapshot = .empty {
+        didSet {
+            refreshWorkspaceFeedCache(from: workspace)
+        }
+    }
+    var cachedPendingActions: [PendingActionItem] = []
+    var cachedPendingActionsByHostId: [String: [PendingActionItem]] = [:]
+    var cachedAllSessionGroups: [ProjectSessionGroup] = []
+    var cachedSessionGroupsByHostId: [String: [ProjectSessionGroup]] = [:]
+    var cachedTotalSessionCount = 0
+    var cachedSessionCountByHostId: [String: Int] = [:]
     var draftSummary: DraftStorageSummary = .empty
     var selectedHostFilterId: String?
     var preferences: AppPreferences = .init()
@@ -128,6 +151,10 @@ final class AppStore {
         onlineHosts.count
     }
 
+    var hasConnectingHosts: Bool {
+        hosts.contains { runtimeByHostId[$0.hostId]?.isConnecting == true }
+    }
+
     var offlineHosts: [PairedHostRecord] {
         hosts.filter { host in
             guard let state = runtimeByHostId[host.hostId]?.connectionState else { return false }
@@ -154,10 +181,19 @@ final class AppStore {
         draftSummary = await draftStore.bootstrap()
         do {
             deviceId = try await hostStore.loadOrCreateDeviceId()
-            hosts = try await hostStore.listHosts()
-            await workspaceCoordinator.bootstrapSessionCache(for: Set(hosts.map(\.hostId)))
-            appendDiagnosticLog("App 启动完成，已加载 \(hosts.count) 台配对主机")
-            for host in hosts {
+            let loadedHosts = try await hostStore.listHosts()
+            await workspaceCoordinator.bootstrapSessionCache(for: Set(loadedHosts.map(\.hostId)))
+            let cachedSnapshot = await workspaceCoordinator.snapshot()
+            hosts = loadedHosts
+            for host in loadedHosts {
+                runtimeByHostId[host.hostId] = HostRuntimeStatus(
+                    connectionState: .connecting,
+                    lastSeenAt: host.lastSeenAt
+                )
+            }
+            workspace = cachedSnapshot
+            appendDiagnosticLog("App 启动完成，已加载 \(loadedHosts.count) 台配对主机")
+            for host in loadedHosts {
                 await startTransport(for: host)
             }
         } catch {

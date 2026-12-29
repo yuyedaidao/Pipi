@@ -14,14 +14,69 @@ extension AppStore {
         let stream = coordinator.updates
         workspaceUpdatesTask = Task { [weak self] in
             for await snapshot in stream {
-                self?.workspace = snapshot
+                guard let self, self.workspace != snapshot else { continue }
+                self.workspace = snapshot
             }
+        }
+    }
+
+    /// 将 `WorkspaceSnapshot` 投影为首页与单机页所需的轻量缓存，仅在实际列表内容变化时通知 SwiftUI 刷新。
+    func refreshWorkspaceFeedCache(from snapshot: WorkspaceSnapshot) {
+        updatePendingActionCaches(from: snapshot)
+        updateSessionGroupCaches(from: snapshot)
+    }
+
+    private func updatePendingActionCaches(from snapshot: WorkspaceSnapshot) {
+        let nextPending = snapshot.allPendingActions
+        if cachedPendingActions != nextPending {
+            cachedPendingActions = nextPending
+        }
+
+        let nextPendingByHost = Dictionary(grouping: nextPending) { action in
+            switch action {
+            case let .review(item):
+                return item.hostId
+            case let .uiRequest(item):
+                return item.hostId
+            }
+        }
+        if cachedPendingActionsByHostId != nextPendingByHost {
+            cachedPendingActionsByHostId = nextPendingByHost
+        }
+    }
+
+    private func updateSessionGroupCaches(from snapshot: WorkspaceSnapshot) {
+        let nextAllGroups = snapshot.groupedSessions(filteredByHostId: nil)
+        if cachedAllSessionGroups != nextAllGroups {
+            cachedAllSessionGroups = nextAllGroups
+        }
+
+        var nextCountsByHost: [String: Int] = [:]
+        for key in snapshot.sessionsByKey.keys {
+            nextCountsByHost[key.hostId, default: 0] += 1
+        }
+        if cachedSessionCountByHostId != nextCountsByHost {
+            cachedSessionCountByHostId = nextCountsByHost
+        }
+
+        let nextTotalCount = snapshot.sessionsByKey.count
+        if cachedTotalSessionCount != nextTotalCount {
+            cachedTotalSessionCount = nextTotalCount
+        }
+
+        let nextGroupsByHost = Dictionary(
+            uniqueKeysWithValues: nextCountsByHost.keys.map { hostId in
+                (hostId, snapshot.groupedSessions(filteredByHostId: hostId))
+            }
+        )
+        if cachedSessionGroupsByHostId != nextGroupsByHost {
+            cachedSessionGroupsByHostId = nextGroupsByHost
         }
     }
 
     /// 跨主机聚合的待审与阻塞交互列表（不受会话主机筛选影响）。
     var pendingActions: [PendingActionItem] {
-        workspace.allPendingActions
+        cachedPendingActions
     }
 
     /// 工作台会话列表（单机展示全部，多机受 `selectedHostFilterId` 筛选）。
@@ -32,27 +87,29 @@ extension AppStore {
 
     /// 工作台按项目目录（及 Scratchpad 随手聊）分组后的会话列表（含活跃与历史）。
     var visibleSessionGroups: [ProjectSessionGroup] {
-        let effectiveFilter = isMultiHost ? selectedHostFilterId : nil
-        return workspace.groupedSessions(filteredByHostId: effectiveFilter)
+        if isMultiHost, let filterId = selectedHostFilterId {
+            return cachedSessionGroupsByHostId[filterId] ?? []
+        }
+        return cachedAllSessionGroups
     }
 
     /// 指定主机的待审与阻塞交互列表。
     func pendingActions(for hostId: String) -> [PendingActionItem] {
-        workspace.pendingActions(for: hostId)
+        cachedPendingActionsByHostId[hostId] ?? []
     }
 
     /// 指定主机按项目目录（及 Scratchpad 随手聊）分组后的全部会话列表（含活跃与历史）。
     func sessionGroups(for hostId: String) -> [ProjectSessionGroup] {
-        workspace.groupedSessions(filteredByHostId: hostId)
+        cachedSessionGroupsByHostId[hostId] ?? []
     }
 
     /// 全部未筛选会话数量（用于「全部 (N)」筛选芯片）。
     var totalActiveSessionCount: Int {
-        workspace.sortedSessions(filteredByHostId: nil).count
+        cachedTotalSessionCount
     }
 
     func activeSessionCount(for hostId: String) -> Int {
-        workspace.sortedSessions(filteredByHostId: hostId).count
+        cachedSessionCountByHostId[hostId] ?? 0
     }
 
     func hostName(for hostId: String) -> String {

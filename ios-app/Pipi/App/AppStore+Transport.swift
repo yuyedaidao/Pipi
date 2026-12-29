@@ -11,7 +11,10 @@ extension AppStore {
         await stopTransport(for: host.hostId)
         startWorkspaceObserver()
 
-        var initialStatus = HostRuntimeStatus(lastSeenAt: host.lastSeenAt)
+        var initialStatus = HostRuntimeStatus(
+            connectionState: .connecting,
+            lastSeenAt: host.lastSeenAt
+        )
         do {
             guard let relayUrl = host.relayUrl else { throw PipiNetworkError.invalidURL("缺少中继地址") }
             _ = try RelayEndpointBuilder.webSocketURL(base: relayUrl)
@@ -54,6 +57,7 @@ extension AppStore {
             }
             await transport.start()
         } catch {
+            initialStatus.connectionState = .disconnected
             initialStatus.lastErrorMessage = error.localizedDescription
             runtimeByHostId[host.hostId] = initialStatus
             appendDiagnosticLog("一台主机初始化连接失败，请查看主机详情")

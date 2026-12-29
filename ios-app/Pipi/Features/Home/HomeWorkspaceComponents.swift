@@ -3,183 +3,144 @@ import PipiRuntime
 import PipiStorage
 import SwiftUI
 
-/// 置顶跨主机聚合「待审批与交互快捷栏」（始终跨主机聚合，不受会话筛选芯片影响）。
-struct PendingReviewsBar: View {
-    let actions: [PendingActionItem]
+/// 原生分组 `List` 中的单条待审/待确认行（一元顶层 `Button`，复用系统列表卡片与按压反馈）。
+struct PendingActionListRow: View {
+    let action: PendingActionItem
     let isMultiHost: Bool
     let onSelectReview: (PendingReviewItem) -> Void
     let onSelectUIRequest: (PendingUIRequestItem) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PipiSpacing.small) {
-            HStack {
-                Text("待处理 · \(actions.count)")
-                    .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
-                Spacer()
+        Button {
+            switch action {
+            case let .review(review):
+                onSelectReview(review)
+            case let .uiRequest(uiItem):
+                onSelectUIRequest(uiItem)
             }
-            .padding(.horizontal, PipiSpacing.xSmall)
-
-            VStack(spacing: PipiSpacing.small) {
-                ForEach(actions) { action in
-                    switch action {
-                    case let .review(review):
-                        reviewRow(review)
-                    case let .uiRequest(uiItem):
-                        uiRequestRow(uiItem)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                switch action {
+                case let .review(review):
+                    if review.isStandalone {
+                        standaloneReviewContent(review)
+                    } else {
+                        sessionReviewContent(review)
                     }
+                case let .uiRequest(uiItem):
+                    uiRequestContent(uiItem)
                 }
             }
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(PipiColor.textPrimary)
+    }
+
+    private func standaloneReviewContent(_ item: PendingReviewItem) -> some View {
+        VStack(alignment: .leading, spacing: PipiSpacing.small) {
+            HStack(spacing: PipiSpacing.small) {
+                PipiStatusDot(color: PipiColor.semanticPending, size: 8)
+                Text("独立审批")
+                    .font(PipiTypography.caption.weight(.semibold))
+                    .foregroundStyle(PipiColor.textPrimary)
+
+                if isMultiHost {
+                    Text(item.hostName)
+                        .font(PipiTypography.codeBlock)
+                        .foregroundStyle(PipiColor.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+
+            Text(item.review.title.isEmpty ? item.projectDisplayName : item.review.title)
+                .font(PipiTypography.secondary.weight(.semibold))
+                .foregroundStyle(PipiColor.textPrimary)
+                .multilineTextAlignment(.leading)
+
+            HStack {
+                Text(item.projectDisplayName)
+                    .font(PipiTypography.codeBlock)
+                    .foregroundStyle(PipiColor.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                HStack(spacing: 2) {
+                    Text("查看")
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                }
+                .font(PipiTypography.caption.weight(.semibold))
+                .foregroundStyle(PipiColor.textSecondary)
+            }
         }
     }
 
-    @ViewBuilder
-    private func reviewRow(_ item: PendingReviewItem) -> some View {
-        if item.isStandalone {
-            standaloneReviewCard(item)
-        } else {
-            sessionReviewCard(item)
-        }
-    }
+    private func sessionReviewContent(_ item: PendingReviewItem) -> some View {
+        HStack(spacing: PipiSpacing.medium) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(PipiColor.semanticPending)
+                .frame(width: 3)
 
-    private func standaloneReviewCard(_ item: PendingReviewItem) -> some View {
-        Button {
-            onSelectReview(item)
-        } label: {
-            VStack(alignment: .leading, spacing: PipiSpacing.small) {
-                HStack(spacing: PipiSpacing.small) {
-                    PipiStatusDot(color: PipiColor.semanticPending, size: 8)
-                    Text("独立审批")
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text("待审阅 · \(item.projectDisplayName)")
                         .font(PipiTypography.caption.weight(.semibold))
-                        .foregroundStyle(PipiColor.textPrimary)
-
+                        .foregroundStyle(PipiColor.textSecondary)
+                        .lineLimit(1)
                     if isMultiHost {
-                        Text(item.hostName)
+                        Text("· \(item.hostName)")
                             .font(PipiTypography.codeBlock)
                             .foregroundStyle(PipiColor.textSecondary)
                             .lineLimit(1)
                     }
-                    Spacer()
                 }
 
                 Text(item.review.title.isEmpty ? item.projectDisplayName : item.review.title)
-                    .font(PipiTypography.secondary.weight(.semibold))
+                    .font(PipiTypography.secondary.weight(.medium))
                     .foregroundStyle(PipiColor.textPrimary)
-                    .multilineTextAlignment(.leading)
-
-                HStack {
-                    Text(item.projectDisplayName)
-                        .font(PipiTypography.codeBlock)
-                        .foregroundStyle(PipiColor.textSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    HStack(spacing: 2) {
-                        Text("查看")
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(PipiTypography.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
-                }
+                    .lineLimit(1)
             }
-            .padding(PipiSpacing.medium + 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                PipiColor.bgSurface,
-                in: .rect(cornerRadius: PipiRadius.card, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.75)
-            )
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PipiColor.textSecondary)
         }
-        .buttonStyle(.plain)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func sessionReviewCard(_ item: PendingReviewItem) -> some View {
-        Button {
-            onSelectReview(item)
-        } label: {
-            HStack(spacing: PipiSpacing.medium) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(PipiColor.semanticPending)
-                    .frame(width: 3)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text("待审阅 · \(item.projectDisplayName)")
-                            .font(PipiTypography.caption.weight(.semibold))
+    private func uiRequestContent(_ item: PendingUIRequestItem) -> some View {
+        HStack(spacing: PipiSpacing.medium) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    PipiStatusDot(color: PipiColor.semanticPending, size: 8)
+                    Text("待确认")
+                        .font(PipiTypography.caption.weight(.semibold))
+                        .foregroundStyle(PipiColor.accent)
+                    if isMultiHost {
+                        Text("· \(item.hostName)")
+                            .font(PipiTypography.codeBlock)
                             .foregroundStyle(PipiColor.textSecondary)
                             .lineLimit(1)
-                        if isMultiHost {
-                            Text("· \(item.hostName)")
-                                .font(PipiTypography.codeBlock)
-                                .foregroundStyle(PipiColor.textSecondary)
-                                .lineLimit(1)
-                        }
                     }
-
-                    Text(item.review.title.isEmpty ? item.projectDisplayName : item.review.title)
-                        .font(PipiTypography.secondary.weight(.medium))
-                        .foregroundStyle(PipiColor.textPrimary)
-                        .lineLimit(1)
                 }
 
-                Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
+                Text(item.request.title.isEmpty ? item.request.message : item.request.title)
+                    .font(PipiTypography.secondary.weight(.medium))
+                    .foregroundStyle(PipiColor.textPrimary)
+                    .lineLimit(1)
             }
-            .padding(PipiSpacing.medium)
-            .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-            )
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PipiColor.textSecondary)
         }
-        .buttonStyle(.plain)
-    }
-
-    private func uiRequestRow(_ item: PendingUIRequestItem) -> some View {
-        Button {
-            onSelectUIRequest(item)
-        } label: {
-            HStack(spacing: PipiSpacing.medium) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        PipiStatusDot(color: PipiColor.semanticPending, size: 8)
-                        Text("待确认")
-                            .font(PipiTypography.caption.weight(.semibold))
-                            .foregroundStyle(PipiColor.accent)
-                        if isMultiHost {
-                            Text("· \(item.hostName)")
-                                .font(PipiTypography.codeBlock)
-                                .foregroundStyle(PipiColor.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Text(item.request.title.isEmpty ? item.request.message : item.request.title)
-                        .font(PipiTypography.secondary.weight(.medium))
-                        .foregroundStyle(PipiColor.textPrimary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-            .padding(PipiSpacing.medium)
-            .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -216,6 +177,8 @@ struct HostFilterChips: View {
             }
             .padding(.vertical, 2)
         }
+        .scrollClipDisabled()
+        .animation(.easeInOut(duration: 0.2), value: selectedHostId)
     }
 
     private func chipButton(
@@ -236,126 +199,8 @@ struct HostFilterChips: View {
             .padding(.horizontal, PipiSpacing.medium)
             .padding(.vertical, 6)
             .foregroundStyle(isSelected ? PipiColor.bgCanvas : PipiColor.textSecondary)
-            .background(isSelected ? PipiColor.textPrimary : PipiColor.bgSurface, in: Capsule())
+            .background(isSelected ? PipiColor.textPrimary : PipiColor.bgGroupedSurface, in: Capsule())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// 活跃会话卡片（纯净语义底色，单机隐藏主机副标签、多机展示主机标签）。
-struct SessionRowCard: View {
-    let item: WorkspaceSessionItem
-    let showHostTag: Bool
-    let hasDraft: Bool
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: PipiSpacing.small) {
-                HStack(spacing: PipiSpacing.small) {
-                    PipiStatusDot(color: stateColor, size: 8)
-
-                    Text(item.summary.projectName)
-                        .font(PipiTypography.secondary.weight(.semibold))
-                        .foregroundStyle(PipiColor.textPrimary)
-                        .lineLimit(1)
-
-                    if item.summary.source == .terminal {
-                        badge("终端同步", color: PipiColor.accent)
-                    }
-                    if item.summary.mode == .planOnly {
-                        badge("仅计划", color: PipiColor.semanticSuccess)
-                    }
-                    if item.hasPendingReview {
-                        badge("待审", color: PipiColor.semanticPending)
-                    }
-                    if item.hasPendingUIRequest {
-                        badge("待确认", color: PipiColor.accent)
-                    }
-                    if hasDraft {
-                        badge("草稿", color: PipiColor.semanticPending)
-                    }
-
-                    Spacer()
-
-                    Text(HomeFormatters.shortTime(timestampMs: item.summary.updatedAt))
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
-                }
-
-                Text(snippetText)
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.textSecondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                HStack(spacing: PipiSpacing.small) {
-                    if showHostTag {
-                        Text(item.hostName)
-                            .font(PipiTypography.codeBlock)
-                            .foregroundStyle(PipiColor.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                PipiColor.bgCanvas,
-                                in: .rect(cornerRadius: 6, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-                            )
-                    }
-
-                    Text(HomeFormatters.compactPath(item.summary.cwd))
-                        .font(PipiTypography.codeBlock)
-                        .foregroundStyle(PipiColor.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .padding(PipiSpacing.medium + 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PipiRadius.card, style: .continuous)
-                    .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var stateColor: Color {
-        switch item.summary.state {
-        case .running:
-            return PipiColor.accent
-        case .waitingReview, .waitingUI:
-            return PipiColor.semanticPending
-        case .idle:
-            return PipiColor.semanticSuccess
-        case .error:
-            return PipiColor.semanticDanger
-        case .closed:
-            return PipiColor.textSecondary
-        }
-    }
-
-    private var snippetText: String {
-        if let snippet = item.lastSnippet, !snippet.isEmpty {
-            return snippet
-        }
-        if !item.summary.title.isEmpty {
-            return item.summary.title
-        }
-        return "暂无消息"
-    }
-
-    private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
-            .fixedSize()
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.14), in: .rect(cornerRadius: 6, style: .continuous))
     }
 }
