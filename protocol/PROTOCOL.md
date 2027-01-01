@@ -147,7 +147,7 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 | `host.hello` | M1 | 建连后首包握手，上报客户端版本与能力 | `{"deviceId":"...","appVersion":"0.1.0","platform":"ios"}` |
 | `session.list` | M1 | 拉取全部活跃会话、最近 100 条 SQLite 持久化历史会话（`state: "closed"`）与待审批 Plannotator 列表 | `{}` |
 | `session.create` | M1 | 新建（M2 扩展 `Plan-Only`，M3 扩展 `scratchpad`）`pi --mode rpc` 会话（`worktree`/`resumeSessionPath` 为协议预留字段）；当 `scratchpad: true` 时 `cwd` 可为空，由宿主机分配隔离临时目录 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","title":"可选","mode":"normal","scratchpad":false,"worktree":{"enabled":false,"branch":null},"resumeSessionPath":null,"forceConcurrent":false}` |
-| `session.attach` | M1 | 订阅会话实时流并按 `lastSeq` 增量补帧；对仅存于 `pipid` SQLite 的历史（`closed`）会话同样支持挂载回放（返回 `ack` + `session.updated` + 最新/增量事件页，兼容 `session.get_events` 向上分页） | `{"lastSeq":42}` |
+| `session.attach` | M1 | 订阅会话实时流并按 `lastSeq` 增量补帧；首次挂载（`lastSeq == 0`）优先以单帧打包的 `session.events_page`（无 `replyTo`，连续同轮 `text_delta`/`thinking_delta`/同 `toolCallId` 的 `tool_output` 已实时合并，受单帧字节预算保护）回放最新窗口，避免打爆中继发送队列；对仅存于 `pipid` SQLite 的历史（`closed`）会话同样支持挂载回放与 `session.get_events` 向上分页 | `{"lastSeq":42}` |
 | `session.detach` | M1 | 取消订阅某会话实时流 | `{}` |
 | `session.prompt` | M1 | 会话空闲时发送新一轮指令（`attachments` 为协议预留字段）；对 `state: "closed"` 且 `resumable: true` 的历史会话发送时，`pipid` 透明使用持久化 `session_file` 唤醒原 Pi 会话，复用原 `sessionId` 并从 `latestSeq` 单调递增 `seq` | `{"text":"先梳理并发风险并出计划","attachments":[]}` |
 | `session.steer` | M1 | 执行中**立即插话纠偏**（当前工具结束后打断） | `{"text":"先别改 A 文件，聚焦 B 模块"}` |
@@ -160,11 +160,14 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 | `session.get_events` | M2 | 分页拉取当前会话历史标准化事件（避免大历史打爆 WS；`beforeSeq > 0` 返回 `seq < beforeSeq` 的最近 `limit` 条，`beforeSeq == 0` 返回最新 `limit` 条，`limit` 默认 `50`、上限 `200`，结果统一按 `seq ASC` 返回） | `{"beforeSeq":120,"limit":50}` |
 | `session.follow_up` | M2 | 执行中**排队追问**（等当前整轮彻底跑完后自动投递） | `{"text":"改完后顺便跑一遍单测"}` |
 | `session.open_diff_review` | M2 | 在目标会话目录拉取 Git 状态摘要与原生 Diff Review；`target` 为 `"working_tree"`（默认）、`"staged"` 或 `"unstaged"`，成功返回 `ack`（`data` 承载 `DiffReviewSnapshot`）并同步推送最新 `session.updated` | `{"target":"working_tree"}` |
+| `session.rename` | M3 | 重命名指定会话（同时支持活跃会话与 SQLite 持久化历史会话；`sessionId` 必填，`title` 经折叠空白与长度限制后非空）；成功返回 `ack` 并广播最新 `session.updated` | `{"title":"新会话名称"}` |
 | `fs.list_dir` | M3 | 浏览宿主机 `allowed_roots` 白名单内的子目录（用于新建会话时远程选择项目目录）；成功返回 `ack`（`data` 承载 `FsListDirResponse`） | `{"path":"/Users/wyq/Work/Project/2026"}` |
 | `session.history` | 预留 | [已裁剪/协议预留] 拉取宿主机 Pi 原生 JSONL 历史会话索引 | `{"cwd":"/Users/wyq/Work/Project/2026/Pipi","limit":20,"cursor":null}` |
-| `session.set_model` | 预留 | [已裁剪/协议预留] 切换当前会话模型 | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
-| `session.set_thinking_level` | 预留 | [已裁剪/协议预留] 切换思考深度档位 | `{"level":"high"}` |
-| `session.compact` | 预留 | [已裁剪/协议预留] 触发会话上下文压缩（日常可直接发送 `/compact`） | `{"customInstructions":null}` |
+| `session.get_capabilities` | M3 | 拉取当前会话的模型、思考档位与可用斜杠命令目录；成功返回 `ack`（`data` 承载 `SessionCapabilitiesResponse`） | `{}` |
+| `session.set_model` | M3 | 切换当前会话模型；成功返回 `ack`（`data` 承载 `SessionModelUpdateResult`）并广播最新 `session.updated` | `{"provider":"anthropic","modelId":"claude-sonnet-4-5"}` |
+| `session.set_thinking_level` | M3 | 切换思考深度档位；成功返回 `ack`（`data` 承载钳制后的 `SessionThinkingUpdateResult`）并广播最新 `session.updated` | `{"level":"high"}` |
+| `session.compact` | M3 | 异步触发会话上下文压缩（`/compact [说明]`）；触发即返回 `ack`，完成后经状态更新同步 | `{"customInstructions":null}` |
+| `session.search_files` | M3 | 按当前会话工作目录安全检索相对路径（用于输入框 `@` 文件引用）；成功返回 `ack`（`data` 承载 `SessionSearchFilesResponse`） | `{"query":"Composer","limit":50}` |
 
 > `session.create.mode` 枚举：`"normal"`（默认）| `"plan_only"`（M2 仅规划安全模式）。
 > `session.prompt.attachments`（V1 协议按需预留，不阻断 M1/M2）：`[{"id":"att_01","mimeType":"image/png","filename":"bug.png"}]`。
@@ -183,7 +186,7 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 | `host.status` | 主机在线状态、白名单目录与能力摘要 | `{"hostId":"...","hostName":"...","allowedRoots":[...],"providers":["pi-rpc"],"plannotatorAvailable":true,"sleepPrevented":false}` |
 | `session.snapshot` | `session.list` 返回全量状态对齐 | `{"sessions":[SessionSummary],"reviews":[PlannotatorSession]}` |
 | `session.history_page` | `session.history` 返回的 Pi 历史会话树列表（M2） | `{"items":[HistorySessionItem],"nextCursor":"..."}` |
-| `session.events_page` | `session.get_events` 返回的分页事件数组（M2） | `{"replyTo":"msg_...","events":[SessionEventPayload],"hasMore":true,"earliestSeq":71}`（`replyTo` 可选用于请求关联，`events` 恒为按 `seq ASC` 排序的数组，空页时 `earliestSeq` 为 `0`） |
+| `session.events_page` | `session.get_events` 翻页响应或 `session.attach(lastSeq:0)` 首次批量回放（M2） | `{"replyTo":"msg_...","events":[SessionEventPayload],"hasMore":true,"earliestSeq":71}`（`replyTo` 可选用于请求关联，`events` 恒为按 `seq ASC` 排序的数组，可合并连续增量事件，`earliestSeq` 为本页覆盖的最小原始 `seq` 供下一次 `beforeSeq` 精确衔接，空页时为 `0`） |
 | `session.updated` | 单个会话状态/用量/模型变更 | `SessionSummary` |
 | `review.detail` | `review.fetch` 返回的完整 Plan 原文与结构化元信息 | 见 §4.1 |
 
@@ -200,6 +203,7 @@ pipi://p/<base64url-no-padding(binaryPayload)>
   "title": "梳理架构并生成计划",
   "state": "waiting_review",
   "model": "claude-sonnet-4-5",
+  "modelProvider": "anthropic",
   "thinkingLevel": "medium",
   "usage": {
     "contextTokens": 42000,
@@ -226,6 +230,7 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 ```
 - `source` 枚举：`"rpc"`（手机托管新建/续跑）| `"terminal"`（本机终端 Extension 接管，M2）。
 - `state` 枚举：`"idle"` | `"running"` | `"waiting_review"` | `"waiting_ui"` | `"error"` | `"closed"`。
+- `modelProvider`：可选字符串字段（omitempty），标识当前模型所属 Provider（如 `"anthropic"`、`"command-code"`），向后兼容旧版帧。
 - `gitStatus`：可选字段（`GitStatusSummary`），向后兼容旧版帧；非 Git 仓库或尚未探测时可省略或设 `isGitRepo: false`。
 - `isScratchpad`：可选布尔字段（默认为 `false`，序列化时 `false` 可省略以保持向后兼容），标识无项目 Scratchpad 会话。
 - `resumable`：可选布尔字段（默认为 `false`，序列化时 `false` 可省略以保持向后兼容）；仅当 `state == "closed"` 且宿主机 SQLite 记录了经沙箱校验的可恢复本地 Pi `session_file` 时为 `true`。
@@ -457,6 +462,60 @@ pipi://p/<base64url-no-padding(binaryPayload)>
   - **过滤与上限**：仅返回子目录（跳过以 `.` 开头的隐藏目录、非目录文件及逃逸白名单或命中敏感目录的符号链接），按名称不区分大小写排序，单次最多返回 `200` 条（超出时置 `truncated: true`）。`isGitRepo` 通过探测子目录下是否存在 `.git` 判定。
 - **Scratchpad 无项目会话**：`session.create` 携带 `scratchpad: true` 时，`cwd` 允许为空字符串；宿主机在独立隔离缓存目录（如 `<UserCacheDir>/pipi/scratchpad/<sessionId>`，严禁位于敏感目录 `~/.config/pipi` 内）创建 `0700` 临时工作目录，并在 `SessionSummary` 中返回 `projectName: "Scratchpad"`、`isScratchpad: true` 且跳过 Git 状态探测。
 
+### 4.6 输入框能力发现、模型/思考切换与文件引用（M3）
+
+- **`session.get_capabilities` → `ack.data: SessionCapabilitiesResponse`**：
+  ```json
+  {
+    "currentProvider": "anthropic",
+    "currentModelId": "claude-sonnet-4-5",
+    "currentModelName": "Claude Sonnet 4.5",
+    "thinkingLevel": "medium",
+    "availableThinkingLevels": ["off", "minimal", "low", "medium", "high"],
+    "models": [
+      {
+        "provider": "anthropic",
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "reasoning": true,
+        "contextWindow": 200000,
+        "availableThinkingLevels": ["off", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "commands": [
+      { "name": "compact", "description": "压缩当前会话上下文", "source": "builtin" },
+      { "name": "plan", "description": "切换到仅规划模式", "source": "extension" }
+    ]
+  }
+  ```
+  - `SlashCommandDescriptor.source` 枚举：`"builtin"` | `"extension"` | `"prompt"` | `"skill"`。
+- **`session.set_model` → `ack.data: SessionModelUpdateResult`**（同步广播 `session.updated`）：
+  ```json
+  {
+    "currentProvider": "anthropic",
+    "currentModelId": "claude-opus-4-6",
+    "currentModelName": "Claude Opus 4.6",
+    "thinkingLevel": "high",
+    "availableThinkingLevels": ["off", "minimal", "low", "medium", "high", "xhigh"]
+  }
+  ```
+- **`session.set_thinking_level` → `ack.data: SessionThinkingUpdateResult`**（同步广播 `session.updated`）：
+  ```json
+  { "thinkingLevel": "high" }
+  ```
+- **`session.compact` → `ack`**：宿主机异步触发压缩后立即确认（避免长耗时摘要触发客户端 15s 超时）；压缩完成后通过状态刷新同步最新上下文用量。
+- **`session.search_files` → `ack.data: SessionSearchFilesResponse`**：
+  ```json
+  {
+    "query": "Composer",
+    "truncated": false,
+    "files": [
+      { "path": "ios-app/Pipi/Features/Chat/ComposerBar.swift", "isDir": false }
+    ]
+  }
+  ```
+  - 安全约束：同时支持活跃会话与历史已关闭会话；非 Scratchpad 会话必须通过 `allowed_roots` 规范化校验，Scratchpad 校验非敏感目录；严禁返回或跟随逃逸目录外的符号链接。Git 仓库优先 `git ls-files --cached --others --exclude-standard -z`（尊重 `.gitignore`），非 Git 目录回退受限深度/条数遍历（上限 `10,000` 项）；`limit` 默认 `50`、上限 `100`。
+
 ---
 
 ## 5. 本机终端 Bridge 协议（`pi-extension` ↔ `pipid`，M2-02 / M3 扩展）
@@ -464,8 +523,9 @@ pipi://p/<base64url-no-padding(binaryPayload)>
 仅绑定本机 `127.0.0.1:<bridgePort>`（默认 `19480`，可配置），绝不暴露给外部网卡：
 - **本地鉴权**：`pipid` 启动时写入 `~/.config/pipi/bridge.secret`（权限 `0600`），`pi-extension` 附带 `X-Pipi-Bridge-Secret` 请求头；连接断开时采用指数退避静默重连。
 - **扩展上报事件（Extension → `pipid`）**：
-  - `bridge.register`：`{"clientSessionKey":"sha256(sessionFilePath)","pid":12345,"cwd":"...","title":"...","sessionFile":"/optional/path/to/session.jsonl"}` → 幂等返回分配的 `sessionId`（`pipid` 重启后不产生重复会话；`sessionFile` 可选，供关闭后从移动端无缝续聊）。
-  - `bridge.event`：上报标准化 `session.event` 与 `session.ui_request`。
+  - `bridge.register`：`{"clientSessionKey":"sha256(sessionFilePath)","pid":12345,"cwd":"...","title":"...","model":"...","modelProvider":"...","thinkingLevel":"...","sessionFile":"/optional/path/to/session.jsonl"}` → 幂等返回分配的 `sessionId`（`pipid` 重启后不产生重复会话；`sessionFile` 可选，供关闭后从移动端无缝续聊）。
+  - `bridge.event`：上报标准化 `session.event`、`session.ui_request` 与会话元数据变更（`summary` 支持可选 `modelProvider`）。
+  - `bridge.command_result`：`{"type":"bridge.command_result","requestId":"bcmd_1","ok":true,"data":{...}}`（失败时携带 `error` 字符串），用于响应带 `requestId` 的 `bridge.command`。
   - `bridge.unregister`：终端 Pi 退出时注销。
   - `bridge.plannotator_opened`：转发 `@plannotator/pi-extension` 在 `pi.events` 广播的审阅开启事件（支持 `plan-review` / `annotate` / `annotate-last`）：
     ```json
@@ -474,7 +534,8 @@ pipi://p/<base64url-no-padding(binaryPayload)>
     > 允许未发送 `bridge.register` 的受鉴权轻量连接（用于 `PIPI_BRIDGE_DISABLED=1` 的 `pi --mode rpc` 子进程携带 `PIPI_RPC_SESSION_ID`）仅收发 `bridge.plannotator_opened` / `bridge.plannotator_closed` / `bridge.ping`。`pipid` 必须验证 `url` 为本机回环地址（含 RFC 6761 `*.localhost`），强制重写为 `http://127.0.0.1:<port>` 并探活校验 Plannotator 服务特征后方可纳入白名单。
   - `bridge.plannotator_closed`：`{"type":"bridge.plannotator_closed","reviewId":"pn-a1b2c3","outcome":"approved","closedAt":1797600240000}`。
 - **远程指令下发（`pipid` → Extension）**：
-  - `bridge.command`：`{"action":"prompt"|"steer"|"follow_up"|"abort"|"ui_response","text":"...","uiResponse":{...}}`。
+  - `bridge.command`：`{"requestId":"optional","action":"prompt"|"steer"|"follow_up"|"abort"|"ui_response"|"get_capabilities"|"set_model"|"set_thinking_level"|"compact","text":"...","provider":"...","modelId":"...","level":"...","uiResponse":{...}}`。
+  - 当扩展执行 `prompt` / `steer` / `follow_up` 时应启用 `expandPromptTemplates: true`，以支持移动端发送斜杠命令与 Skill 模板。
 
 ---
 

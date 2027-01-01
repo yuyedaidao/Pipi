@@ -438,6 +438,149 @@
       }
     },
     {
+      "name": "session_rename",
+      "message": {
+        "v": 1,
+        "id": "msg_rename_01",
+        "type": "session.rename",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008800,
+        "payload": {
+          "title": "重构消息列表"
+        }
+      }
+    },
+    {
+      "name": "session_get_capabilities",
+      "message": {
+        "v": 1,
+        "id": "msg_cap_01",
+        "type": "session.get_capabilities",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008810,
+        "payload": {}
+      }
+    },
+    {
+      "name": "ack_session_capabilities",
+      "message": {
+        "v": 1,
+        "id": "evt_ack_cap_01",
+        "type": "ack",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008820,
+        "payload": {
+          "replyTo": "msg_cap_01",
+          "data": {
+            "currentProvider": "anthropic",
+            "currentModelId": "claude-sonnet-4-5",
+            "currentModelName": "Claude Sonnet 4.5",
+            "thinkingLevel": "medium",
+            "availableThinkingLevels": ["off", "minimal", "low", "medium", "high"],
+            "models": [
+              {
+                "provider": "anthropic",
+                "id": "claude-sonnet-4-5",
+                "name": "Claude Sonnet 4.5",
+                "reasoning": true,
+                "contextWindow": 200000,
+                "availableThinkingLevels": ["off", "minimal", "low", "medium", "high"]
+              }
+            ],
+            "commands": [
+              {
+                "name": "compact",
+                "description": "压缩当前会话上下文",
+                "source": "builtin"
+              },
+              {
+                "name": "plan",
+                "description": "切换到仅规划模式",
+                "source": "extension"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "session_set_model",
+      "message": {
+        "v": 1,
+        "id": "msg_set_model_01",
+        "type": "session.set_model",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008830,
+        "payload": {
+          "provider": "anthropic",
+          "modelId": "claude-sonnet-4-5"
+        }
+      }
+    },
+    {
+      "name": "session_set_thinking_level",
+      "message": {
+        "v": 1,
+        "id": "msg_set_think_01",
+        "type": "session.set_thinking_level",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008840,
+        "payload": {
+          "level": "high"
+        }
+      }
+    },
+    {
+      "name": "session_compact",
+      "message": {
+        "v": 1,
+        "id": "msg_compact_01",
+        "type": "session.compact",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008850,
+        "payload": {
+          "customInstructions": "保留架构决策与测试结论"
+        }
+      }
+    },
+    {
+      "name": "session_search_files",
+      "message": {
+        "v": 1,
+        "id": "msg_search_files_01",
+        "type": "session.search_files",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008860,
+        "payload": {
+          "query": "Composer",
+          "limit": 50
+        }
+      }
+    },
+    {
+      "name": "ack_session_search_files",
+      "message": {
+        "v": 1,
+        "id": "evt_ack_search_files_01",
+        "type": "ack",
+        "sessionId": "sess_abc123",
+        "ts": 1797600008870,
+        "payload": {
+          "replyTo": "msg_search_files_01",
+          "data": {
+            "query": "Composer",
+            "truncated": false,
+            "files": [
+              {
+                "path": "ios-app/Pipi/Features/Chat/ComposerBar.swift",
+                "isDir": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "error_cwd_concurrent_active",
       "message": {
         "v": 1,
