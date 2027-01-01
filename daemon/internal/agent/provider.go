@@ -73,6 +73,18 @@ type SessionFileProvider interface {
 	SessionFile() string
 }
 
+// SessionTitleUpdater 为可选扩展接口：允许 Hub 在收到 session.rename 后同步更新活跃句柄内部摘要标题，避免后续事件携带旧标题。
+type SessionTitleUpdater interface {
+	SetTitle(title string)
+}
+
+// SessionCapabilitiesProvider 为可选扩展接口：暴露模型/思考档位/斜杠命令目录查询与带结果回执的切换能力。
+type SessionCapabilitiesProvider interface {
+	GetCapabilities(ctx context.Context) (protocol.SessionCapabilitiesResponse, error)
+	SetModelWithResult(ctx context.Context, provider, modelID string) (protocol.SessionModelUpdateResult, error)
+	SetThinkingLevelWithResult(ctx context.Context, level string) (protocol.SessionThinkingUpdateResult, error)
+}
+
 // Provider 抽象底层编码 Agent 引擎（pi-rpc / pi-bridge / 未来 ACP），对齐 docs/architecture.md §4.2。
 type Provider interface {
 	Kind() string

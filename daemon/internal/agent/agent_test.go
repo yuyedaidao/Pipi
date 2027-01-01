@@ -527,8 +527,8 @@ func TestPiRPCProviderScratchpadSession(t *testing.T) {
 	if summary.ProjectName != "Scratchpad" {
 		t.Fatalf("expected ProjectName=Scratchpad, got %q", summary.ProjectName)
 	}
-	if summary.Title != "Scratchpad" {
-		t.Fatalf("expected default Title=Scratchpad, got %q", summary.Title)
+	if summary.Title != "" {
+		t.Fatalf("expected empty untitled Scratchpad Title, got %q", summary.Title)
 	}
 	canonicalScratchRoot, err := filepath.EvalSymlinks(scratchRoot)
 	if err != nil {
@@ -664,5 +664,97 @@ done
 	}
 	if gotSessionFile != sessionFile {
 		t.Fatalf("expected sessionFile %q, got %q", sessionFile, gotSessionFile)
+	}
+}
+
+func TestPiRPCMultiStepAgentRunStaysRunning(t *testing.T) {
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+
+	fakePi := filepath.Join(tmp, "fake-pi-multistep.sh")
+	const script = `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"get_state"'*)
+      echo '{"id":"req_state","type":"response","command":"get_state","success":true,"data":{"isStreaming":false}}'
+      ;;
+    *'"type":"prompt"'*)
+      echo '{"type":"agent_start"}'
+      echo '{"type":"turn_start"}'
+      echo '{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","summary":"ls"}'
+      echo '{"type":"tool_execution_end","toolCallId":"t1","isError":false,"result":"ok"}'
+      echo '{"type":"turn_end","stopReason":"tool_use"}'
+      echo '{"type":"turn_start"}'
+      echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"final answer"}}'
+      echo '{"type":"turn_end","stopReason":"end_turn"}'
+      echo '{"type":"agent_end","stopReason":"end_turn"}'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake script: %v", err)
+	}
+
+	provider := NewPiRPCProvider(PiRPCOptions{
+		PiBinary:      fakePi,
+		AllowedRoots:  []string{tmp},
+		ShutdownGrace: 100 * time.Millisecond,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	handle, err := provider.Start(ctx, SessionSpec{Cwd: allowedRoot})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		if closeErr := handle.Close(context.Background()); closeErr != nil {
+			t.Errorf("close handle: %v", closeErr)
+		}
+	}()
+
+	if err := handle.Prompt(ctx, "do multi-step", nil); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var (
+		turnStarts int
+		turnEnds   int
+		idleCount  int
+		gotText    bool
+	)
+	deadline := time.After(3 * time.Second)
+	for turnEnds == 0 {
+		select {
+		case ev := <-handle.Events():
+			if ev.Kind == EventKindSessionEvent && ev.SessionEvent != nil {
+				switch ev.SessionEvent.Kind {
+				case "turn_start":
+					turnStarts++
+				case "turn_end":
+					turnEnds++
+				case "text_delta":
+					if strings.Contains(string(ev.SessionEvent.Data), "final answer") {
+						gotText = true
+					}
+				}
+			}
+			if ev.Kind == EventKindSessionUpdated && ev.Summary != nil && ev.Summary.State == protocol.SessionStateIdle {
+				idleCount++
+			}
+		case <-deadline:
+			t.Fatalf("timed out (starts=%d ends=%d idle=%d text=%v)", turnStarts, turnEnds, idleCount, gotText)
+		}
+	}
+
+	if turnStarts != 1 || turnEnds != 1 || !gotText {
+		t.Fatalf("expected single outer turn (starts=%d ends=%d gotText=%v)", turnStarts, turnEnds, gotText)
+	}
+	if handle.Summary().State != protocol.SessionStateIdle {
+		t.Fatalf("expected idle after agent_end, got %s", handle.Summary().State)
 	}
 }

@@ -38,10 +38,12 @@ const (
 	defaultBridgeHeaderTimeout   = 5 * time.Second
 )
 
-// BridgeSessionLookupResult 表示根据 clientSessionKey 从持久化存储恢复的会话标识与游标。
+// BridgeSessionLookupResult 表示根据 clientSessionKey 从持久化存储恢复的会话标识、游标与已保存标题。
 type BridgeSessionLookupResult struct {
-	SessionID string
-	LatestSeq uint64
+	SessionID    string
+	LatestSeq    uint64
+	Title        string
+	IsScratchpad bool
 }
 
 // BridgePlannotatorOpened 描述 pi-extension 经本机 Bridge 上报的 @plannotator/pi-extension 审阅开启事件。
@@ -98,9 +100,11 @@ type PiBridgeProvider struct {
 }
 
 var (
-	_ Provider            = (*PiBridgeProvider)(nil)
-	_ SessionHandle       = (*piBridgeSession)(nil)
-	_ SessionFileProvider = (*piBridgeSession)(nil)
+	_ Provider                    = (*PiBridgeProvider)(nil)
+	_ SessionHandle               = (*piBridgeSession)(nil)
+	_ SessionFileProvider         = (*piBridgeSession)(nil)
+	_ SessionTitleUpdater         = (*piBridgeSession)(nil)
+	_ SessionCapabilitiesProvider = (*piBridgeSession)(nil)
 )
 
 // NewPiBridgeProvider 构造 PiBridgeProvider 并严格校验监听地址必须为本机回环地址。
@@ -306,6 +310,7 @@ type bridgeInboundFrame struct {
 	Title            string `json:"title,omitempty"`
 	Mode             string `json:"mode,omitempty"`
 	Model            string `json:"model,omitempty"`
+	ModelProvider    string `json:"modelProvider,omitempty"`
 	ThinkingLevel    string `json:"thinkingLevel,omitempty"`
 	State            string `json:"state,omitempty"`
 	SessionFile      string `json:"sessionFile,omitempty"`
@@ -330,12 +335,18 @@ type bridgeInboundFrame struct {
 	OpenedAt  int64  `json:"openedAt,omitempty"`
 	Outcome   string `json:"outcome,omitempty"`
 	ClosedAt  int64  `json:"closedAt,omitempty"`
+
+	// bridge.command_result 字段
+	RequestID string          `json:"requestId,omitempty"`
+	OK        *bool           `json:"ok,omitempty"`
+	Error     string          `json:"error,omitempty"`
 }
 
 type bridgeSessionMetadataUpdate struct {
 	Title         string                 `json:"title,omitempty"`
 	State         string                 `json:"state,omitempty"`
 	Model         string                 `json:"model,omitempty"`
+	ModelProvider string                 `json:"modelProvider,omitempty"`
 	ThinkingLevel string                 `json:"thinkingLevel,omitempty"`
 	Usage         *protocol.UsageSummary `json:"usage,omitempty"`
 }
@@ -355,12 +366,19 @@ type bridgeErrorFrame struct {
 
 type bridgeCommandFrame struct {
 	Type       string                `json:"type"`
+	RequestID  string                `json:"requestId,omitempty"`
 	Action     string                `json:"action"`
 	Text       string                `json:"text,omitempty"`
 	UIResponse *bridgeUIResponseBody `json:"uiResponse,omitempty"`
 	Provider   string                `json:"provider,omitempty"`
 	ModelID    string                `json:"modelId,omitempty"`
 	Level      string                `json:"level,omitempty"`
+}
+
+type bridgeCommandResult struct {
+	ok    bool
+	err   string
+	data  json.RawMessage
 }
 
 type bridgeUIResponseBody struct {
@@ -475,6 +493,11 @@ func (p *PiBridgeProvider) serveConnection(ctx context.Context, conn *websocket.
 			}
 			sess.handleInboundEvent(frame)
 
+		case "bridge.command_result":
+			if sess != nil {
+				sess.handleCommandResult(frame)
+			}
+
 		case "bridge.unregister":
 			if sess != nil {
 				unregistered = true
@@ -563,8 +586,8 @@ func (p *PiBridgeProvider) registerOrReuse(
 	cleanCwd := filepath.Clean(cwd)
 	projectName := filepath.Base(cleanCwd)
 	title := strings.TrimSpace(frame.Title)
-	if title == "" {
-		title = projectName
+	if IsDefaultSessionTitle(title, projectName, false) {
+		title = ""
 	}
 	mode := strings.TrimSpace(frame.Mode)
 	if mode == "" {
@@ -574,10 +597,11 @@ func (p *PiBridgeProvider) registerOrReuse(
 	nowMs := p.now().UnixMilli()
 
 	// 1. 优先复用内存中仍在活跃的同一 clientSessionKey 会话（例如网络抖动或重连）。
+	regProvider, regModel := splitLegacyModelRef(frame.Model, frame.ModelProvider)
 	p.mu.Lock()
 	if existing, ok := p.byClientID[clientKey]; ok {
 		p.mu.Unlock()
-		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, frame.Model, frame.ThinkingLevel, state, frame.SessionFile, nowMs)
+		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, regModel, regProvider, frame.ThinkingLevel, state, frame.SessionFile, nowMs)
 		p.notifyActiveCount()
 		if p.onSessionAttach != nil {
 			p.onSessionAttach(existing, clientKey)
@@ -597,6 +621,9 @@ func (p *PiBridgeProvider) registerOrReuse(
 			sessionID = strings.TrimSpace(found.SessionID)
 			initSeq = found.LatestSeq
 			reused = true
+			if title == "" && !IsDefaultSessionTitle(found.Title, projectName, found.IsScratchpad) {
+				title = strings.TrimSpace(found.Title)
+			}
 		}
 	}
 	if sessionID == "" {
@@ -612,6 +639,7 @@ func (p *PiBridgeProvider) registerOrReuse(
 		sessionFile:      strings.TrimSpace(frame.SessionFile),
 		eventsCh:         make(chan NormalizedEvent, defaultEventChanCapacity),
 		pendingUI:        make(map[string]struct{}),
+		pendingCmd:       make(map[string]chan bridgeCommandResult),
 		seq:              initSeq,
 		summary: protocol.SessionSummary{
 			SessionID:     sessionID,
@@ -622,7 +650,8 @@ func (p *PiBridgeProvider) registerOrReuse(
 			ProjectName:   projectName,
 			Title:         title,
 			State:         state,
-			Model:         strings.TrimSpace(frame.Model),
+			Model:         regModel,
+			ModelProvider: regProvider,
 			ThinkingLevel: strings.TrimSpace(frame.ThinkingLevel),
 			LatestSeq:     initSeq,
 			UpdatedAt:     nowMs,
@@ -637,7 +666,7 @@ func (p *PiBridgeProvider) registerOrReuse(
 	// 并发 double-check：若在 lookupSession 期间已有同 key 注册，直接复用。
 	if existing, ok := p.byClientID[clientKey]; ok {
 		p.mu.Unlock()
-		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, frame.Model, frame.ThinkingLevel, state, frame.SessionFile, nowMs)
+		existing.rebindConnection(conn, frame.PID, cleanCwd, projectName, title, regModel, regProvider, frame.ThinkingLevel, state, frame.SessionFile, nowMs)
 		p.notifyActiveCount()
 		if p.onSessionAttach != nil {
 			p.onSessionAttach(existing, clientKey)
@@ -710,6 +739,10 @@ type piBridgeSession struct {
 	emitMu       sync.RWMutex
 	eventsClosed bool
 	eventsCh     chan NormalizedEvent
+
+	cmdSeq       atomic.Uint64
+	pendingCmdMu sync.Mutex
+	pendingCmd   map[string]chan bridgeCommandResult
 }
 
 func (s *piBridgeSession) ID() string {
@@ -720,6 +753,16 @@ func (s *piBridgeSession) SessionFile() string {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.sessionFile
+}
+
+func (s *piBridgeSession) SetTitle(title string) {
+	cleaned := NormalizeExplicitSessionTitle(title)
+	if cleaned == "" {
+		return
+	}
+	s.stateMu.Lock()
+	s.summary.Title = cleaned
+	s.stateMu.Unlock()
 }
 
 func (s *piBridgeSession) Events() <-chan NormalizedEvent {
@@ -748,7 +791,7 @@ func (s *piBridgeSession) Summary() protocol.SessionSummary {
 func (s *piBridgeSession) rebindConnection(
 	newConn *websocket.Conn,
 	pid int,
-	cwd, projectName, title, model, thinkingLevel, state, sessionFile string,
+	cwd, projectName, title, model, modelProvider, thinkingLevel, state, sessionFile string,
 	nowMs int64,
 ) {
 	s.writeMu.Lock()
@@ -772,11 +815,14 @@ func (s *piBridgeSession) rebindConnection(
 	}
 	s.summary.Cwd = cwd
 	s.summary.ProjectName = projectName
-	if title != "" {
-		s.summary.Title = title
+	if !IsDefaultSessionTitle(title, projectName, s.summary.IsScratchpad) {
+		s.summary.Title = strings.TrimSpace(title)
 	}
 	if strings.TrimSpace(model) != "" {
 		s.summary.Model = strings.TrimSpace(model)
+	}
+	if strings.TrimSpace(modelProvider) != "" {
+		s.summary.ModelProvider = strings.TrimSpace(modelProvider)
 	}
 	if strings.TrimSpace(thinkingLevel) != "" {
 		s.summary.ThinkingLevel = strings.TrimSpace(thinkingLevel)
@@ -805,6 +851,7 @@ func (s *piBridgeSession) handleDisconnect(droppedConn *websocket.Conn) {
 	if !isCurrent {
 		return
 	}
+	s.failPendingCommands("bridge connection disconnected")
 
 	s.stateMu.Lock()
 	if s.closed {
@@ -971,11 +1018,17 @@ func (s *piBridgeSession) applyMetadataUpdate(frame bridgeInboundFrame, nowMs in
 		return
 	}
 	if frame.Summary != nil {
-		if strings.TrimSpace(frame.Summary.Title) != "" {
-			s.summary.Title = strings.TrimSpace(frame.Summary.Title)
+		if incomingTitle := strings.TrimSpace(frame.Summary.Title); !IsDefaultSessionTitle(incomingTitle, s.summary.ProjectName, s.summary.IsScratchpad) {
+			s.summary.Title = incomingTitle
 		}
-		if strings.TrimSpace(frame.Summary.Model) != "" {
-			s.summary.Model = strings.TrimSpace(frame.Summary.Model)
+		if strings.TrimSpace(frame.Summary.Model) != "" || strings.TrimSpace(frame.Summary.ModelProvider) != "" {
+			prov, model := splitLegacyModelRef(frame.Summary.Model, frame.Summary.ModelProvider)
+			if model != "" {
+				s.summary.Model = model
+			}
+			if prov != "" {
+				s.summary.ModelProvider = prov
+			}
 		}
 		if strings.TrimSpace(frame.Summary.ThinkingLevel) != "" {
 			s.summary.ThinkingLevel = strings.TrimSpace(frame.Summary.ThinkingLevel)
@@ -1128,6 +1181,216 @@ func (s *piBridgeSession) RespondUI(ctx context.Context, resp UIResponse) error 
 	return nil
 }
 
+func (s *piBridgeSession) handleCommandResult(frame bridgeInboundFrame) {
+	reqID := strings.TrimSpace(frame.RequestID)
+	if reqID == "" {
+		return
+	}
+	s.pendingCmdMu.Lock()
+	waiter, ok := s.pendingCmd[reqID]
+	if ok {
+		delete(s.pendingCmd, reqID)
+	}
+	s.pendingCmdMu.Unlock()
+	if !ok {
+		return
+	}
+	isOK := frame.OK != nil && *frame.OK
+	waiter <- bridgeCommandResult{
+		ok:   isOK,
+		err:  strings.TrimSpace(frame.Error),
+		data: frame.Data,
+	}
+}
+
+func (s *piBridgeSession) failPendingCommands(reason string) {
+	s.pendingCmdMu.Lock()
+	waiters := s.pendingCmd
+	s.pendingCmd = make(map[string]chan bridgeCommandResult)
+	s.pendingCmdMu.Unlock()
+
+	for _, ch := range waiters {
+		select {
+		case ch <- bridgeCommandResult{ok: false, err: reason}:
+		default:
+		}
+	}
+}
+
+func (s *piBridgeSession) callBridgeCommand(ctx context.Context, frame bridgeCommandFrame) (bridgeCommandResult, error) {
+	if err := ctx.Err(); err != nil {
+		return bridgeCommandResult{}, err
+	}
+	if err := s.ensureOpen(); err != nil {
+		return bridgeCommandResult{}, err
+	}
+	callCtx := ctx
+	cancel := func() {}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		callCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
+	}
+	defer cancel()
+
+	reqID := fmt.Sprintf("bcmd_%d", s.cmdSeq.Add(1))
+	frame.Type = "bridge.command"
+	frame.RequestID = reqID
+	ch := make(chan bridgeCommandResult, 1)
+
+	s.pendingCmdMu.Lock()
+	if s.pendingCmd == nil {
+		s.pendingCmd = make(map[string]chan bridgeCommandResult)
+	}
+	s.pendingCmd[reqID] = ch
+	s.pendingCmdMu.Unlock()
+
+	defer func() {
+		s.pendingCmdMu.Lock()
+		delete(s.pendingCmd, reqID)
+		s.pendingCmdMu.Unlock()
+	}()
+
+	if err := s.sendJSON(callCtx, frame); err != nil {
+		return bridgeCommandResult{}, err
+	}
+
+	select {
+	case res := <-ch:
+		return res, nil
+	case <-callCtx.Done():
+		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+			return bridgeCommandResult{}, errors.New("pi-extension did not respond in time (please upgrade pi-extension)")
+		}
+		return bridgeCommandResult{}, callCtx.Err()
+	}
+}
+
+func (s *piBridgeSession) GetCapabilities(ctx context.Context) (protocol.SessionCapabilitiesResponse, error) {
+	res, err := s.callBridgeCommand(ctx, bridgeCommandFrame{
+		Action: "get_capabilities",
+	})
+	if err != nil {
+		return protocol.SessionCapabilitiesResponse{}, err
+	}
+	if !res.ok {
+		if res.err == "" {
+			res.err = "bridge get_capabilities failed"
+		}
+		return protocol.SessionCapabilitiesResponse{}, errors.New(res.err)
+	}
+	var out protocol.SessionCapabilitiesResponse
+	if err := json.Unmarshal(res.data, &out); err != nil {
+		return protocol.SessionCapabilitiesResponse{}, fmt.Errorf("decode bridge capabilities: %w", err)
+	}
+	if out.Models == nil {
+		out.Models = []protocol.ModelDescriptor{}
+	}
+	if out.Commands == nil {
+		out.Commands = []protocol.SlashCommandDescriptor{}
+	}
+	if out.AvailableThinkingLevels == nil {
+		out.AvailableThinkingLevels = []string{"off"}
+	}
+	s.stateMu.Lock()
+	if out.CurrentModelID != "" {
+		s.summary.Model = out.CurrentModelID
+	}
+	if out.CurrentProvider != "" {
+		s.summary.ModelProvider = out.CurrentProvider
+	}
+	if out.ThinkingLevel != "" {
+		s.summary.ThinkingLevel = out.ThinkingLevel
+	}
+	s.summary.UpdatedAt = s.provider.now().UnixMilli()
+	summaryCopy := s.summary
+	s.stateMu.Unlock()
+	s.emitSummary(summaryCopy, summaryCopy.UpdatedAt)
+	return out, nil
+}
+
+func (s *piBridgeSession) SetModelWithResult(ctx context.Context, providerName, modelID string) (protocol.SessionModelUpdateResult, error) {
+	prov := strings.TrimSpace(providerName)
+	mid := strings.TrimSpace(modelID)
+	if prov == "" || mid == "" {
+		return protocol.SessionModelUpdateResult{}, errors.New("provider and modelId are required")
+	}
+	res, err := s.callBridgeCommand(ctx, bridgeCommandFrame{
+		Action:   "set_model",
+		Provider: prov,
+		ModelID:  mid,
+	})
+	if err != nil {
+		return protocol.SessionModelUpdateResult{}, err
+	}
+	if !res.ok {
+		if res.err == "" {
+			res.err = "bridge set_model failed"
+		}
+		return protocol.SessionModelUpdateResult{}, errors.New(res.err)
+	}
+	var out protocol.SessionModelUpdateResult
+	if len(res.data) > 0 {
+		if err := json.Unmarshal(res.data, &out); err != nil {
+			return protocol.SessionModelUpdateResult{}, fmt.Errorf("decode bridge set_model result: %w", err)
+		}
+	}
+	if out.CurrentProvider == "" {
+		out.CurrentProvider = prov
+	}
+	if out.CurrentModelID == "" {
+		out.CurrentModelID = mid
+	}
+	if out.CurrentModelName == "" {
+		out.CurrentModelName = out.CurrentModelID
+	}
+	s.stateMu.Lock()
+	s.summary.ModelProvider = out.CurrentProvider
+	s.summary.Model = out.CurrentModelID
+	if out.ThinkingLevel != "" {
+		s.summary.ThinkingLevel = out.ThinkingLevel
+	}
+	s.summary.UpdatedAt = s.provider.now().UnixMilli()
+	summaryCopy := s.summary
+	s.stateMu.Unlock()
+	s.emitSummary(summaryCopy, summaryCopy.UpdatedAt)
+	return out, nil
+}
+
+func (s *piBridgeSession) SetThinkingLevelWithResult(ctx context.Context, level string) (protocol.SessionThinkingUpdateResult, error) {
+	lvl := strings.ToLower(strings.TrimSpace(level))
+	if lvl == "" {
+		return protocol.SessionThinkingUpdateResult{}, errors.New("thinking level is required")
+	}
+	res, err := s.callBridgeCommand(ctx, bridgeCommandFrame{
+		Action: "set_thinking_level",
+		Level:  lvl,
+	})
+	if err != nil {
+		return protocol.SessionThinkingUpdateResult{}, err
+	}
+	if !res.ok {
+		if res.err == "" {
+			res.err = "bridge set_thinking_level failed"
+		}
+		return protocol.SessionThinkingUpdateResult{}, errors.New(res.err)
+	}
+	var out protocol.SessionThinkingUpdateResult
+	if len(res.data) > 0 {
+		if err := json.Unmarshal(res.data, &out); err != nil {
+			return protocol.SessionThinkingUpdateResult{}, fmt.Errorf("decode bridge set_thinking_level result: %w", err)
+		}
+	}
+	if out.ThinkingLevel == "" {
+		out.ThinkingLevel = lvl
+	}
+	s.stateMu.Lock()
+	s.summary.ThinkingLevel = out.ThinkingLevel
+	s.summary.UpdatedAt = s.provider.now().UnixMilli()
+	summaryCopy := s.summary
+	s.stateMu.Unlock()
+	s.emitSummary(summaryCopy, summaryCopy.UpdatedAt)
+	return out, nil
+}
+
 func (s *piBridgeSession) SetModel(ctx context.Context, providerName, modelID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1225,6 +1488,7 @@ func (s *piBridgeSession) markClosedAndRemove(reason string) {
 	}
 
 	s.emitSummary(summaryCopy, nowMs)
+	s.failPendingCommands("bridge session closed: " + reason)
 	s.closeEvents()
 	s.provider.removeSession(s.id, s.clientSessionKey)
 }

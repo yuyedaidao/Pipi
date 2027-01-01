@@ -66,9 +66,10 @@ type PiRPCProvider struct {
 
 // 编译期断言：PiRPCProvider 实现 agent.Provider，piRPCSession 实现 agent.SessionHandle 与 SessionFileProvider。
 var (
-	_ Provider            = (*PiRPCProvider)(nil)
-	_ SessionHandle       = (*piRPCSession)(nil)
-	_ SessionFileProvider = (*piRPCSession)(nil)
+	_ Provider                    = (*PiRPCProvider)(nil)
+	_ SessionHandle               = (*piRPCSession)(nil)
+	_ SessionFileProvider         = (*piRPCSession)(nil)
+	_ SessionCapabilitiesProvider = (*piRPCSession)(nil)
 )
 
 // NewPiRPCProvider 创建 PiRPCProvider 实例。
@@ -216,8 +217,8 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		return nil, fmt.Errorf("%w: %q", ErrInvalidSessionMode, mode)
 	}
 	title := strings.TrimSpace(spec.Title)
-	if title == "" {
-		title = projectName
+	if IsDefaultSessionTitle(title, projectName, spec.Scratchpad) {
+		title = ""
 	}
 
 	args := make([]string, 0, 10+len(p.extraArgs))
@@ -269,6 +270,7 @@ func (p *PiRPCProvider) Start(ctx context.Context, spec SessionSpec) (SessionHan
 		eventsCh:    make(chan NormalizedEvent, defaultEventChanCapacity),
 		waitDone:    make(chan struct{}),
 		pendingUI:   make(map[string]string),
+		pendingRPC:  make(map[string]chan rpcCommandResponse),
 		sessionFile: canonicalResume,
 		seq:         spec.InitialSeq,
 		summary: protocol.SessionSummary{
@@ -353,14 +355,24 @@ type piRPCSession struct {
 	seq         uint64
 	turnSeq     uint64
 	curTurnID   string
+	inAgentRun  bool
 	closed      bool
 
 	cmdCounter   atomic.Uint64
+	pendingRPCMu sync.Mutex
+	pendingRPC   map[string]chan rpcCommandResponse
 	emitMu       sync.RWMutex
 	eventsClosed bool
 	eventsCh     chan NormalizedEvent
 	waitDone     chan struct{}
 	closeOnce    sync.Once
+}
+
+type rpcCommandResponse struct {
+	command string
+	success bool
+	errMsg  string
+	data    map[string]any
 }
 
 func (s *piRPCSession) ID() string {
@@ -371,6 +383,16 @@ func (s *piRPCSession) SessionFile() string {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.sessionFile
+}
+
+func (s *piRPCSession) SetTitle(title string) {
+	cleaned := NormalizeExplicitSessionTitle(title)
+	if cleaned == "" {
+		return
+	}
+	s.stateMu.Lock()
+	s.summary.Title = cleaned
+	s.stateMu.Unlock()
 }
 
 func (s *piRPCSession) Events() <-chan NormalizedEvent {
@@ -532,6 +554,246 @@ func (s *piRPCSession) Compact(ctx context.Context, customInstructions string) e
 		payload["customInstructions"] = customInstructions
 	}
 	return s.sendCommand(payload)
+}
+
+func (s *piRPCSession) callRPC(ctx context.Context, cmdType string, fields map[string]any) (rpcCommandResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return rpcCommandResponse{}, err
+	}
+	if err := s.ensureOpen(); err != nil {
+		return rpcCommandResponse{}, err
+	}
+
+	callCtx := ctx
+	cancel := func() {}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		callCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
+	}
+	defer cancel()
+
+	id := s.nextCmdID(cmdType)
+	ch := make(chan rpcCommandResponse, 1)
+
+	s.pendingRPCMu.Lock()
+	if s.pendingRPC == nil {
+		s.pendingRPC = make(map[string]chan rpcCommandResponse)
+	}
+	s.pendingRPC[id] = ch
+	s.pendingRPCMu.Unlock()
+
+	defer func() {
+		s.pendingRPCMu.Lock()
+		delete(s.pendingRPC, id)
+		s.pendingRPCMu.Unlock()
+	}()
+
+	payload := make(map[string]any, len(fields)+2)
+	for k, v := range fields {
+		payload[k] = v
+	}
+	payload["id"] = id
+	payload["type"] = cmdType
+
+	if err := s.sendCommand(payload); err != nil {
+		return rpcCommandResponse{}, err
+	}
+
+	select {
+	case resp := <-ch:
+		return resp, nil
+	case <-s.waitDone:
+		return rpcCommandResponse{}, ErrSessionClosed
+	case <-callCtx.Done():
+		return rpcCommandResponse{}, callCtx.Err()
+	}
+}
+
+func (s *piRPCSession) applyStateData(data map[string]any) (providerName, modelID, modelName, thinkingLevel string, reasoning bool, levelMap any) {
+	s.stateMu.Lock()
+	if modelObj, hasModel := data["model"].(map[string]any); hasModel {
+		if prov, okProv := modelObj["provider"].(string); okProv && strings.TrimSpace(prov) != "" {
+			providerName = strings.TrimSpace(prov)
+			s.summary.ModelProvider = providerName
+		}
+		if id, okID := modelObj["id"].(string); okID && strings.TrimSpace(id) != "" {
+			modelID = strings.TrimSpace(id)
+			s.summary.Model = modelID
+		}
+		if name, okName := modelObj["name"].(string); okName && strings.TrimSpace(name) != "" {
+			modelName = strings.TrimSpace(name)
+		}
+		if r, okR := modelObj["reasoning"].(bool); okR {
+			reasoning = r
+		}
+		levelMap = modelObj["thinkingLevelMap"]
+		if cw, okCW := modelObj["contextWindow"].(float64); okCW && cw > 0 {
+			if s.summary.Usage == nil {
+				s.summary.Usage = &protocol.UsageSummary{}
+			}
+			s.summary.Usage.ContextWindow = int(cw)
+		}
+	}
+	if lvl, okLvl := data["thinkingLevel"].(string); okLvl && strings.TrimSpace(lvl) != "" {
+		thinkingLevel = strings.TrimSpace(lvl)
+		s.summary.ThinkingLevel = thinkingLevel
+	}
+	if streaming, okStr := data["isStreaming"].(bool); okStr && streaming {
+		s.summary.State = protocol.SessionStateRunning
+	}
+	if sf, okSF := data["sessionFile"].(string); okSF && strings.TrimSpace(sf) != "" {
+		s.sessionFile = strings.TrimSpace(sf)
+	}
+	s.summary.UpdatedAt = s.provider.now().UnixMilli()
+	if providerName == "" {
+		providerName = s.summary.ModelProvider
+	}
+	if modelID == "" {
+		modelID = s.summary.Model
+	}
+	if modelName == "" {
+		modelName = modelID
+	}
+	if thinkingLevel == "" {
+		thinkingLevel = s.summary.ThinkingLevel
+	}
+	s.stateMu.Unlock()
+	s.provider.notifyActiveCount()
+	s.emitSummaryUpdate()
+	return providerName, modelID, modelName, thinkingLevel, reasoning, levelMap
+}
+
+func (s *piRPCSession) fetchAvailableThinkingLevels(ctx context.Context, reasoning bool, levelMap any) []string {
+	resp, err := s.callRPC(ctx, "get_available_thinking_levels", nil)
+	if err == nil && resp.success {
+		if parsed := parseThinkingLevelsFromRPCData(resp.data); len(parsed) > 0 {
+			return parsed
+		}
+	}
+	return thinkingLevelsFromMap(levelMap, reasoning)
+}
+
+func (s *piRPCSession) GetCapabilities(ctx context.Context) (protocol.SessionCapabilitiesResponse, error) {
+	stateResp, err := s.callRPC(ctx, "get_state", nil)
+	if err != nil {
+		return protocol.SessionCapabilitiesResponse{}, err
+	}
+	if !stateResp.success {
+		return protocol.SessionCapabilitiesResponse{}, fmt.Errorf("pi get_state failed: %s", stateResp.errMsg)
+	}
+	prov, modelID, modelName, thinkingLevel, reasoning, levelMap := s.applyStateData(stateResp.data)
+
+	models := []protocol.ModelDescriptor{}
+	if modelsResp, mErr := s.callRPC(ctx, "get_available_models", nil); mErr == nil && modelsResp.success {
+		models = parseModelsFromRPCData(modelsResp.data)
+	}
+
+	availableLevels := s.fetchAvailableThinkingLevels(ctx, reasoning, levelMap)
+	if len(availableLevels) == 0 {
+		availableLevels = []string{"off"}
+	}
+
+	commands := parseCommandsFromRPCData(nil)
+	if cmdResp, cErr := s.callRPC(ctx, "get_commands", nil); cErr == nil && cmdResp.success {
+		commands = parseCommandsFromRPCData(cmdResp.data)
+	}
+
+	return protocol.SessionCapabilitiesResponse{
+		CurrentProvider:         prov,
+		CurrentModelID:          modelID,
+		CurrentModelName:        modelName,
+		ThinkingLevel:           thinkingLevel,
+		AvailableThinkingLevels: availableLevels,
+		Models:                  models,
+		Commands:                commands,
+	}, nil
+}
+
+func (s *piRPCSession) SetModelWithResult(ctx context.Context, providerName, modelID string) (protocol.SessionModelUpdateResult, error) {
+	prov := strings.TrimSpace(providerName)
+	mid := strings.TrimSpace(modelID)
+	if prov == "" || mid == "" {
+		return protocol.SessionModelUpdateResult{}, errors.New("provider and modelId are required")
+	}
+
+	resp, err := s.callRPC(ctx, "set_model", map[string]any{
+		"provider": prov,
+		"modelId":  mid,
+	})
+	if err != nil {
+		return protocol.SessionModelUpdateResult{}, err
+	}
+	if !resp.success {
+		if resp.errMsg == "" {
+			resp.errMsg = "set_model rejected by pi"
+		}
+		return protocol.SessionModelUpdateResult{}, errors.New(resp.errMsg)
+	}
+
+	stateResp, stateErr := s.callRPC(ctx, "get_state", nil)
+	if stateErr == nil && stateResp.success {
+		curProv, curID, curName, thinkingLevel, reasoning, levelMap := s.applyStateData(stateResp.data)
+		levels := s.fetchAvailableThinkingLevels(ctx, reasoning, levelMap)
+		return protocol.SessionModelUpdateResult{
+			CurrentProvider:         curProv,
+			CurrentModelID:          curID,
+			CurrentModelName:        curName,
+			ThinkingLevel:           thinkingLevel,
+			AvailableThinkingLevels: levels,
+		}, nil
+	}
+
+	s.stateMu.Lock()
+	s.summary.ModelProvider = prov
+	s.summary.Model = mid
+	s.summary.UpdatedAt = s.provider.now().UnixMilli()
+	lvl := s.summary.ThinkingLevel
+	s.stateMu.Unlock()
+	s.emitSummaryUpdate()
+
+	return protocol.SessionModelUpdateResult{
+		CurrentProvider:         prov,
+		CurrentModelID:          mid,
+		CurrentModelName:        mid,
+		ThinkingLevel:           lvl,
+		AvailableThinkingLevels: thinkingLevelsFromMap(nil, true),
+	}, nil
+}
+
+func (s *piRPCSession) SetThinkingLevelWithResult(ctx context.Context, level string) (protocol.SessionThinkingUpdateResult, error) {
+	lvl := strings.ToLower(strings.TrimSpace(level))
+	if lvl == "" {
+		return protocol.SessionThinkingUpdateResult{}, errors.New("thinking level is required")
+	}
+	resp, err := s.callRPC(ctx, "set_thinking_level", map[string]any{
+		"level": lvl,
+	})
+	if err != nil {
+		return protocol.SessionThinkingUpdateResult{}, err
+	}
+	if !resp.success {
+		if resp.errMsg == "" {
+			resp.errMsg = "set_thinking_level rejected by pi"
+		}
+		return protocol.SessionThinkingUpdateResult{}, errors.New(resp.errMsg)
+	}
+
+	actualLevel := lvl
+	if stateResp, stateErr := s.callRPC(ctx, "get_state", nil); stateErr == nil && stateResp.success {
+		_, _, _, stateLevel, _, _ := s.applyStateData(stateResp.data)
+		if stateLevel != "" {
+			actualLevel = stateLevel
+		}
+	} else {
+		s.stateMu.Lock()
+		s.summary.ThinkingLevel = actualLevel
+		s.summary.UpdatedAt = s.provider.now().UnixMilli()
+		s.stateMu.Unlock()
+		s.emitSummaryUpdate()
+	}
+
+	return protocol.SessionThinkingUpdateResult{
+		ThinkingLevel: actualLevel,
+	}, nil
 }
 
 func (s *piRPCSession) RespondUI(ctx context.Context, resp UIResponse) error {
@@ -726,8 +988,23 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 		s.handleRPCResponse(msg)
 	case "extension_ui_request":
 		s.handleExtensionUIRequest(msg)
-	case "agent_start", "turn_start":
+	case "agent_start":
 		s.stateMu.Lock()
+		s.inAgentRun = true
+		s.turnSeq++
+		s.curTurnID = fmt.Sprintf("turn_%02d", s.turnSeq)
+		s.summary.State = protocol.SessionStateRunning
+		s.summary.UpdatedAt = s.provider.now().UnixMilli()
+		s.stateMu.Unlock()
+		s.provider.notifyActiveCount()
+		s.emitSessionEvent("turn_start", map[string]any{})
+		s.emitSummaryUpdate()
+	case "turn_start":
+		s.stateMu.Lock()
+		if s.inAgentRun {
+			s.stateMu.Unlock()
+			return
+		}
 		s.turnSeq++
 		s.curTurnID = fmt.Sprintf("turn_%02d", s.turnSeq)
 		s.summary.State = protocol.SessionStateRunning
@@ -780,12 +1057,33 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 			"durationMs": msg["durationMs"],
 			"preview":    preview,
 		})
-	case "turn_end", "agent_end":
+	case "turn_end":
+		s.stateMu.Lock()
+		if s.inAgentRun {
+			s.stateMu.Unlock()
+			return
+		}
+		if s.summary.State != protocol.SessionStateClosed {
+			s.summary.State = protocol.SessionStateIdle
+			s.summary.UpdatedAt = s.provider.now().UnixMilli()
+		}
+		s.stateMu.Unlock()
+		stopReason := firstString(msg, "stopReason")
+		if stopReason == "" {
+			stopReason = "end_turn"
+		}
+		s.provider.notifyActiveCount()
+		s.emitSessionEvent("turn_end", map[string]any{
+			"stopReason": stopReason,
+		})
+		s.emitSummaryUpdate()
+	case "agent_end":
 		stopReason := firstString(msg, "stopReason")
 		if stopReason == "" {
 			stopReason = "end_turn"
 		}
 		s.stateMu.Lock()
+		s.inAgentRun = false
 		if s.summary.State != protocol.SessionStateClosed {
 			s.summary.State = protocol.SessionStateIdle
 			s.summary.UpdatedAt = s.provider.now().UnixMilli()
@@ -799,6 +1097,7 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 	case "agent_error", "error":
 		errMsg := firstString(msg, "message", "error")
 		s.stateMu.Lock()
+		s.inAgentRun = false
 		if s.summary.State != protocol.SessionStateClosed {
 			s.summary.State = protocol.SessionStateError
 			s.summary.UpdatedAt = s.provider.now().UnixMilli()
@@ -813,54 +1112,60 @@ func (s *piRPCSession) handleRawRecord(raw []byte) {
 }
 
 func (s *piRPCSession) handleRPCResponse(msg map[string]any) {
-	cmdName, ok := msg["command"].(string)
-	if !ok {
+	cmdName, okCmd := msg["command"].(string)
+	if !okCmd {
 		cmdName = ""
 	}
-	success, ok := msg["success"].(bool)
-	if !ok {
+	success, okSuccess := msg["success"].(bool)
+	if !okSuccess {
 		success = false
 	}
+	errText := firstString(msg, "error", "message")
+	data, okData := msg["data"].(map[string]any)
+	if !okData {
+		data = nil
+	}
+
+	if id := firstString(msg, "id"); id != "" {
+		s.pendingRPCMu.Lock()
+		waiter, hasWaiter := s.pendingRPC[id]
+		if hasWaiter {
+			delete(s.pendingRPC, id)
+		}
+		s.pendingRPCMu.Unlock()
+		if hasWaiter {
+			waiter <- rpcCommandResponse{
+				command: cmdName,
+				success: success,
+				errMsg:  errText,
+				data:    data,
+			}
+			return
+		}
+	}
+
 	if !success {
-		errText := firstString(msg, "error", "message")
 		if errText != "" {
 			s.emitSessionEvent("agent_error", map[string]any{"message": errText})
 		}
 		return
 	}
-	if cmdName != "get_state" {
-		return
-	}
-	data, ok := msg["data"].(map[string]any)
-	if !ok {
-		return
-	}
-
-	s.stateMu.Lock()
-	if modelObj, hasModel := data["model"].(map[string]any); hasModel {
-		if id, okID := modelObj["id"].(string); okID && id != "" {
-			s.summary.Model = id
-		}
-		if cw, okCW := modelObj["contextWindow"].(float64); okCW && cw > 0 {
-			if s.summary.Usage == nil {
-				s.summary.Usage = &protocol.UsageSummary{}
+	if cmdName == "compact" {
+		// Async compaction finished; refresh state to update context tokens/usage.
+		go func() {
+			if err := s.sendCommand(map[string]any{
+				"id":   s.nextCmdID("state"),
+				"type": "get_state",
+			}); err != nil {
+				s.provider.logger.Debug("post-compact get_state failed", "sessionId", s.id, "err", err)
 			}
-			s.summary.Usage.ContextWindow = int(cw)
-		}
+		}()
+		return
 	}
-	if lvl, okLvl := data["thinkingLevel"].(string); okLvl && lvl != "" {
-		s.summary.ThinkingLevel = lvl
+	if cmdName != "get_state" || data == nil {
+		return
 	}
-	if streaming, okStr := data["isStreaming"].(bool); okStr && streaming {
-		s.summary.State = protocol.SessionStateRunning
-	}
-	if sf, okSF := data["sessionFile"].(string); okSF && strings.TrimSpace(sf) != "" {
-		s.sessionFile = strings.TrimSpace(sf)
-	}
-	s.summary.UpdatedAt = s.provider.now().UnixMilli()
-	s.stateMu.Unlock()
-	s.provider.notifyActiveCount()
-	s.emitSummaryUpdate()
+	s.applyStateData(data)
 }
 
 func (s *piRPCSession) handleMessageUpdate(msg map[string]any) {

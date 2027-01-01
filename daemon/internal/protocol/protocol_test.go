@@ -249,6 +249,39 @@ func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
 		var p SessionOpenDiffReviewPayload
 		mustDecode(t, env, &p)
 		return p
+	case TypeSessionRename:
+		var p SessionRenamePayload
+		mustDecode(t, env, &p)
+		if p.Title == "" {
+			t.Fatalf("unexpected empty title in session.rename vector")
+		}
+		return p
+	case TypeSessionGetCapabilities:
+		var p map[string]any
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionSetModel:
+		var p SessionSetModelPayload
+		mustDecode(t, env, &p)
+		if p.Provider == "" || p.ModelID == "" {
+			t.Fatalf("unexpected empty model fields in session.set_model vector")
+		}
+		return p
+	case TypeSessionSetThinkingLvl:
+		var p SessionSetThinkingLevelPayload
+		mustDecode(t, env, &p)
+		if p.Level == "" {
+			t.Fatalf("unexpected empty level in session.set_thinking_level vector")
+		}
+		return p
+	case TypeSessionCompact:
+		var p SessionCompactPayload
+		mustDecode(t, env, &p)
+		return p
+	case TypeSessionSearchFiles:
+		var p SessionSearchFilesPayload
+		mustDecode(t, env, &p)
+		return p
 	case TypeFsListDir:
 		var p FsListDirPayload
 		mustDecode(t, env, &p)
@@ -272,6 +305,29 @@ func decodeTypedPayload(t *testing.T, env InnerEnvelope) any {
 				reData, err := json.Marshal(resp)
 				if err != nil {
 					t.Fatalf("marshal ack FsListDirResponse: %v", err)
+				}
+				p.Data = reData
+			} else if _, isCapResp := probe["models"]; isCapResp {
+				var resp SessionCapabilitiesResponse
+				if err := json.Unmarshal(p.Data, &resp); err != nil {
+					t.Fatalf("unmarshal ack SessionCapabilitiesResponse: %v", err)
+				}
+				if resp.CurrentModelID == "" || len(resp.Models) == 0 {
+					t.Fatalf("unexpected ack SessionCapabilitiesResponse: %+v", resp)
+				}
+				reData, err := json.Marshal(resp)
+				if err != nil {
+					t.Fatalf("marshal ack SessionCapabilitiesResponse: %v", err)
+				}
+				p.Data = reData
+			} else if _, isSearchResp := probe["query"]; isSearchResp {
+				var resp SessionSearchFilesResponse
+				if err := json.Unmarshal(p.Data, &resp); err != nil {
+					t.Fatalf("unmarshal ack SessionSearchFilesResponse: %v", err)
+				}
+				reData, err := json.Marshal(resp)
+				if err != nil {
+					t.Fatalf("marshal ack SessionSearchFilesResponse: %v", err)
 				}
 				p.Data = reData
 			} else {

@@ -45,7 +45,10 @@ const (
 	TypeSessionSetModel        MessageType = "session.set_model"
 	TypeSessionSetThinkingLvl  MessageType = "session.set_thinking_level"
 	TypeSessionCompact         MessageType = "session.compact"
+	TypeSessionGetCapabilities MessageType = "session.get_capabilities"
+	TypeSessionSearchFiles     MessageType = "session.search_files"
 	TypeSessionOpenDiffReview  MessageType = "session.open_diff_review"
+	TypeSessionRename          MessageType = "session.rename"
 	TypeSessionClose           MessageType = "session.close"
 	TypeFsListDir              MessageType = "fs.list_dir"
 	TypePlannotatorOpened      MessageType = "plannotator.opened"
@@ -83,7 +86,10 @@ func AllMessageTypes() []MessageType {
 		TypeSessionSetModel,
 		TypeSessionSetThinkingLvl,
 		TypeSessionCompact,
+		TypeSessionGetCapabilities,
+		TypeSessionSearchFiles,
 		TypeSessionOpenDiffReview,
+		TypeSessionRename,
 		TypeSessionClose,
 		TypeFsListDir,
 		TypePlannotatorOpened,
@@ -418,8 +424,65 @@ type SessionCompactPayload struct {
 	CustomInstructions *string `json:"customInstructions"`
 }
 
+type SessionSearchFilesPayload struct {
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
+}
+
+type WorkspaceFileEntry struct {
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+}
+
+type SessionSearchFilesResponse struct {
+	Query     string               `json:"query"`
+	Truncated bool                 `json:"truncated"`
+	Files     []WorkspaceFileEntry `json:"files"`
+}
+
+type ModelDescriptor struct {
+	Provider                string   `json:"provider"`
+	ID                      string   `json:"id"`
+	Name                    string   `json:"name"`
+	Reasoning               bool     `json:"reasoning"`
+	ContextWindow           int      `json:"contextWindow"`
+	AvailableThinkingLevels []string `json:"availableThinkingLevels,omitempty"`
+}
+
+type SlashCommandDescriptor struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Source      string `json:"source"`
+}
+
+type SessionCapabilitiesResponse struct {
+	CurrentProvider         string                   `json:"currentProvider"`
+	CurrentModelID          string                   `json:"currentModelId"`
+	CurrentModelName        string                   `json:"currentModelName"`
+	ThinkingLevel           string                   `json:"thinkingLevel"`
+	AvailableThinkingLevels []string                 `json:"availableThinkingLevels"`
+	Models                  []ModelDescriptor        `json:"models"`
+	Commands                []SlashCommandDescriptor `json:"commands"`
+}
+
+type SessionModelUpdateResult struct {
+	CurrentProvider         string   `json:"currentProvider"`
+	CurrentModelID          string   `json:"currentModelId"`
+	CurrentModelName        string   `json:"currentModelName"`
+	ThinkingLevel           string   `json:"thinkingLevel"`
+	AvailableThinkingLevels []string `json:"availableThinkingLevels"`
+}
+
+type SessionThinkingUpdateResult struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+}
+
 type SessionOpenDiffReviewPayload struct {
 	Target string `json:"target"`
+}
+
+type SessionRenamePayload struct {
+	Title string `json:"title"`
 }
 
 type SessionClosePayload struct {
@@ -529,6 +592,7 @@ type SessionSummary struct {
 	Title              string            `json:"title"`
 	State              string            `json:"state"`
 	Model              string            `json:"model,omitempty"`
+	ModelProvider      string            `json:"modelProvider,omitempty"`
 	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
 	Usage              *UsageSummary     `json:"usage,omitempty"`
 	LatestSeq          uint64            `json:"latestSeq"`

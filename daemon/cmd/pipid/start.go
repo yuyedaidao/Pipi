@@ -194,8 +194,10 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 					return nil, getErr
 				}
 				return &agent.BridgeSessionLookupResult{
-					SessionID: rec.SessionID,
-					LatestSeq: rec.LatestSeq,
+					SessionID:    rec.SessionID,
+					LatestSeq:    rec.LatestSeq,
+					Title:        rec.Title,
+					IsScratchpad: rec.IsScratchpad,
 				}, nil
 			},
 			OnSessionAttach: func(handle agent.SessionHandle, clientSessionKey string) {

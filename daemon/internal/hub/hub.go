@@ -29,10 +29,11 @@ import (
 )
 
 const (
-	defaultAttachReplayLimit = 200
-	defaultHistoryLimit      = 100
-	gitStatusSyncTimeout     = 1500 * time.Millisecond
-	toolEndGitThrottle       = 2 * time.Second
+	defaultAttachReplayLimit    = store.DefaultAttachCompactedLimit
+	defaultIncrementalReplayCap = 200
+	defaultHistoryLimit         = 100
+	gitStatusSyncTimeout        = 1500 * time.Millisecond
+	toolEndGitThrottle          = 2 * time.Second
 )
 
 // GitDiffInspector 抽象会话工作区 Git 状态摘要与 Diff 快照采集能力（由 plannotator.GitDiffInspector 实现）。
@@ -376,8 +377,20 @@ func (h *Hub) HandleMessage(ctx context.Context, deviceID string, msg protocol.I
 		return h.handleSessionAbort(ctx, msg), nil
 	case protocol.TypeSessionUIResponse:
 		return h.handleSessionUIResponse(ctx, msg), nil
+	case protocol.TypeSessionGetCapabilities:
+		return h.handleSessionGetCapabilities(ctx, msg), nil
+	case protocol.TypeSessionSetModel:
+		return h.handleSessionSetModel(ctx, deviceID, msg), nil
+	case protocol.TypeSessionSetThinkingLvl:
+		return h.handleSessionSetThinkingLevel(ctx, deviceID, msg), nil
+	case protocol.TypeSessionCompact:
+		return h.handleSessionCompact(ctx, deviceID, msg), nil
+	case protocol.TypeSessionSearchFiles:
+		return h.handleSessionSearchFiles(ctx, deviceID, msg), nil
 	case protocol.TypeSessionOpenDiffReview:
 		return h.handleSessionOpenDiffReview(ctx, deviceID, msg), nil
+	case protocol.TypeSessionRename:
+		return h.handleSessionRename(ctx, deviceID, msg), nil
 	case protocol.TypeSessionClose:
 		return h.handleSessionClose(ctx, deviceID, msg), nil
 	case protocol.TypeFsListDir:
@@ -420,6 +433,10 @@ func (h *Hub) RegisterExternalSession(handle agent.SessionHandle, clientSessionK
 	startConsumer := false
 	createdAt := nowMs
 	if exists {
+		if agent.IsDefaultSessionTitle(summary.Title, summary.ProjectName, summary.IsScratchpad) &&
+			!agent.IsDefaultSessionTitle(existing.summary.Title, existing.summary.ProjectName, existing.summary.IsScratchpad) {
+			summary.Title = existing.summary.Title
+		}
 		if existing.handle != handle {
 			existing.handle = handle
 			startConsumer = !h.closing
@@ -663,27 +680,42 @@ func (h *Hub) replaySessionEvents(ctx context.Context, replyTo, sessionID string
 	if h.store == nil {
 		return nil
 	}
-	var out []protocol.InnerEnvelope
 	if lastSeq == 0 {
-		// 首次进入会话时回放最新一页事件，避免长会话卡在旧窗口并支持向上分页。
-		events, _, err := h.store.ListSessionEventsBefore(ctx, sessionID, 0, defaultAttachReplayLimit)
+		// 首次进入会话时以单帧打包的 session.events_page 回放最新压缩窗口，
+		// 既大幅减少逐 token 碎片事件数、避免打爆中继 256 发送队列，又保留精确 earliestSeq 供向上分页衔接。
+		page, err := h.store.ListCompactedSessionEventsBefore(ctx, sessionID, 0, store.CompactedEventsOptions{
+			Limit:      defaultAttachReplayLimit,
+			MaxBytes:   store.DefaultPageMaxBytes,
+			MaxRawScan: store.DefaultPageMaxRawScan,
+		})
 		if err != nil {
 			h.logger.Warn("replay latest session events failed", "sessionId", sessionID, "err", err)
 			return nil
 		}
-		for _, ev := range events {
-			out = append(out, h.mustEnvelope(protocol.TypeSessionEvent, &sessionID, protocol.SessionEventPayload{
+		if len(page.Events) == 0 {
+			return nil
+		}
+		events := make([]protocol.SessionEventPayload, 0, len(page.Events))
+		for _, ev := range page.Events {
+			events = append(events, protocol.SessionEventPayload{
 				Seq:    ev.Seq,
 				Kind:   ev.Kind,
 				TurnID: ev.TurnID,
 				TS:     ev.TS,
 				Data:   json.RawMessage(ev.DataJSON),
-			}))
+			})
 		}
-		return out
+		return []protocol.InnerEnvelope{
+			h.mustEnvelope(protocol.TypeSessionEventsPage, &sessionID, protocol.SessionEventsPagePayload{
+				Events:      events,
+				HasMore:     page.HasMore,
+				EarliestSeq: page.EarliestSeq,
+			}),
+		}
 	}
 
-	events, err := h.store.ListSessionEventsAfter(ctx, sessionID, lastSeq, defaultAttachReplayLimit)
+	var out []protocol.InnerEnvelope
+	events, err := h.store.ListSessionEventsAfter(ctx, sessionID, lastSeq, defaultIncrementalReplayCap)
 	if err != nil {
 		h.logger.Warn("replay session events failed", "sessionId", sessionID, "err", err)
 		return nil
@@ -729,16 +761,28 @@ func (h *Hub) handleSessionGetEvents(ctx context.Context, msg protocol.InnerEnve
 	}
 
 	events := make([]protocol.SessionEventPayload, 0)
-	var hasMore bool
+	var (
+		hasMore     bool
+		earliestSeq uint64
+	)
 	if h.store != nil {
-		records, more, err := h.store.ListSessionEventsBefore(ctx, sessionID, req.BeforeSeq, req.Limit)
+		limit := req.Limit
+		if limit <= 0 {
+			limit = store.DefaultPageCompactedLimit
+		}
+		page, err := h.store.ListCompactedSessionEventsBefore(ctx, sessionID, req.BeforeSeq, store.CompactedEventsOptions{
+			Limit:      limit,
+			MaxBytes:   store.DefaultPageMaxBytes,
+			MaxRawScan: store.DefaultPageMaxRawScan,
+		})
 		if err != nil {
 			h.logger.Warn("list session events before failed", "sessionId", sessionID, "beforeSeq", req.BeforeSeq, "err", err)
 			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrPiStartFailed, err.Error(), nil)}
 		}
-		hasMore = more
-		events = make([]protocol.SessionEventPayload, 0, len(records))
-		for _, r := range records {
+		hasMore = page.HasMore
+		earliestSeq = page.EarliestSeq
+		events = make([]protocol.SessionEventPayload, 0, len(page.Events))
+		for _, r := range page.Events {
 			events = append(events, protocol.SessionEventPayload{
 				Seq:    r.Seq,
 				Kind:   r.Kind,
@@ -747,11 +791,6 @@ func (h *Hub) handleSessionGetEvents(ctx context.Context, msg protocol.InnerEnve
 				Data:   json.RawMessage(r.DataJSON),
 			})
 		}
-	}
-
-	var earliestSeq uint64
-	if len(events) > 0 {
-		earliestSeq = events[0].Seq
 	}
 	return []protocol.InnerEnvelope{
 		h.mustEnvelope(protocol.TypeSessionEventsPage, &sessionID, protocol.SessionEventsPagePayload{
@@ -1002,6 +1041,181 @@ func (h *Hub) handleSessionUIResponse(ctx context.Context, msg protocol.InnerEnv
 	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
 }
 
+func (h *Hub) handleSessionGetCapabilities(ctx context.Context, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	capProvider, ok := handle.(agent.SessionCapabilitiesProvider)
+	if !ok {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, "session does not support capability discovery", nil)}
+	}
+	caps, err := capProvider.GetCapabilities(ctx)
+	if err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    mustMarshalJSON(caps),
+	})}
+}
+
+func (h *Hub) handleSessionSetModel(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionSetModelPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+	req.Provider = strings.TrimSpace(req.Provider)
+	req.ModelID = strings.TrimSpace(req.ModelID)
+	if req.Provider == "" || req.ModelID == "" {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, "provider and modelId are required", nil)}
+	}
+
+	var result protocol.SessionModelUpdateResult
+	if capProvider, ok := handle.(agent.SessionCapabilitiesProvider); ok {
+		res, err := capProvider.SetModelWithResult(ctx, req.Provider, req.ModelID)
+		if err != nil {
+			h.recordAudit(ctx, deviceID, "session.set_model", sessionID, "error", err.Error())
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+		}
+		result = res
+	} else {
+		if err := handle.SetModel(ctx, req.Provider, req.ModelID); err != nil {
+			h.recordAudit(ctx, deviceID, "session.set_model", sessionID, "error", err.Error())
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+		}
+		result = protocol.SessionModelUpdateResult{
+			CurrentProvider:  req.Provider,
+			CurrentModelID:   req.ModelID,
+			CurrentModelName: req.ModelID,
+		}
+	}
+
+	var updatedSummary protocol.SessionSummary
+	var createdAt int64
+	var clientKey *string
+	var sessionFile string
+	h.mu.Lock()
+	if ms, exists := h.sessions[sessionID]; exists {
+		ms.summary.ModelProvider = result.CurrentProvider
+		ms.summary.Model = result.CurrentModelID
+		if result.ThinkingLevel != "" {
+			ms.summary.ThinkingLevel = result.ThinkingLevel
+		}
+		ms.summary.UpdatedAt = h.now().UnixMilli()
+		updatedSummary = ms.summary
+		createdAt = ms.createdAt
+		clientKey = cloneStrPtr(ms.clientSessionKey)
+		sessionFile = ms.sessionFile
+	}
+	h.mu.Unlock()
+
+	if updatedSummary.SessionID != "" {
+		h.persistSessionSummary(ctx, updatedSummary, createdAt, clientKey, sessionFile)
+	}
+	h.recordAudit(ctx, deviceID, "session.set_model", sessionID, "ok", result.CurrentProvider+"/"+result.CurrentModelID)
+
+	ack := h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    mustMarshalJSON(result),
+	})
+	if updatedSummary.SessionID == "" {
+		return []protocol.InnerEnvelope{ack}
+	}
+	upd := h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, updatedSummary)
+	h.broadcastOnline(upd)
+	return []protocol.InnerEnvelope{ack, upd}
+}
+
+func (h *Hub) handleSessionSetThinkingLevel(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionSetThinkingLevelPayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+	req.Level = strings.ToLower(strings.TrimSpace(req.Level))
+	if req.Level == "" {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, "thinking level is required", nil)}
+	}
+
+	var result protocol.SessionThinkingUpdateResult
+	if capProvider, ok := handle.(agent.SessionCapabilitiesProvider); ok {
+		res, err := capProvider.SetThinkingLevelWithResult(ctx, req.Level)
+		if err != nil {
+			h.recordAudit(ctx, deviceID, "session.set_thinking_level", sessionID, "error", err.Error())
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+		}
+		result = res
+	} else {
+		if err := handle.SetThinkingLevel(ctx, req.Level); err != nil {
+			h.recordAudit(ctx, deviceID, "session.set_thinking_level", sessionID, "error", err.Error())
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+		}
+		result = protocol.SessionThinkingUpdateResult{ThinkingLevel: req.Level}
+	}
+
+	var updatedSummary protocol.SessionSummary
+	var createdAt int64
+	var clientKey *string
+	var sessionFile string
+	h.mu.Lock()
+	if ms, exists := h.sessions[sessionID]; exists {
+		ms.summary.ThinkingLevel = result.ThinkingLevel
+		ms.summary.UpdatedAt = h.now().UnixMilli()
+		updatedSummary = ms.summary
+		createdAt = ms.createdAt
+		clientKey = cloneStrPtr(ms.clientSessionKey)
+		sessionFile = ms.sessionFile
+	}
+	h.mu.Unlock()
+
+	if updatedSummary.SessionID != "" {
+		h.persistSessionSummary(ctx, updatedSummary, createdAt, clientKey, sessionFile)
+	}
+	h.recordAudit(ctx, deviceID, "session.set_thinking_level", sessionID, "ok", result.ThinkingLevel)
+
+	ack := h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{
+		ReplyTo: msg.ID,
+		Data:    mustMarshalJSON(result),
+	})
+	if updatedSummary.SessionID == "" {
+		return []protocol.InnerEnvelope{ack}
+	}
+	upd := h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, updatedSummary)
+	h.broadcastOnline(upd)
+	return []protocol.InnerEnvelope{ack, upd}
+}
+
+func (h *Hub) handleSessionCompact(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, handle, errEnv := h.lookupHandle(msg)
+	if errEnv != nil {
+		return []protocol.InnerEnvelope{*errEnv}
+	}
+	var req protocol.SessionCompactPayload
+	if len(msg.Payload) > 0 {
+		if err := msg.DecodePayload(&req); err != nil {
+			return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+		}
+	}
+	var instructions string
+	if req.CustomInstructions != nil {
+		instructions = strings.TrimSpace(*req.CustomInstructions)
+	}
+	if err := handle.Compact(ctx, instructions); err != nil {
+		h.recordAudit(ctx, deviceID, "session.compact", sessionID, "error", err.Error())
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, mapAgentError(err), err.Error(), nil)}
+	}
+	h.recordAudit(ctx, deviceID, "session.compact", sessionID, "ok", "")
+	return []protocol.InnerEnvelope{h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID})}
+}
+
 func (h *Hub) handleSessionOpenDiffReview(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
 	sessionID, ok := requireSessionID(msg)
 	if !ok {
@@ -1020,12 +1234,22 @@ func (h *Hub) handleSessionOpenDiffReview(ctx context.Context, deviceID string, 
 
 	h.mu.RLock()
 	ms, exists := h.sessions[sessionID]
+	var cwd string
+	if exists {
+		cwd = ms.summary.Cwd
+	}
+	h.mu.RUnlock()
+
+	if !exists && h.store != nil {
+		rec, err := h.store.GetSessionByID(ctx, sessionID)
+		if err == nil && rec != nil && !rec.IsScratchpad && strings.TrimSpace(rec.Cwd) != "" {
+			cwd = rec.Cwd
+			exists = true
+		}
+	}
 	if !exists {
-		h.mu.RUnlock()
 		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
 	}
-	cwd := ms.summary.Cwd
-	h.mu.RUnlock()
 
 	snapshot, err := h.gitInspector.Diff(ctx, cwd, req.Target)
 	if err != nil {
@@ -1056,6 +1280,69 @@ func (h *Hub) handleSessionOpenDiffReview(ctx context.Context, deviceID string, 
 		ack,
 		h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, updatedSummary),
 	}
+}
+
+func (h *Hub) handleSessionRename(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
+	sessionID, ok := requireSessionID(msg)
+	if !ok {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, nil, protocol.ErrSessionNotFound, "sessionId is required", nil)}
+	}
+	var req protocol.SessionRenamePayload
+	if err := msg.DecodePayload(&req); err != nil {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, err.Error(), nil)}
+	}
+	cleaned := agent.NormalizeExplicitSessionTitle(req.Title)
+	if cleaned == "" {
+		return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, "session title must not be empty", nil)}
+	}
+
+	h.mu.Lock()
+	if ms, exists := h.sessions[sessionID]; exists {
+		ms.summary.Title = cleaned
+		ms.summary.UpdatedAt = h.now().UnixMilli()
+		summaryCopy := ms.summary
+		createdAt := ms.createdAt
+		clientKey := cloneStrPtr(ms.clientSessionKey)
+		sessionFile := ms.sessionFile
+		handle := ms.handle
+		h.mu.Unlock()
+
+		if updater, ok := handle.(agent.SessionTitleUpdater); ok {
+			updater.SetTitle(cleaned)
+		}
+		h.persistSessionSummary(ctx, summaryCopy, createdAt, clientKey, sessionFile)
+		h.recordAudit(ctx, deviceID, "session.rename", sessionID, "ok", cleaned)
+
+		upd := h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, summaryCopy)
+		h.broadcastOnline(upd)
+		return []protocol.InnerEnvelope{
+			h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID}),
+			upd,
+		}
+	}
+	h.mu.Unlock()
+
+	if h.store != nil {
+		rec, err := h.store.GetSessionByID(ctx, sessionID)
+		if err == nil && rec != nil {
+			if updErr := h.store.UpdateSessionTitle(ctx, sessionID, cleaned); updErr != nil {
+				h.recordAudit(ctx, deviceID, "session.rename", sessionID, "error", updErr.Error())
+				return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrReviewAdapterFailed, updErr.Error(), nil)}
+			}
+			rec.Title = cleaned
+			summary := h.closedSummaryFromRecord(*rec)
+			h.recordAudit(ctx, deviceID, "session.rename", sessionID, "ok", cleaned)
+
+			upd := h.mustEnvelope(protocol.TypeSessionUpdated, &sessionID, summary)
+			h.broadcastOnline(upd)
+			return []protocol.InnerEnvelope{
+				h.mustEnvelope(protocol.TypeAck, &sessionID, protocol.AckPayload{ReplyTo: msg.ID}),
+				upd,
+			}
+		}
+	}
+
+	return []protocol.InnerEnvelope{h.errorEnvelope(msg.ID, &sessionID, protocol.ErrSessionNotFound, "session not found", nil)}
 }
 
 func (h *Hub) handleSessionClose(ctx context.Context, deviceID string, msg protocol.InnerEnvelope) []protocol.InnerEnvelope {
@@ -1294,12 +1581,18 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 		}
 
 		var (
-			projectName      string
-			turnDur          time.Duration
-			triggerDone      bool
-			triggerErr       bool
-			refreshGitMinGap time.Duration
-			shouldRefreshGit bool
+			projectName       string
+			turnDur           time.Duration
+			triggerDone       bool
+			triggerErr        bool
+			refreshGitMinGap  time.Duration
+			shouldRefreshGit  bool
+			derivedTitle      string
+			titleSummary      protocol.SessionSummary
+			titleCreatedAt    int64
+			titleClientKey    *string
+			titleSessionFile  string
+			shouldNotifyTitle bool
 		)
 		h.mu.Lock()
 		if ms, exists := h.sessions[sessionID]; exists {
@@ -1310,6 +1603,23 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 			projectName = ms.summary.ProjectName
 
 			switch ev.SessionEvent.Kind {
+			case "user_message":
+				if agent.IsDefaultSessionTitle(ms.summary.Title, ms.summary.ProjectName, ms.summary.IsScratchpad) {
+					var userPayload struct {
+						Text string `json:"text"`
+					}
+					if err := json.Unmarshal(ev.SessionEvent.Data, &userPayload); err == nil {
+						if derived := agent.DeriveTitleFromPrompt(userPayload.Text); derived != "" {
+							ms.summary.Title = derived
+							derivedTitle = derived
+							titleSummary = ms.summary
+							titleCreatedAt = ms.createdAt
+							titleClientKey = cloneStrPtr(ms.clientSessionKey)
+							titleSessionFile = ms.sessionFile
+							shouldNotifyTitle = true
+						}
+					}
+				}
 			case "turn_start":
 				ms.turnStartedAt = h.now()
 				ms.hasActiveTurn = true
@@ -1340,6 +1650,11 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 
 		sid := sessionID
 		h.broadcastSessionSubscribers(sessionID, h.mustEnvelope(protocol.TypeSessionEvent, &sid, *ev.SessionEvent))
+
+		if shouldNotifyTitle && derivedTitle != "" {
+			h.persistSessionSummary(ctx, titleSummary, titleCreatedAt, titleClientKey, titleSessionFile)
+			h.broadcastOnline(h.mustEnvelope(protocol.TypeSessionUpdated, &sid, titleSummary))
+		}
 
 		if shouldRefreshGit {
 			h.scheduleGitStatusRefresh(sessionID, refreshGitMinGap)
@@ -1393,6 +1708,10 @@ func (h *Hub) handleAgentEvent(sessionID string, ev agent.NormalizedEvent) {
 		h.mu.Lock()
 		summary := *ev.Summary
 		if ms, exists := h.sessions[sessionID]; exists {
+			if agent.IsDefaultSessionTitle(summary.Title, summary.ProjectName, summary.IsScratchpad) &&
+				!agent.IsDefaultSessionTitle(ms.summary.Title, ms.summary.ProjectName, ms.summary.IsScratchpad) {
+				summary.Title = ms.summary.Title
+			}
 			if ms.pendingReviewID != nil && summary.State != protocol.SessionStateClosed {
 				revID := *ms.pendingReviewID
 				summary.PendingReviewID = &revID
@@ -1575,6 +1894,7 @@ func (h *Hub) listSessionSummaries(ctx context.Context) []protocol.SessionSummar
 				if historyCount >= defaultHistoryLimit {
 					break
 				}
+				h.backfillLegacySessionTitle(ctx, &rec)
 				out = append(out, h.closedSummaryFromRecord(rec))
 				historyCount++
 			}
@@ -1591,6 +1911,10 @@ func (h *Hub) listSessionSummaries(ctx context.Context) []protocol.SessionSummar
 }
 
 func (h *Hub) closedSummaryFromRecord(rec store.SessionRecord) protocol.SessionSummary {
+	title := strings.TrimSpace(rec.Title)
+	if agent.IsDefaultSessionTitle(title, rec.ProjectName, rec.IsScratchpad) {
+		title = ""
+	}
 	return protocol.SessionSummary{
 		SessionID:          rec.SessionID,
 		Provider:           rec.Provider,
@@ -1599,7 +1923,7 @@ func (h *Hub) closedSummaryFromRecord(rec store.SessionRecord) protocol.SessionS
 		Cwd:                rec.Cwd,
 		WorktreePath:       cloneStrPtr(rec.WorktreePath),
 		ProjectName:        rec.ProjectName,
-		Title:              rec.Title,
+		Title:              title,
 		State:              protocol.SessionStateClosed,
 		Model:              rec.Model,
 		ThinkingLevel:      rec.ThinkingLevel,
@@ -1609,6 +1933,33 @@ func (h *Hub) closedSummaryFromRecord(rec store.SessionRecord) protocol.SessionS
 		IsScratchpad:       rec.IsScratchpad,
 		Resumable:          h.isRecordResumable(rec),
 		UpdatedAt:          rec.UpdatedAt,
+	}
+}
+
+// backfillLegacySessionTitle 为存量 title 为空或退化为项目名的历史会话惰性补全标题并写回 SQLite，
+// 确保每条历史会话仅回填一次，消除列表重复展示项目名的问题。
+func (h *Hub) backfillLegacySessionTitle(ctx context.Context, rec *store.SessionRecord) {
+	if h.store == nil || rec == nil {
+		return
+	}
+	if !agent.IsDefaultSessionTitle(rec.Title, rec.ProjectName, rec.IsScratchpad) {
+		return
+	}
+	var derived string
+	if firstPrompt, err := h.store.FindFirstUserMessageText(ctx, rec.SessionID); err == nil && firstPrompt != "" {
+		derived = agent.DeriveTitleFromPrompt(firstPrompt)
+	}
+	if derived == "" && h.isRecordResumable(*rec) {
+		if canonicalPath, err := agent.ValidateResumeSessionFile(rec.SessionFile, h.allowedRoots, h.effectivePiSessionsDir()); err == nil {
+			derived = agent.ExtractTitleFromSessionFile(canonicalPath)
+		}
+	}
+	if derived == "" || agent.IsDefaultSessionTitle(derived, rec.ProjectName, rec.IsScratchpad) {
+		return
+	}
+	rec.Title = derived
+	if err := h.store.UpdateSessionTitle(ctx, rec.SessionID, derived); err != nil {
+		h.logger.Debug("persist backfilled session title failed", "sessionId", rec.SessionID, "err", err)
 	}
 }
 

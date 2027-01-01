@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -831,16 +832,29 @@ func TestHubPlanOnlyFollowUpAndGetEventsPagination(t *testing.T) {
 		t.Fatalf("unexpected follow_up texts: %v", gotFollowUps)
 	}
 
-	// 3. 写入 210 条事件，验证 attach(lastSeq:0) 回放最新 200 条（seq 11..210）。
-	for seq := uint64(1); seq <= 210; seq++ {
+	// 3. 写入 210 条事件（seq 1..200 为混合非连续文本+工具回合，seq 201..210 为 10 条连续 text_delta），
+	// 验证 attach(lastSeq:0) 以单帧 session.events_page 批量回放并合并连续 delta，避免逐帧打爆中继队列。
+	for seq := uint64(1); seq <= 200; seq++ {
+		if appendErr := st.AppendSessionEvent(ctx, store.SessionEventRecord{
+			SessionID: sid,
+			Seq:       seq,
+			Kind:      "user_message",
+			DataJSON:  fmt.Sprintf(`{"text":"m%d","delivery":"prompt"}`, seq),
+			TS:        5000 + int64(seq),
+		}); appendErr != nil {
+			t.Fatalf("append event %d: %v", seq, appendErr)
+		}
+	}
+	for seq := uint64(201); seq <= 210; seq++ {
 		if appendErr := st.AppendSessionEvent(ctx, store.SessionEventRecord{
 			SessionID: sid,
 			Seq:       seq,
 			Kind:      "text_delta",
+			TurnID:    "turn_tail",
 			DataJSON:  `{"delta":"d"}`,
 			TS:        5000 + int64(seq),
 		}); appendErr != nil {
-			t.Fatalf("append event %d: %v", seq, appendErr)
+			t.Fatalf("append tail delta %d: %v", seq, appendErr)
 		}
 	}
 
@@ -849,21 +863,28 @@ func TestHubPlanOnlyFollowUpAndGetEventsPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session.attach(0): %v", err)
 	}
-	var replayed []protocol.SessionEventPayload
+	var attachPages []protocol.SessionEventsPagePayload
 	for _, r := range attachResps {
-		if r.Type == protocol.TypeSessionEvent {
-			var ev protocol.SessionEventPayload
-			if decErr := r.DecodePayload(&ev); decErr != nil {
-				t.Fatalf("decode replayed event: %v", decErr)
+		if r.Type == protocol.TypeSessionEventsPage {
+			var pg protocol.SessionEventsPagePayload
+			if decErr := r.DecodePayload(&pg); decErr != nil {
+				t.Fatalf("decode attach page: %v", decErr)
 			}
-			replayed = append(replayed, ev)
+			attachPages = append(attachPages, pg)
 		}
 	}
-	if len(replayed) != defaultAttachReplayLimit || replayed[0].Seq != 11 || replayed[len(replayed)-1].Seq != 210 {
-		t.Fatalf("expected latest 200 events (11..210), got len=%d first=%d last=%d", len(replayed), replayed[0].Seq, replayed[len(replayed)-1].Seq)
+	if len(attachPages) != 1 {
+		t.Fatalf("expected 1 batched session.events_page on attach(0), got %d", len(attachPages))
 	}
-	if replayed[0].TS != 5011 {
-		t.Fatalf("expected original ts 5011 on replayed event, got %d", replayed[0].TS)
+	ap := attachPages[0]
+	if ap.ReplyTo != "" || ap.HasMore || ap.EarliestSeq != 1 || len(ap.Events) != 201 {
+		t.Fatalf("unexpected attach page: replyTo=%q hasMore=%v earliest=%d len=%d", ap.ReplyTo, ap.HasMore, ap.EarliestSeq, len(ap.Events))
+	}
+	if ap.Events[0].Seq != 1 || ap.Events[0].TS != 5001 || ap.Events[200].Seq != 210 || ap.Events[200].Kind != "text_delta" {
+		t.Fatalf("unexpected attach page bounds: first=%+v last=%+v", ap.Events[0], ap.Events[200])
+	}
+	if string(ap.Events[200].Data) != `{"delta":"dddddddddd"}` {
+		t.Fatalf("expected compacted tail delta, got %s", string(ap.Events[200].Data))
 	}
 
 	// 4. session.get_events(beforeSeq:11, limit:5) 返回 [6..10], hasMore=true, earliestSeq=6。
@@ -1259,7 +1280,7 @@ func TestHubHistoricalSessionsListAttachAndResume(t *testing.T) {
 	if err != nil || len(attachResps) < 3 {
 		t.Fatalf("session.attach historical failed: err=%v len=%d", err, len(attachResps))
 	}
-	if attachResps[0].Type != protocol.TypeAck || attachResps[1].Type != protocol.TypeSessionUpdated || attachResps[2].Type != protocol.TypeSessionEvent {
+	if attachResps[0].Type != protocol.TypeAck || attachResps[1].Type != protocol.TypeSessionUpdated || attachResps[2].Type != protocol.TypeSessionEventsPage {
 		t.Fatalf("unexpected attach sequence: %s %s %s", attachResps[0].Type, attachResps[1].Type, attachResps[2].Type)
 	}
 
@@ -1293,5 +1314,313 @@ func TestHubHistoricalSessionsListAttachAndResume(t *testing.T) {
 	prov.mu.Unlock()
 	if gotSpec.SessionID != resumableID || !gotSpec.TrustedResumeFile || gotSpec.InitialSeq != 12 || gotSpec.ResumeSessionPath != resumeFile {
 		t.Fatalf("unexpected resume spec: %+v", gotSpec)
+	}
+}
+
+func TestHubAutoDeriveTitleAndLegacyBackfill(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "hub_titles.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	tmpRoot := t.TempDir()
+	projectDir := filepath.Join(tmpRoot, "AIWork")
+	if mkErr := os.MkdirAll(projectDir, 0o755); mkErr != nil {
+		t.Fatalf("mkdir projectDir: %v", mkErr)
+	}
+
+	// 1. Seed a legacy closed session whose title was hardcoded to projectName "AIWork",
+	// with a first user_message event in session_events.
+	if upsertErr := st.UpsertSession(ctx, store.SessionRecord{
+		SessionID:   "sess_legacy_01",
+		Provider:    agent.ProviderKindPiBridge,
+		Source:      protocol.SessionSourceTerminal,
+		Mode:        protocol.SessionModeNormal,
+		Cwd:         projectDir,
+		ProjectName: "AIWork",
+		Title:       "AIWork",
+		State:       protocol.SessionStateClosed,
+		LatestSeq:   2,
+		CreatedAt:   1000,
+		UpdatedAt:   2000,
+	}); upsertErr != nil {
+		t.Fatalf("seed legacy session: %v", upsertErr)
+	}
+	if appendErr := st.AppendSessionEvent(ctx, store.SessionEventRecord{
+		SessionID: "sess_legacy_01",
+		Seq:       1,
+		Kind:      "user_message",
+		DataJSON:  `{"text":"/plan 修复会话列表重复显示项目名","delivery":"prompt"}`,
+		TS:        2500,
+	}); appendErr != nil {
+		t.Fatalf("seed user_message event: %v", appendErr)
+	}
+
+	// 2. Seed an empty legacy session with no events -> should surface empty title (UI shows "新会话").
+	if upsertErr := st.UpsertSession(ctx, store.SessionRecord{
+		SessionID:   "sess_empty_02",
+		Provider:    agent.ProviderKindPiRPC,
+		Source:      protocol.SessionSourceRPC,
+		Mode:        protocol.SessionModeNormal,
+		Cwd:         projectDir,
+		ProjectName: "AIWork",
+		Title:       "AIWork",
+		State:       protocol.SessionStateClosed,
+		LatestSeq:   0,
+		CreatedAt:   900,
+		UpdatedAt:   1900,
+	}); upsertErr != nil {
+		t.Fatalf("seed empty session: %v", upsertErr)
+	}
+
+	h := New(Options{
+		HostID:       "host-1",
+		HostName:     "mac",
+		AllowedRoots: []string{tmpRoot},
+		Store:        st,
+	})
+	defer func() {
+		if closeErr := h.Close(ctx); closeErr != nil {
+			t.Errorf("close hub: %v", closeErr)
+		}
+	}()
+
+	listEnv := mustNewEnvelope(t, "m_list_titles", protocol.TypeSessionList, nil, 4000, struct{}{})
+	listResps, err := h.HandleMessage(ctx, "ios-1", listEnv)
+	if err != nil || len(listResps) != 1 {
+		t.Fatalf("session.list failed: err=%v len=%d", err, len(listResps))
+	}
+	var snap protocol.SessionSnapshotPayload
+	if decErr := listResps[0].DecodePayload(&snap); decErr != nil {
+		t.Fatalf("decode snapshot: %v", decErr)
+	}
+	if len(snap.Sessions) != 2 {
+		t.Fatalf("expected 2 sessions, got %d", len(snap.Sessions))
+	}
+	if snap.Sessions[0].Title != "修复会话列表重复显示项目名" {
+		t.Fatalf("expected backfilled title, got %q", snap.Sessions[0].Title)
+	}
+	if snap.Sessions[1].Title != "" {
+		t.Fatalf("expected empty title for zero-message legacy session, got %q", snap.Sessions[1].Title)
+	}
+
+	// Verify backfilled title was persisted back into SQLite.
+	persisted, err := st.GetSessionByID(ctx, "sess_legacy_01")
+	if err != nil || persisted.Title != "修复会话列表重复显示项目名" {
+		t.Fatalf("expected persisted backfilled title, got %+v err=%v", persisted, err)
+	}
+
+	// 3. Live untitled session receives first user_message -> auto-derives title and keeps it across state updates.
+	liveHandle := newFakeSessionHandle("sess_live_03", projectDir, "AIWork")
+	liveHandle.summary.Title = ""
+	h.RegisterExternalSession(liveHandle, "ck_live_03")
+	liveHandle.events <- agent.NormalizedEvent{
+		Kind: agent.EventKindSessionEvent,
+		TS:   5000,
+		SessionEvent: &protocol.SessionEventPayload{
+			Seq:  1,
+			Kind: "user_message",
+			Data: json.RawMessage(`{"text":"帮我重构消息列表为 UICollectionView","delivery":"prompt"}`),
+		},
+	}
+	liveHandle.events <- agent.NormalizedEvent{
+		Kind: agent.EventKindSessionUpdated,
+		TS:   5100,
+		Summary: &protocol.SessionSummary{
+			SessionID:   "sess_live_03",
+			Provider:    agent.ProviderKindPiBridge,
+			Source:      protocol.SessionSourceTerminal,
+			Mode:        protocol.SessionModeNormal,
+			Cwd:         projectDir,
+			ProjectName: "AIWork",
+			Title:       "AIWork", // default title from provider must NOT overwrite derived title
+			State:       protocol.SessionStateIdle,
+			LatestSeq:   1,
+			UpdatedAt:   5100,
+		},
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.RLock()
+		gotTitle := ""
+		if ms, ok := h.sessions["sess_live_03"]; ok {
+			gotTitle = ms.summary.Title
+		}
+		h.mu.RUnlock()
+		if gotTitle == "帮我重构消息列表为 UICollectionView" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for auto-derived live session title")
+}
+
+func TestHubSessionRenameActiveAndHistorical(t *testing.T) {
+	ctx := context.Background()
+	tmpRoot := t.TempDir()
+	projectDir := filepath.Join(tmpRoot, "AIWork")
+	if err := os.MkdirAll(projectDir, 0o750); err != nil {
+		t.Fatalf("mkdir project dir: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(tmpRoot, "rename.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	}()
+
+	// Seed a closed historical session in SQLite.
+	if upsertErr := st.UpsertSession(ctx, store.SessionRecord{
+		SessionID:   "sess_hist_rename",
+		Provider:    agent.ProviderKindPiRPC,
+		Source:      protocol.SessionSourceRPC,
+		Mode:        protocol.SessionModeNormal,
+		Cwd:         projectDir,
+		ProjectName: "AIWork",
+		Title:       "旧历史标题",
+		State:       protocol.SessionStateClosed,
+		LatestSeq:   3,
+		CreatedAt:   1000,
+		UpdatedAt:   2000,
+	}); upsertErr != nil {
+		t.Fatalf("seed historical session: %v", upsertErr)
+	}
+
+	h := New(Options{
+		HostID:       "host-1",
+		HostName:     "mac",
+		AllowedRoots: []string{tmpRoot},
+		Store:        st,
+	})
+	defer func() {
+		if closeErr := h.Close(ctx); closeErr != nil {
+			t.Errorf("close hub: %v", closeErr)
+		}
+	}()
+
+	// 1. Register an active session and rename it.
+	liveHandle := newFakeSessionHandle("sess_active_rename", projectDir, "AIWork")
+	liveHandle.summary.Title = ""
+	h.RegisterExternalSession(liveHandle, "ck_active_rename")
+
+	activeSID := "sess_active_rename"
+	renameActiveEnv := mustNewEnvelope(t, "m_rename_active", protocol.TypeSessionRename, &activeSID, 3000, protocol.SessionRenamePayload{
+		Title: "  重构   消息列表 \n",
+	})
+	resps, err := h.HandleMessage(ctx, "ios-1", renameActiveEnv)
+	if err != nil {
+		t.Fatalf("rename active session failed: %v", err)
+	}
+	if len(resps) != 2 || resps[0].Type != protocol.TypeAck || resps[1].Type != protocol.TypeSessionUpdated {
+		t.Fatalf("expected [ack, session.updated], got %+v", resps)
+	}
+	var updatedActive protocol.SessionSummary
+	if decErr := resps[1].DecodePayload(&updatedActive); decErr != nil {
+		t.Fatalf("decode active updated summary: %v", decErr)
+	}
+	if updatedActive.Title != "重构 消息列表" {
+		t.Fatalf("expected normalized title, got %q", updatedActive.Title)
+	}
+
+	// Subsequent EventKindSessionUpdated carrying default projectName must NOT overwrite renamed title.
+	liveHandle.events <- agent.NormalizedEvent{
+		Kind: agent.EventKindSessionUpdated,
+		TS:   3100,
+		Summary: &protocol.SessionSummary{
+			SessionID:   activeSID,
+			Provider:    agent.ProviderKindPiBridge,
+			Source:      protocol.SessionSourceTerminal,
+			Mode:        protocol.SessionModeNormal,
+			Cwd:         projectDir,
+			ProjectName: "AIWork",
+			Title:       "AIWork",
+			State:       protocol.SessionStateIdle,
+			LatestSeq:   2,
+			UpdatedAt:   3100,
+		},
+	}
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.RLock()
+		seq := uint64(0)
+		title := ""
+		if ms, ok := h.sessions[activeSID]; ok {
+			seq = ms.summary.LatestSeq
+			title = ms.summary.Title
+		}
+		h.mu.RUnlock()
+		if seq == 2 {
+			if title != "重构 消息列表" {
+				t.Fatalf("renamed title was overwritten by default provider title: %q", title)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	persistedActive, err := st.GetSessionByID(ctx, activeSID)
+	if err != nil || persistedActive.Title != "重构 消息列表" {
+		t.Fatalf("expected active title persisted in sqlite, got %+v err=%v", persistedActive, err)
+	}
+
+	// 2. Rename closed historical session in SQLite.
+	histSID := "sess_hist_rename"
+	renameHistEnv := mustNewEnvelope(t, "m_rename_hist", protocol.TypeSessionRename, &histSID, 4000, protocol.SessionRenamePayload{
+		Title: "归档需求复盘",
+	})
+	histResps, err := h.HandleMessage(ctx, "ios-1", renameHistEnv)
+	if err != nil {
+		t.Fatalf("rename historical session failed: %v", err)
+	}
+	if len(histResps) != 2 || histResps[0].Type != protocol.TypeAck || histResps[1].Type != protocol.TypeSessionUpdated {
+		t.Fatalf("expected [ack, session.updated] for historical rename, got %+v", histResps)
+	}
+	var updatedHist protocol.SessionSummary
+	if decErr := histResps[1].DecodePayload(&updatedHist); decErr != nil {
+		t.Fatalf("decode historical updated summary: %v", decErr)
+	}
+	if updatedHist.Title != "归档需求复盘" {
+		t.Fatalf("expected historical title updated, got %q", updatedHist.Title)
+	}
+	persistedHist, err := st.GetSessionByID(ctx, histSID)
+	if err != nil || persistedHist.Title != "归档需求复盘" {
+		t.Fatalf("expected historical title persisted in sqlite, got %+v err=%v", persistedHist, err)
+	}
+
+	// 3. Reject empty title.
+	emptyEnv := mustNewEnvelope(t, "m_rename_empty", protocol.TypeSessionRename, &activeSID, 5000, protocol.SessionRenamePayload{
+		Title: "   \n\t ",
+	})
+	emptyResps, err := h.HandleMessage(ctx, "ios-1", emptyEnv)
+	if err != nil || len(emptyResps) != 1 || emptyResps[0].Type != protocol.TypeError {
+		t.Fatalf("expected error envelope for empty title, got %+v err=%v", emptyResps, err)
+	}
+
+	// 4. Reject unknown sessionId with SESSION_NOT_FOUND.
+	missingSID := "sess_does_not_exist"
+	missingEnv := mustNewEnvelope(t, "m_rename_missing", protocol.TypeSessionRename, &missingSID, 6000, protocol.SessionRenamePayload{
+		Title: "新名称",
+	})
+	missingResps, err := h.HandleMessage(ctx, "ios-1", missingEnv)
+	if err != nil || len(missingResps) != 1 || missingResps[0].Type != protocol.TypeError {
+		t.Fatalf("expected error envelope for unknown session, got %+v err=%v", missingResps, err)
+	}
+	var errPayload protocol.ErrorPayload
+	if decErr := missingResps[0].DecodePayload(&errPayload); decErr != nil {
+		t.Fatalf("decode error payload: %v", decErr)
+	}
+	if errPayload.Code != protocol.ErrSessionNotFound {
+		t.Fatalf("expected SESSION_NOT_FOUND, got %s", errPayload.Code)
 	}
 }

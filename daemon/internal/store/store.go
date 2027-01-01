@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -511,7 +512,7 @@ func (s *Store) UpsertSession(ctx context.Context, rec SessionRecord) error {
 			cwd = excluded.cwd,
 			worktree_path = excluded.worktree_path,
 			project_name = excluded.project_name,
-			title = excluded.title,
+			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE sessions.title END,
 			state = excluded.state,
 			model = excluded.model,
 			thinking_level = excluded.thinking_level,
@@ -554,6 +555,51 @@ func (s *Store) GetSessionByID(ctx context.Context, sessionID string) (*SessionR
 		return nil, fmt.Errorf("get session by id: %w", err)
 	}
 	return rec, nil
+}
+
+// UpdateSessionTitle 单独更新指定会话的持久化标题（供首条消息派生或历史回填调用）。
+func (s *Store) UpdateSessionTitle(ctx context.Context, sessionID, title string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(title) == "" {
+		return fmt.Errorf("%w: sessionId and title are required", ErrInvalidInput)
+	}
+	if _, err := s.db.ExecContext(
+		ctx,
+		`UPDATE sessions SET title = ? WHERE session_id = ?`,
+		strings.TrimSpace(title), sessionID,
+	); err != nil {
+		return fmt.Errorf("update session title: %w", err)
+	}
+	return nil
+}
+
+// FindFirstUserMessageText 查询指定会话最早一条 user_message 事件的文本内容（走 session_events 主键索引）。
+func (s *Store) FindFirstUserMessageText(ctx context.Context, sessionID string) (string, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return "", fmt.Errorf("%w: sessionId is required", ErrInvalidInput)
+	}
+	var dataJSON string
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT data_json
+		   FROM session_events
+		  WHERE session_id = ? AND kind = 'user_message'
+		  ORDER BY seq ASC
+		  LIMIT 1`,
+		sessionID,
+	).Scan(&dataJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find first user message: %w", err)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if unmarshalErr := json.Unmarshal([]byte(dataJSON), &payload); unmarshalErr != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(payload.Text), nil
 }
 
 // GetSessionByClientKey 按终端扩展上报的稳定 clientSessionKey 查找已持久化的会话记录（用于 M2-02 幂等复用 sessionId 与 latest_seq）。
