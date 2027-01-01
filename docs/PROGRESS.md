@@ -7,7 +7,7 @@
 ## 1. Current Snapshot
 
 - **Current Milestone**: **M3（一键分发与移动工作台体验升级）**（M0–M2 与 `M3-01` 均已达成 🎉）
-- **Last Completed Task**: **`UI-06`**（iOS 六项界面精简）
+- **Last Completed Task**: **`UI-07`**（Antigravity 风格双行液态玻璃输入框：模型/思考复合选择器、斜杠命令 `/`、`@` 文件引用、单一右侧主操作圆钮，打通 `pi-rpc` + `pi-bridge`）
 - **Next Recommended Task**: 按需规划后续增强（如 `M3-03` 图片附件加密上传）或开启日常 Dogfooding 反馈迭代
 - **Active Prerequisites**:
   1. 本机执行 Go 1.27.5 构建时需注意 `gvm` 环境变量会设置旧版 `GOROOT`；运行前执行 `unset GOROOT && export PATH="/opt/homebrew/bin:$PATH"` 即可命中 `/opt/homebrew/bin/go`（`1.27.5`）。
@@ -39,10 +39,140 @@
 | `M3-01` | 统一 `pi-pipi` 扩展分发 + Compact Binary Pairing QR v2 | `[x]` | — | `pipi://p/<base64url>`（51×26 QR）、`pi install npm:pi-pipi`、`/pipi` Overlay、`pipid service`/`config`、敏感目录黑名单 |
 | `M3-02` | 首页项目分组、Scratchpad 模式与远程目录浏览 | `[x]` | — | `fs.list_dir` 远程目录浏览、Scratchpad 隔离目录、首页可折叠项目分组卡片 |
 | `UI-01` 至 `UI-06` | iOS 界面精简 | `[x]` | — | 六项实现通过自动验证，真机已安装，在线联调待验 |
+| `UI-07` | 输入框重构（模型/思考复合选择 · `/` 斜杠命令 · `@` 文件引用 · 单圆钮） | `[x]` | — | 协议升至 36 类型，打通 `pi-rpc` + `pi-bridge`（含终端双向实时同步）与 `session.search_files` 沙箱检索；修复复合输入卡 `interactive` 玻璃与 `Menu` 点击冲突；新增仿 Antigravity 独立全高 Sheet 双入口（`+` 菜单进入带底部 Liquid Glass 搜索栏的独立列表，直接输入 `/` 与 `@` 保留内联浮层） |
 
 ---
 
 ## 3. Session Handoff Log
+
+### 2027-01-01 — 斜杠命令与引用文件双入口独立 Sheet（仿 Antigravity + 底部 Liquid Glass 搜索栏）
+
+- **Completed**（纯 iOS 客户端改动，无需重启宿主机 `pipid` 或 `pi-extension`）：
+  - 新增 [ComposerSheetSearchBar.swift](../ios-app/Pipi/Features/Chat/ComposerSheetSearchBar.swift)：底部悬浮单层 Liquid Glass 搜索胶囊（`interactive: false`）与仿 Antigravity 黑白反转横向筛选胶囊栏 `ComposerFilterPillRow`。
+  - 新增 [ComposerSlashCommandsSheet.swift](../ios-app/Pipi/Features/Chat/ComposerSlashCommandsSheet.swift)：全高 `NavigationStack` Sheet，右上角原生圆形 `×`，按 `最近使用` / `内置与扩展` / `提示词模板` / `技能` 分组展示（`36×36` 圆角语义图标徽章），多分类自动出现横向筛选胶囊，搜索框通过 `.safeAreaInset(edge: .bottom)` 常驻拇指区并联动 `.scrollDismissesKeyboard(.interactively)`。
+  - 新增 [ComposerFileMentionsSheet.swift](../ios-app/Pipi/Features/Chat/ComposerFileMentionsSheet.swift)：全高 `NavigationStack` Sheet，进场立即拉取 `session.search_files(query: "", limit: 100)`，输入 150ms 防抖检索；≥2 个顶层目录时自动显示目录筛选胶囊；`36×36` 扩展名图标徽章 + 文件名 + `head` 截断相对父目录 + 截断提示脚注。
+  - 新增 [ChatView+ComposerSheets.swift](../ios-app/Pipi/Features/Chat/ChatView+ComposerSheets.swift) 并最小化接线 [ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift) 与 [ChatView+Composer.swift](../ios-app/Pipi/Features/Chat/ChatView+Composer.swift)：`+` Popover 菜单打开独立 Sheet，选定后智能回填并延迟恢复输入框焦点；直接键入 `/` 与 `@` 的内联 `ComposerAutocompleteTray` 逻辑 100% 保留。
+  - 同步更新 [ios-design.md](ios-design.md) §2.6 双入口交互规范。
+
+### 2026-12-31 — 修复消息列表 `UICollectionView` 布局死循环崩溃与 `URLSessionWebSocketConnection.sendPing` 双重恢复崩溃
+
+- **Root Causes（来自真机 WYQ 8 份 `.ips` 崩溃日志 + iOS 27 模拟器逐帧探针 `ProbingCell` 精确复现）**：
+  1. **消息列表 `UICollectionView` 100 层 `_updateVisibleCellsNow:` 递归崩溃（5/8 份日志：`11:14` / `11:32` / `22:19` / `22:25` / `22:38`）**：
+     - **核心根因（模拟器逐帧探针实锤）**：`MessageListView` 为实现底部 Liquid Glass 输入栏折射使用了 `.ignoresSafeArea(.container, edges: .bottom)`，导致进入顶部/底部安全区的 `UICollectionViewCell` 内 `UIHostingConfiguration` 持续收到随滚动位置变化的 `safeAreaInsets`（`0..34pt`），实测单条 Cell 高度在滚动边界被动态撑大/回缩（`46.33→55.33→71.33→80.33pt`、`312↔346pt`、`+34pt` Home Indicator），叠加 `@3x` 亚像素浮点 ULP 漂移（`.666666668` vs `.666666664`）与 `NSCollectionLayoutGroup.vertical(subitems:)` 跨组重排，在单次 `layoutSubviews()` 内陷入 `_didPerformUpdateVisibleCellsPassWithLayoutOffset:` 100 层无限递归断言；
+     - **伴随隐患**：原配置启用了 `selfSizingInvalidation = .enabledIncludingConstraints` 与 `contentInsetsReference = .safeArea`；`scrollViewDidScroll` 在 `layoutSubviews` 期间同步写回 `contentOffset.y` 与 `@State`；首帧 `bottomContentInset` 未等待双 `GeometryChange` 就绪可能短时跳峰；部分 Cell 含无界 `RoundedRectangle`、`ContentUnavailableView`、`EmptyView` 及入列写 `@State`。
+  2. **`URLSessionWebSocketConnection.sendPing()` 双重 `CheckedContinuation.resume` 崩溃（3/8 份日志：`08:27` / `16:55` / `18:17`）**：
+     - 断网/取消与 Pong 竞态时 `CFNetwork` 可能二次回调 `pongReceiveHandler`，导致 `CheckedContinuation.resume(throwing:)` 触发 `SIGTRAP`。
+- **Completed**:
+  - [ChatTranscriptCollectionView.swift](../ios-app/Pipi/Features/Chat/ChatTranscriptCollectionView.swift) & [ChatTranscriptCellViews.swift](../ios-app/Pipi/Features/Chat/ChatTranscriptCellViews.swift)：新增专用 `ChatTranscriptCell`（覆写 `safeAreaInsets = .zero`、关闭 `insetsLayoutMarginsFromSafeArea`、`preferredLayoutAttributesFitting` 锁定宽度并向上整点取整 `max(1, ceil(height))`），同时在全部 6 类 `UIHostingConfiguration` 内加 `.ignoresSafeArea()` 双重阻断安全区透传（实测 197 轮滚动扫描高度震荡次数从 14 次降至 **0 次**、自测量调用减少 30%）；改用 `NSCollectionLayoutGroup.horizontal(repeatingSubitem:count:1)` 严格单列单组并防 0 宽负内边距；切换 `selfSizingInvalidation = .disabled` 与 `contentInsetsReference = .none`，追踪 `isInsideLayoutSubviews` 并异步派发 `onLayoutBoundsReady`。
+  - [ChatCollectionCoordinator.swift](../ios-app/Pipi/Features/Chat/ChatCollectionCoordinator.swift)、[ChatCollectionCoordinator+Scrolling.swift](../ios-app/Pipi/Features/Chat/ChatCollectionCoordinator+Scrolling.swift) & [MessageListView.swift](../ios-app/Pipi/Features/Chat/MessageListView.swift)：`reconfigureItems` 应用前严格与当前/目标快照求交集防越界崩溃；`scrollToItem` 改用 `collectionView` 实际 `numberOfItems` 守卫；`teardown` 清理 `delegate`/`onLayoutBoundsReady`；`scrollViewDidScroll` 在 `isInsideLayoutSubviews` 短路且 `publishNearBottomIfNeeded` 异步派发；`bottomContentInset` 需双测量均 `> 1` 才生效防首帧跳峰。
+  - [ChatMarkdownView.swift](../ios-app/Pipi/Features/Chat/ChatMarkdownView.swift)、[ThinkingBlockView.swift](../ios-app/Pipi/Features/Chat/ThinkingBlockView.swift)、[ToolCallStepRow.swift](../ios-app/Pipi/Features/Chat/ToolCallStepRow.swift) 与 [ChatHistoryHeaderView.swift](../ios-app/Pipi/Features/Chat/ChatHistoryHeaderView.swift)：引用竖条改为 `.overlay(alignment: .leading)`，抽离 `CodeBlockCopyButton` 使 `CodeBlockView` 主体零 `@State`、点击复制零重算高亮，横向 `ScrollView` 锁定纵向 `.fixedSize`，替换 `ContentUnavailableView` 并消除所有 `0pt` `EmptyView` Cell。
+  - [NetworkPrimitives.swift](../ios-app/Sources/PipiNetwork/NetworkPrimitives.swift)：`URLSessionWebSocketConnection.sendPing()` 使用 `OSAllocatedUnfairLock` 保证 `CheckedContinuation` 严格至多恢复一次。
+- **Verification**:
+  - `./scripts/verify.sh base`、`swiftlint lint --config .swiftlint.yml`、`swift test --package-path ios-app` 与真机 **WYQ** Debug 签名构建及安装全绿。
+
+### 2026-12-31 — 对话页右上角「更多」菜单、重命名当前会话（`session.rename`）与移除顶部 Diff 横条
+
+- **Completed**:
+  - **协议单一事实源与跨语言黄金向量（`protocol/`）**：
+    - 更新 [PROTOCOL.md](../protocol/PROTOCOL.md) §3.2、[envelope.schema.json](../protocol/schemas/envelope.schema.json) 与 [protocol_frames.json](../protocol/test-vectors/protocol_frames.json)：新增 `session.rename` 指令（34 个内层消息类型）与 `"session_rename"` 黄金向量，双端 Schema 枚举与往返校验 100% 对齐。
+  - **Go 宿主机守护进程（`daemon/`）**：
+    - 更新 [types.go](../daemon/internal/protocol/types.go)、[protocol_test.go](../daemon/internal/protocol/protocol_test.go)、[provider.go](../daemon/internal/agent/provider.go)、[title.go](../daemon/internal/agent/title.go)、[pi_rpc.go](../daemon/internal/agent/pi_rpc.go)、[pi_bridge.go](../daemon/internal/agent/pi_bridge.go)、[hub.go](../daemon/internal/hub/hub.go) 与 [hub_test.go](../daemon/internal/hub/hub_test.go)：新增 `SessionTitleUpdater` 接口、`NormalizeExplicitSessionTitle`（单行空白折叠 + 120 runes 上限）及 `handleSessionRename`，同时支持活跃会话（同步活跃句柄防后续事件回冲 + 持久化 SQLite）与历史 SQLite 会话，返回 `ack` 并广播 `session.updated`；顺手让 `handleSessionOpenDiffReview` 亦支持历史非随手聊会话查询工作区 Diff。
+  - **iOS Core SPM（`ios-app/Sources/`）**：
+    - 更新 [ProtocolConstants.swift](../ios-app/Sources/PipiProtocol/ProtocolConstants.swift)、新增 [SessionRenamePayload.swift](../ios-app/Sources/PipiProtocol/SessionRenamePayload.swift) 与 [WorkspaceCoordinatorError.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinatorError.swift)、更新 [WorkspaceCoordinator+Pagination.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator+Pagination.swift)、[PipiProtocolTests.swift](../ios-app/Tests/PipiProtocolTests/PipiProtocolTests.swift) 与新增 [SessionRenameCoordinatorTests.swift](../ios-app/Tests/PipiRuntimeTests/SessionRenameCoordinatorTests.swift)：实现 `renameSession(_:title:)`，同步更新内存快照与离线 `SessionCacheStore`，并将旧版宿主机 `unsupported message type` 映射为友好中文升级提示。
+  - **iOS 对话页 UI（`ios-app/Pipi/`）与文档**：
+    - 删除 `ios-app/Pipi/Features/Chat/GitStatusBar.swift` 并从 [ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift) `topBannersSection` 彻底移除顶部 Diff 横条（仅在存在待审计划时保留悬浮横幅）。
+    - 新增 [ChatMoreMenu.swift](../ios-app/Pipi/Features/Chat/ChatMoreMenu.swift) 并接入 [ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift) 与 [AppStore+Workspace.swift](../ios-app/Pipi/App/AppStore+Workspace.swift)：右上角 `ToolbarItemGroup(placement: .topBarTrailing)` 新增系统原生液态玻璃 `···` 更多菜单（非随手聊项目展示「查看 Diff」/「查看 Diff（N）」，所有会话展示「重命名会话」触发原生 `.alert` 输入框）；顶栏主标题优先展示当前会话标题并在副标题保留项目名与主机归属。
+    - 同步更新 [ios-design.md](ios-design.md) §2.6 与 §3.2。
+- **Verification**:
+  - `./scripts/verify.sh base`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+  - `./scripts/verify.sh go`（Go `1.27.5`）：`relay/` 与 `daemon/` 全部包 `go vet`、`go test -race ./...`（含 `TestHubSessionRenameActiveAndHistorical`）与 `golangci-lint`（`0 issues`）全绿。
+  - `swiftlint lint --config .swiftlint.yml`：120 个文件 **0 error / 0 新增 warning**（仅保留旧基线 1 条 `RelayWSTransport+Lifecycle.swift` 复杂度 warning）。
+  - `swift test --package-path ios-app`：**73/73** 全绿（含新增 `SessionRenameCoordinatorTests` 2 项测试）。
+  - iOS Simulator `xcodebuild`：**`BUILD SUCCEEDED`**（Swift 6 严格并发 0 新增警告）。
+
+### 2026-12-31 — 会话列表标题自动派生、历史回填与误导性「暂无消息」清理
+
+- **Completed**:
+  - **Go 守护进程（`daemon/`）**：
+    - 新增 [title.go](../daemon/internal/agent/title.go) 与 [title_test.go](../daemon/internal/agent/title_test.go)：提供 `IsDefaultSessionTitle`、`DeriveTitleFromPrompt`（单行清洗、去代码围栏与首行命令前缀、UTF-8 48 runes 安全截断）与 `ExtractTitleFromSessionFile`（`session_info.name` > 首条 `user`/`bashExecution`）。
+    - 更新 [pi_rpc.go](../daemon/internal/agent/pi_rpc.go)、[pi_bridge.go](../daemon/internal/agent/pi_bridge.go)、[start.go](../daemon/cmd/pipid/start.go) 与 [agent_test.go](../daemon/internal/agent/agent_test.go)：新建/注册无标题会话不再硬编码写成 `projectName`，且重连与状态更新严禁以空/项目名覆写已有有效标题。
+    - 更新 [store.go](../daemon/internal/store/store.go)、[hub.go](../daemon/internal/hub/hub.go) 与 [hub_test.go](../daemon/internal/hub/hub_test.go)：`UpsertSession` 保护非空标题不被空串覆盖；收到首条 `user_message` 时自动派生标题并实时广播 `session.updated`；新增 `FindFirstUserMessageText` 与 `UpdateSessionTitle`，在 `listSessionSummaries` 中对存量 `title == project_name` 历史记录惰性回填一次并写回 SQLite（优先查 `session_events`，无事件时查沙箱校验后的 `session_file`）。
+  - **终端扩展（`pi-extension/`）**：
+    - 更新 [types.ts](../pi-extension/src/types.ts)、[history-sync.ts](../pi-extension/src/history-sync.ts)、[index.ts](../pi-extension/src/index.ts) 与 [bridge-client.test.ts](../pi-extension/test/bridge-client.test.ts)：新增 `deriveTitleFromPrompt` 与 `extractSessionTitle`，移除 `bridge.register` 中 `path.basename(cwd)` 写死逻辑，并在首条用户输入与终端 `/name` 变更时经 `updateSessionMetadata({ title })` 实时同步。
+  - **iOS 客户端（`ios-app/`）**：
+    - 更新 [ChatStreamModels.swift](../ios-app/Sources/PipiRuntime/ChatStreamModels.swift)、[SessionKey.swift](../ios-app/Sources/PipiRuntime/SessionKey.swift)、[ProjectSessionGroupCard.swift](../ios-app/Pipi/Features/Home/ProjectSessionGroupCard.swift) 与 [WorkspaceGroupingAndFileSystemTests.swift](../ios-app/Tests/PipiRuntimeTests/WorkspaceGroupingAndFileSystemTests.swift)：统一按 `显式/派生标题 > 内存流首条用户提问（兼容旧版宿主机） > 空会话「新会话」/「随手聊会话」` 解析，不再重复显示项目名；对 `latestSeq > 0` 但尚未点进加载的会话隐藏误导性 `暂无消息` 副标题行。
+- **Verification**:
+  - `./scripts/verify.sh base`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+  - `./scripts/verify.sh go`（Go `1.27.5`）：`relay/` 与 `daemon/` 全部包 `go vet`、`go test -race ./...` 与 `golangci-lint`（`0 issues`）全绿。
+  - `./scripts/verify.sh ts`：`pi-extension` `tsc --noEmit`、`npm run build` 与 `node --test` **32/32** 全通过。
+  - `swiftlint`（117 文件 0 error / 0 新增 warning）、`swift test --package-path ios-app`（**71/71** 全绿）与 iOS Simulator `xcodebuild`（`BUILD SUCCEEDED`）全部通过。
+
+### 2026-12-31 — 会话消息列表（`MessageListView`）迁移至 `UICollectionView` + `UIHostingConfiguration` 块级真复用
+
+- **Completed**:
+  - **`PipiRuntime` 纯 Swift 扁平投影、增量 Diff 与滚动度量层**：
+    - 新增 [ChatTranscriptProjection.swift](../ios-app/Sources/PipiRuntime/ChatTranscriptProjection.swift) 与 [ChatTranscriptProjector.swift](../ios-app/Sources/PipiRuntime/ChatTranscriptProjector.swift)：将 `SessionStreamState` 确定性投影为块级 `ChatTranscriptItem`（含 `Set<String>` 唯一性护栏、同助手内 `12pt` / 跨消息 `16pt` 间距层级、外置 `ChatTranscriptExpansionState` 及 `ChatScrollMetrics`）；流式更新时通过 `ChatTranscriptAssistantMeta` 延迟查询与增量 `planUpdate` 实现尾部单块 `O(1)` `reconfigureItems`；提供 `resolvePaginationAnchor` 同时覆盖常规前置（`preserveMinY`）与跨页同段合并（`preserveMaxY`）。
+    - 新增 [ChatTranscriptProjectionTests.swift](../ios-app/Tests/PipiRuntimeTests/ChatTranscriptProjectionTests.swift)（7 项 `Swift Testing` 单测覆盖全量投影、双 Spinner 去重、33ms 流式 `O(1)` 单块 Diff、工具 `1→2` 步展开延续、正常/跨页合并锚点解析与滚动几何阈值）。
+  - **iOS `Chat/` 原子 Cell 解耦与 `UICollectionView` 桥接**：
+    - 更新 [ChatSessionViewModel.swift](../ios-app/Pipi/Features/Chat/ChatSessionViewModel.swift)、[ThinkingBlockView.swift](../ios-app/Pipi/Features/Chat/ThinkingBlockView.swift)、[ToolCallViews.swift](../ios-app/Pipi/Features/Chat/ToolCallViews.swift)、新增 [ToolCallStepRow.swift](../ios-app/Pipi/Features/Chat/ToolCallStepRow.swift)、更新 [ChatMarkdownView.swift](../ios-app/Pipi/Features/Chat/ChatMarkdownView.swift) 与 [MessageRowView.swift](../ios-app/Pipi/Features/Chat/MessageRowView.swift)：将思考块、工具组/单步及超长输出「显示全部」展开态提升至会话级 ViewModel，消除 Cell 滑出复用丢状态或串号；拆出 `ChatMarkdownBlockView`、`ChatUserBubbleCellView`、`ChatSystemErrorCellView`、`AssistantCopyActionBar` 与按需查询上下文菜单。
+    - 新增 [ChatTranscriptCollectionView.swift](../ios-app/Pipi/Features/Chat/ChatTranscriptCollectionView.swift)、[ChatTranscriptCellViews.swift](../ios-app/Pipi/Features/Chat/ChatTranscriptCellViews.swift)、[ChatCollectionCoordinator.swift](../ios-app/Pipi/Features/Chat/ChatCollectionCoordinator.swift) 与 [ChatCollectionCoordinator+Scrolling.swift](../ios-app/Pipi/Features/Chat/ChatCollectionCoordinator+Scrolling.swift)，重构 [MessageListView.swift](../ios-app/Pipi/Features/Chat/MessageListView.swift) 并接入 [ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift)：彻底移除 `ScrollViewReader + LazyVStack`，采用 `UICollectionViewCompositionalLayout`（自适应 `680pt` 居中阅读列）、6 类同构 `CellRegistration`（`UIHostingConfiguration` `.margins(.all, 0)`）、通过安全区/穿透高度差精确注入 `contentInset.bottom` 与滚动条边距（保持 iOS 26 Liquid Glass 输入栏折射且零遮挡）、未满屏自动补拉（180ms 防抖、最多 3 页，兼容未升级事件压缩的旧版 `pipid`）、两阶段 `layoutIfNeeded()` 跨页 `0.0pt` 锚点补偿及上滑手势保护。
+  - **文档**：同步更新 [ios-design.md](ios-design.md) §2.6 与 §3.2。
+- **Verification**:
+  - `./scripts/verify.sh base`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+  - `swiftlint lint --config .swiftlint.yml`：117 个文件 **0 error / 0 新增 warning**（仅保留旧基线 1 条 `RelayWSTransport+Lifecycle.swift` 复杂度 warning）。
+  - `swift test --package-path ios-app`：**70 项 Swift Testing 全通过**（含新增 8 项 `ChatTranscriptProjectionTests` / `ChatScrollMetricsTests`）。
+  - `xcodebuild` Simulator 与真机 **WYQ**（iPhone 16 Plus，`00008140-0016798C2682801C`）Debug 签名构建与安装全部成功（Swift 6 严格并发 0 新增警告）。
+
+### 2026-12-31 — 会话页全链路审计与三阶段优化（`CHAT-01` 终端输入/历史同步与 RPC 回合修正、`CHAT-02` 贴顶布局与子页保活、`CHAT-03` 微批零闪回放与流式 `O(1)` 管线）
+
+- **Completed**:
+  - **`CHAT-01`（电脑端双向输入同步、已有会话历史回填与 RPC 多步回合修正）**：
+    - [history-sync.ts](../pi-extension/src/history-sync.ts)（新建）、[types.ts](../pi-extension/src/types.ts)、[bridge-client.ts](../pi-extension/src/bridge-client.ts) 与 [index.ts](../pi-extension/src/index.ts)：实时同步终端普通提问、运行中插话与 `!shell` 快捷命令（含输出与退出状态），通过 `pendingRemoteMessages` 防回声队列消除手机指令双气泡；首次连接且 `latestSeq === 0` 时从 `sessionFile`（或 `getBranch()`/`getEntries()`）幂等回填尾部历史（最多 60 条消息 / 100 条事件，重连不重复）。
+    - [pi_rpc.go](../daemon/internal/agent/pi_rpc.go)：引入 `inAgentRun` 状态，避免多步工具循环内部的 `turn_start`/`turn_end` 引发 `running ↔ idle` 闪切（同时兼容仅发 `turn_start`/`turn_end` 的旧测试桩）。
+    - 新增单测：[bridge-client.test.ts](../pi-extension/test/bridge-client.test.ts) 与 [agent_test.go](../daemon/internal/agent/agent_test.go)（`TestPiRPCMultiStepAgentRunStaysRunning`）。
+  - **`CHAT-02`（贴顶布局、弹窗/键盘防错位与子页不断流）**：
+    - [AppStore.swift](../ios-app/Pipi/App/AppStore.swift)、[DeepLinkRouter.swift](../ios-app/Pipi/App/DeepLinkRouter.swift) 与 [HomeView.swift](../ios-app/Pipi/Features/Home/HomeView.swift)：`NavigationPath` 升级为类型安全 `[AppRoute]` 路由栈；`WorkspaceCoordinator.attachSession` 已挂载且无缺口时直接复用。
+    - [ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift)、[ChatChromeViews.swift](../ios-app/Pipi/Features/Chat/ChatChromeViews.swift)（拆分新建）与 [ComposerBar.swift](../ios-app/Pipi/Features/Chat/ComposerBar.swift)：根容器改为顶部对齐 `VStack`，将 `ChatScrollToBottomButton` 彻底移出 `safeAreaInset` 改为 `overlay` 消除 46pt 视口弹簧震荡；发送及弹半屏 `UIRequestSheet` 前释放焦点；Push `PlanReview`/`DiffReview` 子页时保留订阅不断流；补充 `.navigationTitle` 与顶部横幅平滑过渡。
+    - [MessageListView.swift](../ios-app/Pipi/Features/Chat/MessageListView.swift)：`.defaultScrollAnchor(.top)` + 零间距顶底锚点、内容未满一屏时禁滚底并在键盘/弹窗收起后自动贴顶归位、`.onScrollPhaseChange` 手势保护防抢滚动条。
+  - **`CHAT-03`（微批零闪回放、会话级 `@Observable` 隔离与 `O(1)` 流式渲染）**：
+    - [WorkspaceCoordinator.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator.swift) & [WorkspaceCoordinator+Events.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator+Events.swift)：快照集合稳定排序 + 16ms 流式微批合帧发布（进场回放 50 条历史一步渲染）。
+    - [AppStore+Workspace.swift](../ios-app/Pipi/App/AppStore+Workspace.swift) & [ChatSessionViewModel.swift](../ios-app/Pipi/Features/Chat/ChatSessionViewModel.swift)（新建）：纯 `streamsByKey` 流式更新时首页分组缓存 500ms 节流；`ChatView` 改为订阅会话级弱引用切片 `ChatSessionViewModel`（按值相等门控）。
+    - [ChatMarkdownModels.swift](../ios-app/Sources/PipiMarkdown/ChatMarkdownModels.swift)、[PlanMarkdownModels.swift](../ios-app/Sources/PipiMarkdown/PlanMarkdownModels.swift) & [ChatMarkdownParser.swift](../ios-app/Sources/PipiMarkdown/ChatMarkdownParser.swift)：后台预解析 `Foundation.AttributedString`（彻底移出 `View.body`）、增量分块解析 `parseIncremental`（复用前序已闭合块与语法高亮 Token，含 `prevTailBlockCount` 精确边界与半截围栏预判）与语义类型 Block ID。
+    - [SessionStreamReducer.swift](../ios-app/Sources/PipiRuntime/SessionStreamReducer.swift)、[ChatStreamModels+Mutations.swift](../ios-app/Sources/PipiRuntime/ChatStreamModels+Mutations.swift)、[ToolCallViews.swift](../ios-app/Pipi/Features/Chat/ToolCallViews.swift)、[ChatMarkdownView.swift](../ios-app/Pipi/Features/Chat/ChatMarkdownView.swift)、[MessageRowView.swift](../ios-app/Pipi/Features/Chat/MessageRowView.swift) & [UIRequestSheet.swift](../ios-app/Pipi/Features/Chat/UIRequestSheet.swift)：消除 `turn_start` 空气泡、统一 `tool_<firstId>` 身份与 `ToolRunCardView`（1→2 步不断开折叠态）、8,000 字符工具输出首尾折叠（复制保留全文）、修复横向 `ScrollView` 内 `maxWidth: .infinity`、`CodeBlockView` 高亮缓存、`MessageRowView: Equatable`（`nonisolated static func ==`）与重复 Spinner 收敛。
+    - 新增单测：[ChatMarkdownTests.swift](../ios-app/Tests/PipiMarkdownTests/ChatMarkdownTests.swift) 与 [DeltaCoalescerAndReducerTests.swift](../ios-app/Tests/PipiRuntimeTests/DeltaCoalescerAndReducerTests.swift)。
+  - **已结束会话历史工具调用旋转卡死修复**：
+    - [ChatStreamModels.swift](../ios-app/Sources/PipiRuntime/ChatStreamModels.swift)、[ChatStreamModels+Mutations.swift](../ios-app/Sources/PipiRuntime/ChatStreamModels+Mutations.swift)、[SessionStreamReducer.swift](../ios-app/Sources/PipiRuntime/SessionStreamReducer.swift)、[SessionStreamReducer+Pagination.swift](../ios-app/Sources/PipiRuntime/SessionStreamReducer+Pagination.swift) 与 [WorkspaceCoordinator+Events.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator+Events.swift)：新增 `deferredToolsById` 缓存跨分页拆分的 `tool_output`/`tool_end`，在上滑加载更早页时精确回填真实状态、耗时与预览；在 `finalizeStreaming()`、跨页合入已完结助手轮次及切换后续 `thinking`/`text` 块时自动收口孤儿 `.running` 工具，并在 `summary.state` 已终态（`.idle`/`.closed`/`.error`）且 `latestSeq > 0 && lastAppliedSeq == latestSeq` 追平时兜底收口遗留流式态。
+    - [history-sync.ts](../pi-extension/src/history-sync.ts)：历史回填尾部切片若存在缺失 `toolResult` 的旧 `toolCall`，补充兜底 `tool_end` 事件，防止历史记录源头产生孤儿工具。
+    - 新增单测：[DeltaCoalescerAndReducerTests.swift](../ios-app/Tests/PipiRuntimeTests/DeltaCoalescerAndReducerTests.swift)（`crossPageSplitToolReconciliationAndOrphanFinalization`）。
+  - **重复用户气泡修复 + 历史事件合并压缩与批量回放升级**：
+    - [index.ts](../pi-extension/src/index.ts)、[history-sync.ts](../pi-extension/src/history-sync.ts) 与 [bridge-client.test.ts](../pi-extension/test/bridge-client.test.ts)：引入 `handledBeforeAgentStartUser` 与 `lastMessageStartUser` 精确配对状态，彻底修复手机发消息时 `before_agent_start` 提前消费防回声队列导致 `message_start` 重复补发第二条用户气泡（以及终端慢钩子 >150ms 触发双气泡）的问题；同步将旧会话历史回填上限适度提升至 `100 条消息 / 200 条事件`。
+    - [PROTOCOL.md](../protocol/PROTOCOL.md)、[compaction.go](../daemon/internal/store/compaction.go)（新建）、[compaction_test.go](../daemon/internal/store/compaction_test.go)（新建）、[hub.go](../daemon/internal/hub/hub.go) 与 [hub_test.go](../daemon/internal/hub/hub_test.go)：实现 `ListCompactedSessionEventsBefore`，在查询历史时实时合并同 `turnId` 连续 `text_delta`/`thinking_delta` 与同 `toolCallId` 连续 `tool_output` 并保留原始最小 `earliestSeq`；将 `session.attach(lastSeq: 0)` 改为单帧打包的 `session.events_page`（最多 1000 条压缩事件 / 10000 原始行 / 1.5MB 字节熔断，彻底规避 `pipi-relay` 256 队列丢帧）；`session.get_events` 向上翻页默认提升至 500 条压缩事件并受 1.5MB 字节熔断保护。
+    - [SessionStreamReducer+Pagination.swift](../ios-app/Sources/PipiRuntime/SessionStreamReducer+Pagination.swift)、[WorkspaceCoordinator+Events.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator+Events.swift)、[WorkspaceCoordinator+Pagination.swift](../ios-app/Sources/PipiRuntime/WorkspaceCoordinator+Pagination.swift)、[AppStore+Workspace.swift](../ios-app/Pipi/App/AppStore+Workspace.swift) 与 [BatchedHistoryReplayTests.swift](../ios-app/Tests/PipiRuntimeTests/BatchedHistoryReplayTests.swift)（新建）：适配首次批量 `session.events_page`（保留压缩后的精确 `earliestSeq` 与运行中会话流式状态、避免无谓递增 `prependGeneration`），向上翻页默认 `limit` 调至 `500`。
+- **Verification**:
+  - `./scripts/verify.sh base`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+  - `pi-extension`：`npm run typecheck && npm run build` 0 错误；排除 `~/.local/bin` 后 `node --test pi-extension/dist/test/*.test.js` **31/31** 全通过；已同步 `dist/src/{index,history-sync,bridge-client,ui-bridge,types}.{js,d.ts}` 至本机 `/Users/wyq/.pi/agent/npm/node_modules/pi-pipi/dist/src/`（SHA-256 核对一致，保留其 `package.json` 为 `0.2.3`）。
+  - `./scripts/verify.sh go`（Go `1.27.5`）：`relay/` 与 `daemon/` 全部包 `go vet`、`go test -race ./...` 与 `golangci-lint`（`0 issues`）全绿；已重新编译安装 `/Users/wyq/.local/bin/pipid`（`v0.2.3-local`）并重启本机 `com.pipi.pipid` 服务。
+  - `./scripts/verify.sh ios`：`swiftlint` 109 文件 **0 error / 0 新增 warning**（仅保留旧基线 1 条 `RelayWSTransport+Lifecycle.swift` 复杂度 warning）、**62 项 Swift Testing 全通过**（`7+28+5+8+9+5`）、iOS Simulator **`BUILD SUCCEEDED`**。
+  - 真机 **WYQ**（iPhone 16 Plus，`00008140-0016798C2682801C`）Debug 包编译签名并安装完成（`com.wyq.pipi`）。
+- **Next Session Notes**:
+  - 重启终端 `pi` 以加载同步后的 `pi-pipi` 扩展，随后在真机上验收终端输入/`!shell` 同步、少消息贴顶/弹窗稳定及长流式零闪动体验。
+
+### 2026-12-30 — 修复移动端权限审核弹窗重复弹出问题（`PiUIBridge` 结构化同屏校验 + 光标校验自动确认，`pi-pipi` `0.2.4`）
+
+- **Completed**:
+  - **`pi-extension/src/ui-bridge.ts`**：
+    - 用结构化语义比对 `isSameSelectionStep` 替换原有整屏文本相等比对（`afterSig === proj.screenSignature`），忽略 `▶` 光标位移与预备确认提示行变化，同时对模式切换（如 `(r)` 跳转 `input`）或问题文案变化（连续同选项向导）仍准确判定为新步骤。
+    - 重构 `wrapCustom` 自动确认状态机：`hotkey` 模式下仅在校验电脑端光标 `▶` 已落到目标选项后补发 `\r`（若组件严格要求双击热键则有限补发一次目标热键）；若光标未移动则绝不盲发 `\r`（消除误确认默认允许项风险），先安全重按热键再按带光标校验的方向键兜底。
+    - 加固 `list` 模式：发送方向键前实时重读当前光标位置以防终端侧光标漂移，并在光标已命中目标项时支持单次二次确认收敛。
+  - **`pi-extension/test/ui-bridge.test.ts`**：新增 3 组共 7 个边界用例，覆盖光标移动 + 预备提示热键弹窗、默认项预备提示、严格双击热键、忽略热键防误确认安全护栏、先选中再进多步 `input`、同选项连续独立提问防误自动确认、以及 `list` 光标漂移与二段确认。
+  - **版本准备**：[package.json](../pi-extension/package.json)、[package-lock.json](../pi-extension/package-lock.json) 与 [daemon-manager.ts](../pi-extension/src/daemon-manager.ts)（`FALLBACK_PACKAGE_VERSION`）同步升至 `0.2.4`，并重新编译 `pi-extension/dist/`。
+- **Verification**:
+  - `./scripts/verify.sh base`：密钥扫描、4 份协议 JSON 与 15 份 Markdown 链接全部通过。
+  - `./scripts/verify.sh go`：`relay/` 与 `daemon/` `go vet`、`go test -race ./...` 与 `golangci-lint`（`0 issues`）通过。
+  - `pi-extension`：`npm run typecheck` 0 错误、`npm run build` 成功、排除 `~/.local/bin` 环境变量后 `node --test pi-extension/dist/test/*.test.js` **30/30** 全部通过（含 `ui-bridge.test.js` 6/6）。
+  - `./scripts/verify.sh ios`：`swiftlint` 106 文件 0 error / 0 新增 warning、`swift test` 全通过、iOS Simulator `xcodebuild` **`BUILD SUCCEEDED`**。
+- **Next Session Notes**:
+  - 发布 `pi-pipi@0.2.4` 时建议同步推送 `v0.2.4` git tag，触发 `.github/workflows/release.yml` 一起构建发布 `pipid` `v0.2.4` Release 与 npm 包。
 
 ### 2026-12-30 — 会话页消息区全面重构（交错时间线、完整 GFM 表格与语法高亮、初载防闪烁与翻页保位）
 
