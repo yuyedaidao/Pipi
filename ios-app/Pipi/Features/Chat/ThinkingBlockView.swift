@@ -6,14 +6,24 @@ struct ThinkingBlockView: View {
 
     let text: String
     let isStreaming: Bool
+    var externalExpanded: Bool?
+    var onToggle: (() -> Void)?
 
-    @State private var isExpanded = false
+    @State private var localExpanded = false
+
+    private var isExpanded: Bool {
+        externalExpanded ?? localExpanded
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: PipiSpacing.small) {
             Button {
-                withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
-                    isExpanded.toggle()
+                if let onToggle {
+                    onToggle()
+                } else {
+                    withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
+                        localExpanded.toggle()
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -41,20 +51,20 @@ struct ThinkingBlockView: View {
             .accessibilityLabel(isStreaming ? "正在思考" : (isExpanded ? "收起思考过程" : "展开思考过程"))
 
             if isExpanded {
-                HStack(alignment: .top, spacing: PipiSpacing.medium) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(PipiColor.borderSubtle)
-                        .frame(width: 2.5)
-
-                    Text(text)
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.leading, 4)
-                .transition(.opacity)
+                Text(text)
+                    .font(PipiTypography.caption)
+                    .foregroundStyle(PipiColor.textSecondary)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, PipiSpacing.medium + 2.5)
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(PipiColor.borderSubtle)
+                            .frame(width: 2.5)
+                    }
+                    .padding(.leading, 4)
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

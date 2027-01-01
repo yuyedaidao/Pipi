@@ -11,37 +11,58 @@ struct ChatMarkdownView: View {
 
     var body: some View {
         if blocks.isEmpty {
-            if !fallbackRawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                inlineMarkdownText(fallbackRawText)
-                    .font(PipiTypography.body)
-                    .foregroundStyle(PipiColor.textPrimary)
-                    .lineSpacing(5)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            ChatMarkdownInlineFallbackView(rawText: fallbackRawText)
         } else {
             VStack(alignment: .leading, spacing: PipiSpacing.medium) {
                 ForEach(blocks) { block in
-                    renderBlock(block)
+                    ChatMarkdownBlockView(
+                        block: block,
+                        wrapCodeLines: wrapCodeLines,
+                        hapticsEnabled: hapticsEnabled
+                    )
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    @ViewBuilder
-    private func renderBlock(_ block: ChatMarkdownBlock) -> some View {
+/// 单块 GFM Markdown 降级纯行内文本视图（供无分块缓存时复用）。
+struct ChatMarkdownInlineFallbackView: View {
+    let rawText: String
+
+    var body: some View {
+        if !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            inlineMarkdownText(rawText)
+                .font(PipiTypography.body)
+                .foregroundStyle(PipiColor.textPrimary)
+                .lineSpacing(5)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Color.clear.frame(height: 1)
+        }
+    }
+}
+
+/// 单块预解析 GFM Markdown 原子渲染视图（直接作为 `UICollectionView` 块级复用 Cell 内容）。
+struct ChatMarkdownBlockView: View {
+    let block: ChatMarkdownBlock
+    let wrapCodeLines: Bool
+    let hapticsEnabled: Bool
+
+    var body: some View {
         switch block.kind {
-        case let .heading(level, _, markdown):
-            inlineMarkdownText(markdown)
+        case let .heading(level, text, _):
+            Text(block.attributed ?? AttributedString(text))
                 .font(headingFont(for: level))
                 .foregroundStyle(PipiColor.textPrimary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, level <= 2 ? PipiSpacing.xSmall : 2)
 
-        case let .paragraph(_, markdown):
-            inlineMarkdownText(markdown)
+        case let .paragraph(text, _):
+            Text(block.attributed ?? AttributedString(text))
                 .font(PipiTypography.body)
                 .foregroundStyle(PipiColor.textPrimary)
                 .lineSpacing(5)
@@ -65,18 +86,19 @@ struct ChatMarkdownView: View {
                 hapticsEnabled: hapticsEnabled
             )
 
-        case let .blockquote(_, markdown):
-            HStack(alignment: .top, spacing: PipiSpacing.medium) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(PipiColor.borderSubtle)
-                    .frame(width: 3)
-                inlineMarkdownText(markdown)
-                    .font(PipiTypography.secondary)
-                    .foregroundStyle(PipiColor.textSecondary)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        case let .blockquote(text, _):
+            Text(block.attributed ?? AttributedString(text))
+                .font(PipiTypography.secondary)
+                .foregroundStyle(PipiColor.textSecondary)
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, PipiSpacing.medium + 3)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(PipiColor.borderSubtle)
+                        .frame(width: 3)
+                }
 
         case let .table(table):
             MarkdownTableView(table: table)
@@ -106,7 +128,7 @@ private struct ChatMarkdownListItemView: View {
         VStack(alignment: .leading, spacing: PipiSpacing.xSmall) {
             HStack(alignment: .firstTextBaseline, spacing: PipiSpacing.small) {
                 bulletMarker
-                inlineMarkdownText(item.markdown.isEmpty ? item.text : item.markdown)
+                Text(item.attributed)
                     .font(PipiTypography.body)
                     .foregroundStyle(PipiColor.textPrimary)
                     .lineSpacing(4)
@@ -180,19 +202,23 @@ private struct MarkdownTableView: View {
                         }
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .background(PipiColor.bgCanvas, in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
             .clipShape(.rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: PipiRadius.codeBlock, style: .continuous)
                     .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
             )
+        } else {
+            Color.clear.frame(height: 1)
         }
     }
 
     private func tableCell(cell: MarkdownTableCell, column: Int, isHeader: Bool) -> some View {
         let alignment = alignmentForColumn(column)
-        return inlineMarkdownText(cell.markdown)
+        return Text(cell.attributed)
             .font(isHeader ? PipiTypography.caption.weight(.semibold) : PipiTypography.secondary)
             .foregroundStyle(PipiColor.textPrimary)
             .multilineTextAlignment(textAlignmentForColumn(column))
@@ -222,15 +248,13 @@ private struct MarkdownTableView: View {
 }
 
 /// 等宽代码块渲染视图（零依赖语义语法高亮 + 响应 Settings「代码块自动换行」偏好 + 一键复制）。
+/// 复制按钮状态独立下沉至 `CodeBlockCopyButton`，确保代码块主体 100% 无 `@State`、点击复制零重算高亮。
 struct CodeBlockView: View {
     let language: String?
     let code: String
     let tokens: [CodeToken]
     let wrapLines: Bool
     let hapticsEnabled: Bool
-
-    @State private var didCopy = false
-    @State private var copyFeedbackTrigger = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -239,22 +263,7 @@ struct CodeBlockView: View {
                     .font(.caption2.monospaced())
                     .foregroundStyle(PipiColor.textSecondary)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    didCopy = true
-                    if hapticsEnabled {
-                        copyFeedbackTrigger += 1
-                    }
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        didCopy = false
-                    }
-                } label: {
-                    Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(didCopy ? PipiColor.semanticSuccess : PipiColor.textSecondary)
-                }
-                .buttonStyle(.plain)
+                CodeBlockCopyButton(code: code, hapticsEnabled: hapticsEnabled)
             }
             .padding(.horizontal, PipiSpacing.medium)
             .padding(.vertical, 6)
@@ -276,7 +285,9 @@ struct CodeBlockView: View {
                         .lineSpacing(4)
                         .textSelection(.enabled)
                         .padding(PipiSpacing.medium)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
@@ -285,23 +296,26 @@ struct CodeBlockView: View {
             RoundedRectangle(cornerRadius: PipiRadius.codeBlock, style: .continuous)
                 .strokeBorder(PipiColor.borderSubtle, lineWidth: 0.5)
         )
-        .sensoryFeedback(.selection, trigger: copyFeedbackTrigger)
     }
 
     private var highlightedCodeText: Text {
         guard !tokens.isEmpty else {
             return Text(code).foregroundStyle(PipiColor.textPrimary)
         }
+        return Text(Self.buildAttributed(tokens: tokens))
+    }
+
+    private static func buildAttributed(tokens: [CodeToken]) -> AttributedString {
         var attributed = AttributedString()
         for token in tokens {
             var segment = AttributedString(token.text)
             segment.foregroundColor = color(for: token.kind)
             attributed.append(segment)
         }
-        return Text(attributed)
+        return attributed
     }
 
-    private func color(for kind: CodeTokenKind) -> Color {
+    private static func color(for kind: CodeTokenKind) -> Color {
         switch kind {
         case .plain: return PipiColor.textPrimary
         case .keyword: return PipiColor.syntaxKeyword
@@ -316,6 +330,34 @@ struct CodeBlockView: View {
     private var headerLabel: String {
         let base = language ?? "code"
         return wrapLines ? "\(base) · 自动换行" : base
+    }
+}
+
+private struct CodeBlockCopyButton: View {
+    let code: String
+    let hapticsEnabled: Bool
+
+    @State private var didCopy = false
+    @State private var copyFeedbackTrigger = 0
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = code
+            didCopy = true
+            if hapticsEnabled {
+                copyFeedbackTrigger += 1
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                didCopy = false
+            }
+        } label: {
+            Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(didCopy ? PipiColor.semanticSuccess : PipiColor.textSecondary)
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: copyFeedbackTrigger)
     }
 }
 

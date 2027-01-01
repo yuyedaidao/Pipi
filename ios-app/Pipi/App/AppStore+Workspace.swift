@@ -20,10 +20,71 @@ extension AppStore {
         }
     }
 
-    /// 将 `WorkspaceSnapshot` 投影为首页与单机页所需的轻量缓存，仅在实际列表内容变化时通知 SwiftUI 刷新。
-    func refreshWorkspaceFeedCache(from snapshot: WorkspaceSnapshot) {
+    /// 注册活跃的 `ChatSessionViewModel` 并立即同步一次当前切片状态。
+    func registerChatViewModel(_ viewModel: ChatSessionViewModel) {
+        activeChatViewModels[viewModel.sessionKey] = WeakChatViewModelBox(viewModel)
+        viewModel.sync(from: self)
+    }
+
+    func unregisterChatViewModel(for key: SessionKey, identity: ChatSessionViewModel) {
+        if activeChatViewModels[key]?.value === identity {
+            activeChatViewModels.removeValue(forKey: key)
+        }
+    }
+
+    func syncActiveChatViewModels() {
+        var staleKeys: [SessionKey] = []
+        for (key, box) in activeChatViewModels {
+            if let viewModel = box.value {
+                viewModel.sync(from: self)
+            } else {
+                staleKeys.append(key)
+            }
+        }
+        for key in staleKeys {
+            activeChatViewModels.removeValue(forKey: key)
+        }
+    }
+
+    /// 将 `WorkspaceSnapshot` 投影为首页与单机页所需的轻量缓存；纯流式增量更新时对分组缓存做 500ms 节流。
+    func refreshWorkspaceFeedCache(from snapshot: WorkspaceSnapshot, previous: WorkspaceSnapshot) {
         updatePendingActionCaches(from: snapshot)
-        updateSessionGroupCaches(from: snapshot)
+
+        let isStreamOnlyDelta = previous.sessionsByKey == snapshot.sessionsByKey
+            && previous.hostNameById == snapshot.hostNameById
+            && previous.pendingReviews == snapshot.pendingReviews
+            && previous.pendingUIRequests == snapshot.pendingUIRequests
+            && previous.capabilitiesByHostId == snapshot.capabilitiesByHostId
+
+        if !isStreamOnlyDelta {
+            feedRefreshTask?.cancel()
+            feedRefreshTask = nil
+            lastFeedGroupRefreshAt = .now
+            updateSessionGroupCaches(from: snapshot)
+            return
+        }
+
+        let elapsed = lastFeedGroupRefreshAt.duration(to: .now)
+        if elapsed >= .milliseconds(500) {
+            feedRefreshTask?.cancel()
+            feedRefreshTask = nil
+            lastFeedGroupRefreshAt = .now
+            updateSessionGroupCaches(from: snapshot)
+            return
+        }
+
+        guard feedRefreshTask == nil else { return }
+        feedRefreshTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.feedRefreshTask = nil
+            self.lastFeedGroupRefreshAt = .now
+            self.updateSessionGroupCaches(from: self.workspace)
+        }
     }
 
     private func updatePendingActionCaches(from snapshot: WorkspaceSnapshot) {
@@ -186,7 +247,7 @@ extension AppStore {
         }
     }
 
-    func loadOlderEvents(for key: SessionKey, limit: Int = 50) async {
+    func loadOlderEvents(for key: SessionKey, limit: Int = 500) async {
         do {
             try await workspaceCoordinator.loadOlderEvents(for: key, limit: limit)
         } catch {
@@ -197,6 +258,77 @@ extension AppStore {
     func abortSession(_ key: SessionKey) async throws {
         try await workspaceCoordinator.abortSession(key)
         appendDiagnosticLog("已发送任务中止请求")
+    }
+
+    func renameSession(_ key: SessionKey, title: String) async throws {
+        try await workspaceCoordinator.renameSession(key, title: title)
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        appendDiagnosticLog("已重命名会话：\(trimmed)")
+    }
+
+    // MARK: - 输入框模型/思考/命令/文件引用
+
+    func fetchSessionCapabilities(for key: SessionKey) async throws -> SessionCapabilitiesResponse {
+        try await workspaceCoordinator.fetchSessionCapabilities(for: key)
+    }
+
+    func setSessionModel(
+        for key: SessionKey,
+        provider: String,
+        modelId: String
+    ) async throws -> SessionModelUpdateResult {
+        let result = try await workspaceCoordinator.setSessionModel(
+            for: key,
+            provider: provider,
+            modelId: modelId
+        )
+        recordRecentModel(provider: result.currentProvider, modelId: result.currentModelId)
+        appendDiagnosticLog("已切换模型：\(result.currentProvider)/\(result.currentModelId)")
+        return result
+    }
+
+    func setSessionThinkingLevel(
+        for key: SessionKey,
+        level: String
+    ) async throws -> SessionThinkingUpdateResult {
+        let result = try await workspaceCoordinator.setSessionThinkingLevel(for: key, level: level)
+        appendDiagnosticLog("已切换思考深度：\(result.thinkingLevel)")
+        return result
+    }
+
+    func compactSession(for key: SessionKey, customInstructions: String? = nil) async throws {
+        try await workspaceCoordinator.compactSession(for: key, customInstructions: customInstructions)
+        recordRecentSlashCommand("compact")
+        appendDiagnosticLog("已触发上下文压缩")
+    }
+
+    func searchSessionFiles(
+        for key: SessionKey,
+        query: String,
+        limit: Int = 50
+    ) async throws -> SessionSearchFilesResponse {
+        try await workspaceCoordinator.searchSessionFiles(for: key, query: query, limit: limit)
+    }
+
+    func recordRecentModel(provider: String, modelId: String) {
+        let key = "\(provider)::\(modelId)"
+        guard !provider.isEmpty, !modelId.isEmpty else { return }
+        updatePreferences { prefs in
+            var next = prefs.recentModelKeys.filter { $0 != key }
+            next.insert(key, at: 0)
+            prefs.recentModelKeys = Array(next.prefix(5))
+        }
+    }
+
+    func recordRecentSlashCommand(_ name: String) {
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleaned.isEmpty else { return }
+        updatePreferences { prefs in
+            var next = prefs.recentSlashCommands.filter { $0.caseInsensitiveCompare(cleaned) != .orderedSame }
+            next.insert(cleaned, at: 0)
+            prefs.recentSlashCommands = Array(next.prefix(5))
+        }
     }
 
     func respondToUIRequest(

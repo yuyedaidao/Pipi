@@ -8,14 +8,14 @@ struct HomeView: View {
     @Environment(AppStore.self) private var appStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var navigationPath = NavigationPath()
     @State private var isShowingScanner = false
     @State private var scannerIsPresented = false
     @State private var scannedPairing: PairingRequest?
     @State private var showCreateSheet = false
 
     var body: some View {
-        NavigationStack(path: $navigationPath) {
+        @Bindable var bindableStore = appStore
+        NavigationStack(path: $bindableStore.navigationRoutes) {
             Group {
                 if !appStore.isBootstrapped {
                     PipiColor.bgGroupedCanvas
@@ -37,7 +37,7 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        navigationPath.append(AppRoute.hosts)
+                        appStore.navigationRoutes.append(AppRoute.hosts)
                     } label: {
                         Image(systemName: "desktopcomputer")
                             .overlay(alignment: .topTrailing) {
@@ -48,7 +48,7 @@ struct HomeView: View {
                     .accessibilityLabel("主机管理")
 
                     Button("设置", systemImage: "gearshape") {
-                        navigationPath.append(AppRoute.settings)
+                        appStore.navigationRoutes.append(AppRoute.settings)
                     }
                 }
             }
@@ -60,17 +60,17 @@ struct HomeView: View {
                     HostSessionsView(
                         hostId: hostId,
                         onNavigate: { nextRoute in
-                            navigationPath.append(nextRoute)
+                            appStore.navigationRoutes.append(nextRoute)
                         }
                     )
                 case .settings:
                     SettingsView()
                 case let .chat(sessionKey):
                     ChatView(sessionKey: sessionKey) { newKey in
-                        if !navigationPath.isEmpty {
-                            navigationPath.removeLast()
+                        if !appStore.navigationRoutes.isEmpty {
+                            appStore.navigationRoutes.removeLast()
                         }
-                        navigationPath.append(AppRoute.chat(newKey))
+                        appStore.navigationRoutes.append(AppRoute.chat(newKey))
                     }
                 case let .planReview(target):
                     PlanReviewView(target: target)
@@ -81,11 +81,11 @@ struct HomeView: View {
         }
         .onChange(of: appStore.isBootstrapped) { _, ready in
             if ready {
-                appStore.deepLinkRouter.consumeIfReady(appStore: appStore, navigationPath: &navigationPath)
+                appStore.deepLinkRouter.consumeIfReady(appStore: appStore, navigationRoutes: &appStore.navigationRoutes)
             }
         }
         .onChange(of: appStore.deepLinkRouter.pendingLink) { _, _ in
-            appStore.deepLinkRouter.consumeIfReady(appStore: appStore, navigationPath: &navigationPath)
+            appStore.deepLinkRouter.consumeIfReady(appStore: appStore, navigationRoutes: &appStore.navigationRoutes)
         }
         .sheet(
             isPresented: $isShowingScanner,
@@ -110,11 +110,11 @@ struct HomeView: View {
             CreateSessionSheet(
                 onOpenHosts: {
                     showCreateSheet = false
-                    navigationPath.append(AppRoute.hosts)
+                    appStore.navigationRoutes.append(AppRoute.hosts)
                 },
                 onCreated: { key in
                     showCreateSheet = false
-                    navigationPath.append(AppRoute.chat(key))
+                    appStore.navigationRoutes.append(AppRoute.chat(key))
                 }
             )
         }
@@ -124,11 +124,11 @@ struct HomeView: View {
             presenting: appStore.deepLinkRouter.offlinePrompt
         ) { _ in
             Button("重试连接") {
-                appStore.deepLinkRouter.retryOfflinePrompt(appStore: appStore, navigationPath: &navigationPath)
+                appStore.deepLinkRouter.retryOfflinePrompt(appStore: appStore, navigationRoutes: &appStore.navigationRoutes)
             }
             Button("前往主机管理") {
                 appStore.deepLinkRouter.offlinePrompt = nil
-                navigationPath.append(AppRoute.hosts)
+                appStore.navigationRoutes.append(AppRoute.hosts)
             }
             Button("取消", role: .cancel) {
                 appStore.deepLinkRouter.offlinePrompt = nil
@@ -164,14 +164,14 @@ struct HomeView: View {
                 await appStore.refreshHostsOnPull()
             },
             onSelectReview: { review in
-                navigationPath.append(AppRoute.planReview(PlanReviewTarget(pendingItem: review)))
+                appStore.navigationRoutes.append(AppRoute.planReview(PlanReviewTarget(pendingItem: review)))
             },
             onSelectUIRequest: { uiItem in
                 appStore.pendingAutoPresentUIRequestId = uiItem.request.requestId
-                navigationPath.append(AppRoute.chat(uiItem.sessionKey))
+                appStore.navigationRoutes.append(AppRoute.chat(uiItem.sessionKey))
             },
             onSelectSession: { key in
-                navigationPath.append(AppRoute.chat(key))
+                appStore.navigationRoutes.append(AppRoute.chat(key))
             },
             onTapCreate: {
                 showCreateSheet = true
@@ -212,7 +212,7 @@ struct HomeView: View {
         } actions: {
             if isShowingOfflineEmptyState {
                 Button("查看主机") {
-                    navigationPath.append(AppRoute.hosts)
+                    appStore.navigationRoutes.append(AppRoute.hosts)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

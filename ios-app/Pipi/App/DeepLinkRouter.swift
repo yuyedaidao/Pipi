@@ -40,7 +40,7 @@ final class DeepLinkRouter {
     }
 
     /// 当 `AppStore` 完成冷启动加载后消费挂起的 DeepLink；如目标主机已确认为离线，弹出离线恢复提示。
-    func consumeIfReady(appStore: AppStore, navigationPath: inout NavigationPath) {
+    func consumeIfReady(appStore: AppStore, navigationRoutes: inout [AppRoute]) {
         guard appStore.isBootstrapped, let link = pendingLink else { return }
 
         switch link {
@@ -59,7 +59,7 @@ final class DeepLinkRouter {
                 destination: .planReview(target),
                 originalLink: link,
                 appStore: appStore,
-                navigationPath: &navigationPath
+                navigationRoutes: &navigationRoutes
             )
 
         case let .session(hostId, sessionId):
@@ -70,13 +70,13 @@ final class DeepLinkRouter {
                 destination: .chat(key),
                 originalLink: link,
                 appStore: appStore,
-                navigationPath: &navigationPath
+                navigationRoutes: &navigationRoutes
             )
         }
     }
 
     /// 从离线提示中触发重连并再次尝试进入目标页。
-    func retryOfflinePrompt(appStore: AppStore, navigationPath: inout NavigationPath) {
+    func retryOfflinePrompt(appStore: AppStore, navigationRoutes: inout [AppRoute]) {
         guard let prompt = offlinePrompt else { return }
         offlinePrompt = nil
         let hostId = prompt.hostId
@@ -84,7 +84,7 @@ final class DeepLinkRouter {
         Task {
             await appStore.reconnectHost(hostId: hostId)
         }
-        navigate(to: destination, navigationPath: &navigationPath)
+        navigate(to: destination, navigationRoutes: &navigationRoutes)
     }
 
     private func routeToHostTarget(
@@ -92,7 +92,7 @@ final class DeepLinkRouter {
         destination: AppRoute,
         originalLink: PipiDeepLink,
         appStore: AppStore,
-        navigationPath: inout NavigationPath
+        navigationRoutes: inout [AppRoute]
     ) {
         guard let host = appStore.hosts.first(where: { $0.hostId == hostId }) else {
             appStore.lastAlertMessage = "未找到对应的已配对主机，请确认已扫码配对后重试。"
@@ -119,11 +119,10 @@ final class DeepLinkRouter {
             }
         }
 
-        navigate(to: destination, navigationPath: &navigationPath)
+        navigate(to: destination, navigationRoutes: &navigationRoutes)
     }
 
-    private func navigate(to destination: AppRoute, navigationPath: inout NavigationPath) {
-        navigationPath = NavigationPath()
-        navigationPath.append(destination)
+    private func navigate(to destination: AppRoute, navigationRoutes: inout [AppRoute]) {
+        navigationRoutes = [destination]
     }
 }

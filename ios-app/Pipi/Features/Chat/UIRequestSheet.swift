@@ -257,7 +257,6 @@ struct UIRequestSheet: View {
                     .foregroundStyle(PipiColor.textPrimary)
                     .lineSpacing(4)
                     .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(PipiSpacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)

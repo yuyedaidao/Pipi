@@ -51,6 +51,8 @@ struct ChatHistoryHeaderView: View {
                 Spacer()
             }
             .padding(.vertical, PipiSpacing.xSmall)
+        } else {
+            Color.clear.frame(height: 1)
         }
     }
 }

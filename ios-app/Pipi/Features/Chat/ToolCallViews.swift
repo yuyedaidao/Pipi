@@ -33,32 +33,123 @@ enum ToolSemanticIcon {
     }
 }
 
+/// 统一工具运行卡片（1 步与连续 N 步共享同一视图类型与 Identity，1→2 步升级时不销毁展开态）。
+struct ToolRunCardView: View {
+    let tools: [ChatToolCall]
+    let defaultExpanded: Bool
+    let wrapCodeLines: Bool
+    let hapticsEnabled: Bool
+    var externalGroupExpanded: Bool?
+    var externalExpandedToolIds: Set<String>?
+    var externalFullOutputToolIds: Set<String>?
+    var onToggleGroup: (() -> Void)?
+    var onToggleToolStep: ((String) -> Void)?
+    var onShowFullOutput: ((String) -> Void)?
+
+    @State private var isGroupExpanded = false
+    @State private var hasUserToggledGroup = false
+    @State private var expandedToolIds: Set<String> = []
+
+    var body: some View {
+        if tools.count == 1, let only = tools.first {
+            let expanded = externalGroupExpanded
+                ?? (expandedToolIds.contains(only.id) || (!hasUserToggledGroup && defaultExpanded))
+            ToolCallCard(
+                tool: only,
+                isExpanded: expanded,
+                wrapCodeLines: wrapCodeLines,
+                hapticsEnabled: hapticsEnabled,
+                externalShowFullOutput: externalFullOutputToolIds?.contains(only.id),
+                onToggle: {
+                    if let onToggleGroup {
+                        onToggleGroup()
+                    } else {
+                        hasUserToggledGroup = true
+                        if expandedToolIds.contains(only.id) {
+                            expandedToolIds.remove(only.id)
+                        } else {
+                            expandedToolIds.insert(only.id)
+                        }
+                    }
+                },
+                onShowFullOutput: onShowFullOutput.map { callback in { callback(only.id) } }
+            )
+        } else {
+            ToolGroupCard(
+                tools: tools,
+                defaultExpanded: defaultExpanded,
+                wrapCodeLines: wrapCodeLines,
+                hapticsEnabled: hapticsEnabled,
+                externalGroupExpanded: externalGroupExpanded,
+                externalExpandedToolIds: externalExpandedToolIds,
+                externalFullOutputToolIds: externalFullOutputToolIds,
+                onToggleGroup: onToggleGroup,
+                onToggleToolStep: onToggleToolStep,
+                onShowFullOutput: onShowFullOutput,
+                isGroupExpanded: $isGroupExpanded,
+                hasUserToggledGroup: $hasUserToggledGroup,
+                expandedToolIds: $expandedToolIds
+            )
+        }
+    }
+}
+
 /// 单条工具调用轻卡片（`bgSurface` + `0.5pt` 轻描边，失败红框高亮，展开支持复制输出与自动换行偏好）。
 struct ToolCallCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tool: ChatToolCall
+    var isExpanded: Bool?
     let defaultExpanded: Bool
     let wrapCodeLines: Bool
     let hapticsEnabled: Bool
+    var externalShowFullOutput: Bool?
+    var onToggle: (() -> Void)?
+    var onShowFullOutput: (() -> Void)?
 
-    @State private var isExpanded = false
+    @State private var localExpanded = false
     @State private var hasUserToggled = false
 
+    init(
+        tool: ChatToolCall,
+        isExpanded: Bool? = nil,
+        defaultExpanded: Bool = false,
+        wrapCodeLines: Bool,
+        hapticsEnabled: Bool,
+        externalShowFullOutput: Bool? = nil,
+        onToggle: (() -> Void)? = nil,
+        onShowFullOutput: (() -> Void)? = nil
+    ) {
+        self.tool = tool
+        self.isExpanded = isExpanded
+        self.defaultExpanded = defaultExpanded
+        self.wrapCodeLines = wrapCodeLines
+        self.hapticsEnabled = hapticsEnabled
+        self.externalShowFullOutput = externalShowFullOutput
+        self.onToggle = onToggle
+        self.onShowFullOutput = onShowFullOutput
+    }
+
     var body: some View {
-        let expanded = hasUserToggled ? isExpanded : defaultExpanded
+        let expanded = isExpanded ?? (hasUserToggled ? localExpanded : defaultExpanded)
 
         ToolCallStepRow(
             tool: tool,
             isExpanded: expanded,
             wrapCodeLines: wrapCodeLines,
             hapticsEnabled: hapticsEnabled,
+            externalShowFullOutput: externalShowFullOutput,
             onToggle: {
-                withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
-                    hasUserToggled = true
-                    isExpanded = !expanded
+                if let onToggle {
+                    onToggle()
+                } else {
+                    withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
+                        hasUserToggled = true
+                        localExpanded = !expanded
+                    }
                 }
-            }
+            },
+            onShowFullOutput: onShowFullOutput
         )
         .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
         .clipShape(.rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
@@ -81,19 +172,29 @@ struct ToolGroupCard: View {
     let defaultExpanded: Bool
     let wrapCodeLines: Bool
     let hapticsEnabled: Bool
+    var externalGroupExpanded: Bool?
+    var externalExpandedToolIds: Set<String>?
+    var externalFullOutputToolIds: Set<String>?
+    var onToggleGroup: (() -> Void)?
+    var onToggleToolStep: ((String) -> Void)?
+    var onShowFullOutput: ((String) -> Void)?
 
-    @State private var isGroupExpanded = false
-    @State private var hasUserToggledGroup = false
-    @State private var expandedToolIds: Set<String> = []
+    @Binding var isGroupExpanded: Bool
+    @Binding var hasUserToggledGroup: Bool
+    @Binding var expandedToolIds: Set<String>
 
     var body: some View {
-        let expanded = hasUserToggledGroup ? isGroupExpanded : defaultExpanded
+        let expanded = externalGroupExpanded ?? (hasUserToggledGroup ? isGroupExpanded : defaultExpanded)
 
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
-                    hasUserToggledGroup = true
-                    isGroupExpanded = !expanded
+                if let onToggleGroup {
+                    onToggleGroup()
+                } else {
+                    withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
+                        hasUserToggledGroup = true
+                        isGroupExpanded = !expanded
+                    }
                 }
             } label: {
                 groupHeaderContent(expanded: expanded)
@@ -107,21 +208,28 @@ struct ToolGroupCard: View {
                 Divider()
                 VStack(spacing: 0) {
                     ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
-                        let stepExpanded = expandedToolIds.contains(tool.id)
+                        let stepExpanded = externalExpandedToolIds?.contains(tool.id)
+                            ?? expandedToolIds.contains(tool.id)
                         ToolCallStepRow(
                             tool: tool,
                             isExpanded: stepExpanded,
                             wrapCodeLines: wrapCodeLines,
                             hapticsEnabled: hapticsEnabled,
+                            externalShowFullOutput: externalFullOutputToolIds?.contains(tool.id),
                             onToggle: {
-                                withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
-                                    if stepExpanded {
-                                        expandedToolIds.remove(tool.id)
-                                    } else {
-                                        expandedToolIds.insert(tool.id)
+                                if let onToggleToolStep {
+                                    onToggleToolStep(tool.id)
+                                } else {
+                                    withAnimation(PipiMotion.standard(reduceMotion: reduceMotion)) {
+                                        if stepExpanded {
+                                            expandedToolIds.remove(tool.id)
+                                        } else {
+                                            expandedToolIds.insert(tool.id)
+                                        }
                                     }
                                 }
-                            }
+                            },
+                            onShowFullOutput: onShowFullOutput.map { callback in { callback(tool.id) } }
                         )
                         if index < tools.count - 1 {
                             Divider()
@@ -257,133 +365,5 @@ struct ToolGroupCard: View {
 
     private var groupBorderColor: Color {
         failedCount > 0 ? PipiColor.semanticDanger.opacity(0.55) : PipiColor.borderSubtle
-    }
-}
-
-/// 单个工具调用行（被 `ToolCallCard` 与 `ToolGroupCard` 共同复用）。
-private struct ToolCallStepRow: View {
-    let tool: ChatToolCall
-    let isExpanded: Bool
-    let wrapCodeLines: Bool
-    let hapticsEnabled: Bool
-    let onToggle: () -> Void
-
-    @State private var didCopy = false
-    @State private var copyFeedbackTrigger = 0
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button(action: onToggle) {
-                HStack(spacing: PipiSpacing.small) {
-                    statusIcon
-
-                    Image(systemName: ToolSemanticIcon.symbolName(for: tool.name))
-                        .font(.caption)
-                        .foregroundStyle(tool.status == .failed ? PipiColor.semanticDanger : PipiColor.textSecondary)
-
-                    Text(tool.name)
-                        .font(PipiTypography.codeBlock.weight(.semibold))
-                        .foregroundStyle(PipiColor.textPrimary)
-                        .fixedSize()
-
-                    Text(tool.status == .failed ? "失败 · \(tool.summary)" : tool.summary)
-                        .font(PipiTypography.codeBlock)
-                        .foregroundStyle(tool.status == .failed ? PipiColor.semanticDanger : PipiColor.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    Spacer(minLength: 4)
-
-                    if let durationMs = tool.durationMs {
-                        Text(ToolSemanticIcon.formatDuration(durationMs))
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(PipiColor.textSecondary)
-                            .fixedSize()
-                    }
-
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(PipiColor.textSecondary)
-                }
-                .padding(.horizontal, PipiSpacing.medium)
-                .padding(.vertical, PipiSpacing.small + 2)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider()
-                expandedOutputSection
-            }
-        }
-        .sensoryFeedback(.selection, trigger: copyFeedbackTrigger)
-    }
-
-    private var expandedOutputSection: some View {
-        let outputText = tool.displayOutput.isEmpty ? "（无输出内容）" : tool.displayOutput
-        return VStack(alignment: .leading, spacing: 0) {
-            if !tool.displayOutput.isEmpty {
-                HStack {
-                    Text("输出")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(PipiColor.textSecondary)
-                    Spacer()
-                    Button {
-                        UIPasteboard.general.string = tool.displayOutput
-                        didCopy = true
-                        if hapticsEnabled {
-                            copyFeedbackTrigger += 1
-                        }
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            didCopy = false
-                        }
-                    } label: {
-                        Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(didCopy ? PipiColor.semanticSuccess : PipiColor.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, PipiSpacing.medium)
-                .padding(.top, PipiSpacing.small)
-            }
-
-            if wrapCodeLines {
-                Text(outputText)
-                    .font(PipiTypography.codeBlock)
-                    .foregroundStyle(PipiColor.textSecondary)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .padding(PipiSpacing.medium)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(outputText)
-                        .font(PipiTypography.codeBlock)
-                        .foregroundStyle(PipiColor.textSecondary)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .padding(PipiSpacing.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .background(PipiColor.bgElevated.opacity(0.6))
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        switch tool.status {
-        case .running:
-            ProgressView()
-                .controlSize(.mini)
-        case .succeeded:
-            Image(systemName: "checkmark")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(PipiColor.semanticSuccess)
-        case .failed:
-            PipiStatusDot(color: PipiColor.semanticDanger, size: 7)
-        }
     }
 }

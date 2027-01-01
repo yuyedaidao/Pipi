@@ -90,19 +90,26 @@ struct WorkspaceSessionRow: View {
                         .foregroundStyle(PipiColor.textSecondary)
                 }
 
-                HStack(spacing: PipiSpacing.small) {
-                    if showHostTag, isScratchpadGroup {
+                if let subtitle = subtitleSnippet {
+                    HStack(spacing: PipiSpacing.small) {
+                        if showHostTag, isScratchpadGroup {
+                            WorkspaceHostTag(name: item.hostName)
+                        }
+
+                        Text(subtitle)
+                            .font(PipiTypography.caption)
+                            .foregroundStyle(PipiColor.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .transaction { $0.animation = nil }
+                    }
+                    .padding(.leading, 16)
+                } else if showHostTag, isScratchpadGroup {
+                    HStack(spacing: PipiSpacing.small) {
                         WorkspaceHostTag(name: item.hostName)
                     }
-
-                    Text(snippetText)
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .transaction { $0.animation = nil }
+                    .padding(.leading, 16)
                 }
-                .padding(.leading, 16)
             }
             .padding(.vertical, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,25 +146,17 @@ struct WorkspaceSessionRow: View {
     }
 
     private var rowTitle: String {
-        let title = item.summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty, title != item.summary.projectName {
-            return title
-        }
-        if isScratchpadGroup {
-            return "随手聊会话"
-        }
-        return item.summary.projectName
+        item.displayTitle(isScratchpadGroup: isScratchpadGroup)
     }
 
-    private var snippetText: String {
+    private var subtitleSnippet: String? {
         if let snippet = item.lastSnippet, !snippet.isEmpty {
             return snippet
         }
-        let title = item.summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty, title != rowTitle {
-            return title
+        if item.summary.latestSeq == 0 {
+            return "暂无消息"
         }
-        return "暂无消息"
+        return nil
     }
 
     @ViewBuilder

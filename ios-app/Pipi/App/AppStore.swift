@@ -69,10 +69,16 @@ final class AppStore {
     static let logger = Logger(subsystem: PipiProtocolConstants.bundleID, category: "AppStore")
 
     var hosts: [PairedHostRecord] = []
-    var runtimeByHostId: [String: HostRuntimeStatus] = [:]
+    var navigationRoutes: [AppRoute] = []
+    var runtimeByHostId: [String: HostRuntimeStatus] = [:] {
+        didSet {
+            syncActiveChatViewModels()
+        }
+    }
     var workspace: WorkspaceSnapshot = .empty {
         didSet {
-            refreshWorkspaceFeedCache(from: workspace)
+            refreshWorkspaceFeedCache(from: workspace, previous: oldValue)
+            syncActiveChatViewModels()
         }
     }
     var cachedPendingActions: [PendingActionItem] = []
@@ -121,6 +127,9 @@ final class AppStore {
     var transports: [String: RelayWSTransport] = [:]
     var eventTasks: [String: Task<Void, Never>] = [:]
     var workspaceUpdatesTask: Task<Void, Never>?
+    var activeChatViewModels: [SessionKey: WeakChatViewModelBox] = [:]
+    var lastFeedGroupRefreshAt: ContinuousClock.Instant = .now - .seconds(10)
+    var feedRefreshTask: Task<Void, Never>?
 
     init(
         hostStore: HostStore = HostStore(),
@@ -167,6 +176,10 @@ final class AppStore {
 
     var isMultiHost: Bool {
         hosts.count >= 2
+    }
+
+    func isChatSessionInNavigationStack(_ key: SessionKey) -> Bool {
+        navigationRoutes.contains(.chat(key))
     }
 
     var primaryRelayURL: String? {
