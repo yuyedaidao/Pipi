@@ -3,6 +3,103 @@ import PipiMarkdown
 import UIKit
 
 extension ChatProseAttributedBuilder {
+    // MARK: - 纯 UIKit 交互 Cell 富文本构建（代码块 / 表格 / 思考 / 工具输出）
+
+    static func buildCodeBlockText(
+        code: String,
+        tokens: [CodeToken],
+        traitCollection: UITraitCollection
+    ) -> NSAttributedString {
+        let codeFont = scaledMonospacedFont(for: .footnote, weight: .regular, traitCollection: traitCollection)
+        let paragraph = makeParagraphStyle(lineSpacing: 4, spacingAfter: 0)
+        if tokens.isEmpty {
+            return NSAttributedString(
+                string: code,
+                attributes: [
+                    .font: codeFont,
+                    .foregroundColor: UIColor.label,
+                    .paragraphStyle: paragraph,
+                ]
+            )
+        }
+        let output = NSMutableAttributedString()
+        for token in tokens {
+            output.append(
+                NSAttributedString(
+                    string: token.text,
+                    attributes: [
+                        .font: codeFont,
+                        .foregroundColor: tokenColor(for: token.kind),
+                        .paragraphStyle: paragraph,
+                    ]
+                )
+            )
+        }
+        return output
+    }
+
+    static func buildTableCellText(
+        cell: MarkdownTableCell,
+        isHeader: Bool,
+        alignment: MarkdownTableAlignment,
+        traitCollection: UITraitCollection
+    ) -> NSAttributedString {
+        let baseFont: UIFont
+        if isHeader {
+            let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+            baseFont = fontWithWeight(caption, weight: .semibold)
+        } else {
+            baseFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        }
+        let paragraph = makeParagraphStyle(lineSpacing: isHeader ? 2 : 3, spacingAfter: 0)
+        switch alignment {
+        case .center:
+            paragraph.alignment = .center
+        case .right:
+            paragraph.alignment = .right
+        case .left, .none:
+            paragraph.alignment = .left
+        }
+        return convertInline(
+            cell.attributed,
+            baseFont: baseFont,
+            textColor: .label,
+            paragraphStyle: paragraph
+        )
+    }
+
+    static func buildThinkingText(
+        _ text: String,
+        traitCollection: UITraitCollection
+    ) -> NSAttributedString {
+        let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+        let paragraph = makeParagraphStyle(lineSpacing: 4, spacingAfter: 0)
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: UIColor.secondaryLabel,
+                .paragraphStyle: paragraph,
+            ]
+        )
+    }
+
+    static func buildToolOutputText(
+        _ text: String,
+        traitCollection: UITraitCollection
+    ) -> NSAttributedString {
+        let font = scaledMonospacedFont(for: .footnote, weight: .regular, traitCollection: traitCollection)
+        let paragraph = makeParagraphStyle(lineSpacing: 3, spacingAfter: 0)
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: UIColor.secondaryLabel,
+                .paragraphStyle: paragraph,
+            ]
+        )
+    }
+
     // MARK: - Sheet 全文模式：代码块与表格可读文本
 
     static func buildReadableCodeBlock(

@@ -4,7 +4,7 @@ import PipiStorage
 import SwiftUI
 import UIKit
 
-/// 极简通栏消息列表（底层 `UICollectionView` + `UIHostingConfiguration` 块级真复用，严禁使用玻璃材质，
+/// 极简通栏消息列表（底层 100% 纯 UIKit `UICollectionView` 8 类同构 Cell 复用池，严禁使用玻璃材质，
 /// 底部穿透悬浮 `ComposerBar` 产生 Liquid Glass 折射并通过实测差值注入精确底边距，向上阅读绝不抢滚动条，跨页 0.0pt 锚点保位）。
 struct MessageListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

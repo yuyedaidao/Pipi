@@ -127,7 +127,7 @@ final class ChatProseTextView: UITextView {
 
 /// 纯 UIKit 助手连续正文 Cell（零 `UIHostingConfiguration` 包装，原生蓝点跨段划选，同步整点高度测量）。
 @MainActor
-final class ChatProseCollectionViewCell: UICollectionViewCell {
+final class ChatProseCollectionViewCell: ChatTranscriptBaseCell {
     enum Content: Equatable {
         case blocks([ChatMarkdownBlock])
         case fallback(String)
@@ -141,13 +141,10 @@ final class ChatProseCollectionViewCell: UICollectionViewCell {
         let onSelectMessageText: (String) -> Void
     }
 
-    override var safeAreaInsets: UIEdgeInsets { .zero }
-
     private let textView = ChatProseTextView(scrollable: false)
     private var topConstraint: NSLayoutConstraint?
 
     private var appliedContent: Content?
-    private var appliedTopPadding: CGFloat = -1
     private var appliedContentSizeCategory: UIContentSizeCategory?
     private var currentMessageId: String?
     private var resolveMeta: ((String) -> ChatTranscriptAssistantMeta?)?
@@ -155,10 +152,7 @@ final class ChatProseCollectionViewCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-        insetsLayoutMarginsFromSafeArea = false
-        contentView.insetsLayoutMarginsFromSafeArea = false
+        appliedTopPadding = -1
 
         textView.delegate = self
         textView.translatesAutoresizingMaskIntoConstraints = false
@@ -176,11 +170,6 @@ final class ChatProseCollectionViewCell: UICollectionViewCell {
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.rebuildAttributedTextIfNeeded()
         }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
     }
 
     override func prepareForReuse() {
@@ -222,13 +211,11 @@ final class ChatProseCollectionViewCell: UICollectionViewCell {
         _ layoutAttributes: UICollectionViewLayoutAttributes
     ) -> UICollectionViewLayoutAttributes {
         let targetWidth = layoutAttributes.size.width
-        let attributes = layoutAttributes.copy() as? UICollectionViewLayoutAttributes ?? layoutAttributes
-        guard targetWidth > 0 else { return attributes }
+        guard targetWidth > 0 else { return layoutAttributes }
         let fitting = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
         let top = max(0, appliedTopPadding)
-        let height = fitting.height.isFinite ? max(1, ceil(fitting.height + top)) : 64
-        attributes.size = CGSize(width: targetWidth, height: height)
-        return attributes
+        let height = fitting.height.isFinite ? fitting.height + top : 64
+        return makeSizedAttributes(layoutAttributes, width: targetWidth, height: height)
     }
 
     private func rebuildAttributedTextIfNeeded() {
@@ -273,33 +260,12 @@ extension ChatProseCollectionViewCell: UITextViewDelegate {
         editMenuForTextIn range: NSRange,
         suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
-        guard let messageId = currentMessageId else {
-            return UIMenu(children: suggestedActions)
-        }
-
-        var extraActions: [UIAction] = []
-        if let meta = resolveMeta?(messageId), !meta.copyableResponseText.isEmpty {
-            let copyAllText = meta.copyableResponseText
-            extraActions.append(
-                UIAction(title: "复制整条回复", image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.string = copyAllText
-                }
-            )
-        }
-
-        if let onSelectMessageText {
-            extraActions.append(
-                UIAction(title: "选择全文", image: UIImage(systemName: "text.cursor")) { _ in
-                    onSelectMessageText(messageId)
-                }
-            )
-        }
-
-        guard !extraActions.isEmpty else {
-            return UIMenu(children: suggestedActions)
-        }
-        let extraMenu = UIMenu(options: .displayInline, children: extraActions)
-        return UIMenu(children: suggestedActions + [extraMenu])
+        Self.makeAssistantEditMenu(
+            suggestedActions: suggestedActions,
+            messageId: currentMessageId,
+            resolveMeta: resolveMeta,
+            onSelectMessageText: onSelectMessageText
+        )
     }
 
     func textView(

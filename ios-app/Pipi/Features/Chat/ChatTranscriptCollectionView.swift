@@ -1,35 +1,5 @@
 import UIKit
 
-/// 消息列表专用自测量 Cell：彻底隔离安全区透传并整点化高度，杜绝 `UIHostingConfiguration` 在安全区边缘高度震荡引发 100 层布局死循环。
-@MainActor
-final class ChatTranscriptCell: UICollectionViewCell {
-    override var safeAreaInsets: UIEdgeInsets { .zero }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        insetsLayoutMarginsFromSafeArea = false
-        contentView.insetsLayoutMarginsFromSafeArea = false
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func preferredLayoutAttributesFitting(
-        _ layoutAttributes: UICollectionViewLayoutAttributes
-    ) -> UICollectionViewLayoutAttributes {
-        let targetWidth = layoutAttributes.size.width
-        let attributes = super.preferredLayoutAttributesFitting(layoutAttributes)
-        if targetWidth > 0 {
-            attributes.size.width = targetWidth
-        }
-        let height = attributes.size.height
-        attributes.size.height = height.isFinite ? max(1, ceil(height)) : 64
-        return attributes
-    }
-}
-
 /// 对话消息流专用 `UICollectionView`（自适应 680pt 居中阅读列、底部穿透 Liquid Glass 输入栏、精确管理底部安全区留白与旋转变化）。
 @MainActor
 final class ChatTranscriptCollectionView: UICollectionView {
@@ -49,7 +19,7 @@ final class ChatTranscriptCollectionView: UICollectionView {
         // 避免 UIViewRepresentable 漏收 .safeAreaInset(edge: .bottom) 导致底部被输入框遮挡或双重叠加。
         contentInsetAdjustmentBehavior = .never
         // 所有高度变化（流式增量、思考/工具卡片展开、切换换行）均通过 DiffableDataSource.reconfigureItems 显式驱动；
-        // 禁用自动约束级 selfSizingInvalidation，避免 UIHostingConfiguration 内部子视图在 _updateVisibleCellsNow 期间反复触发布局失效导致 100 层递归崩溃。
+        // 禁用自动约束级 selfSizingInvalidation，避免在 _updateVisibleCellsNow 期间反复触发布局失效导致递归。
         selfSizingInvalidation = .disabled
         accessibilityIdentifier = "pipi.chat.collectionView"
     }

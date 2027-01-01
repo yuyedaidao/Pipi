@@ -2,7 +2,6 @@ import PipiMarkdown
 import PipiProtocol
 import PipiRuntime
 import PipiStorage
-import SwiftUI
 import UIKit
 
 extension ChatTranscriptSpacingTier {
@@ -18,7 +17,7 @@ extension ChatTranscriptSpacingTier {
     }
 }
 
-/// 供 7 类专用 `CellRegistration` 回调到协调器的交互路由。
+/// 供 8 类纯 UIKit `CellRegistration` 回调到协调器的交互路由。
 @MainActor
 struct ChatCollectionCellCallbacks {
     let lookupItem: (String) -> ChatTranscriptItem?
@@ -31,23 +30,23 @@ struct ChatCollectionCellCallbacks {
     let onSelectMessageText: (String) -> Void
 }
 
-/// 按视图树拓扑划分的 7 类同构 Cell 复用池：
-/// 高频纯文本（用户气泡与助手连续正文）采用纯 UIKit TextKit 2 `UITextView` Cell，
-/// 复杂交互容器（代码块/表格/思考/工具/操作条/Chrome）保留轻量 `UIHostingConfiguration` Cell。
+/// 100% 纯 UIKit 的 8 类同构 Cell 复用池（零 `UIHostingConfiguration`、零 SwiftUI 宿主、确定性同步高度测量）。
 @MainActor
 final class ChatCollectionCellPools {
     private let userBubbleRegistration: UICollectionView.CellRegistration<ChatUserBubbleCollectionViewCell, String>
     private let proseRegistration: UICollectionView.CellRegistration<ChatProseCollectionViewCell, String>
-    private let markdownRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
-    private let thinkingRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
-    private let toolRunRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
-    private let copyBarRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
-    private let chromeRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
+    private let codeBlockRegistration: UICollectionView.CellRegistration<ChatCodeBlockCollectionViewCell, String>
+    private let tableRegistration: UICollectionView.CellRegistration<ChatTableCollectionViewCell, String>
+    private let thinkingRegistration: UICollectionView.CellRegistration<ChatThinkingCollectionViewCell, String>
+    private let toolRunRegistration: UICollectionView.CellRegistration<ChatToolRunCollectionViewCell, String>
+    private let copyBarRegistration: UICollectionView.CellRegistration<ChatCopyBarCollectionViewCell, String>
+    private let chromeRegistration: UICollectionView.CellRegistration<ChatChromeCollectionViewCell, String>
 
     init(callbacks: ChatCollectionCellCallbacks) {
         userBubbleRegistration = Self.makeUserBubbleRegistration(callbacks: callbacks)
         proseRegistration = Self.makeProseRegistration(callbacks: callbacks)
-        markdownRegistration = Self.makeMarkdownRegistration(callbacks: callbacks)
+        codeBlockRegistration = Self.makeCodeBlockRegistration(callbacks: callbacks)
+        tableRegistration = Self.makeTableRegistration(callbacks: callbacks)
         thinkingRegistration = Self.makeThinkingRegistration(callbacks: callbacks)
         toolRunRegistration = Self.makeToolRunRegistration(callbacks: callbacks)
         copyBarRegistration = Self.makeCopyBarRegistration(callbacks: callbacks)
@@ -90,6 +89,9 @@ final class ChatCollectionCellPools {
             case let .assistantMarkdownFallback(msgId, _, rawText):
                 messageId = msgId
                 content = .fallback(rawText)
+            case let .assistantMarkdownBlock(msgId, _, block, _, _):
+                messageId = msgId
+                content = .blocks([block])
             default:
                 return
             }
@@ -105,63 +107,81 @@ final class ChatCollectionCellPools {
         }
     }
 
-    private static func makeMarkdownRegistration(
+    private static func makeCodeBlockRegistration(
         callbacks: ChatCollectionCellCallbacks
-    ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
+    ) -> UICollectionView.CellRegistration<ChatCodeBlockCollectionViewCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
-            guard let item = callbacks.lookupItem(itemId) else {
-                cell.contentConfiguration = nil
+            guard let item = callbacks.lookupItem(itemId),
+                  case let .assistantMarkdownBlock(messageId, _, block, wrapCodeLines, hapticsEnabled) = item.kind,
+                  case let .codeBlock(language, code, tokens) = block.kind
+            else {
                 return
             }
-            cell.contentConfiguration = UIHostingConfiguration {
-                ChatMarkdownCellContainerView(
-                    item: item,
+            cell.configure(
+                ChatCodeBlockCollectionViewCell.Configuration(
+                    messageId: messageId,
+                    language: language,
+                    code: code,
+                    tokens: tokens,
+                    wrapLines: wrapCodeLines,
+                    hapticsEnabled: hapticsEnabled,
+                    topPadding: item.spacingTier.topPadding,
                     resolveMeta: callbacks.lookupAssistantMeta,
                     onSelectMessageText: callbacks.onSelectMessageText
                 )
-                .padding(.top, item.spacingTier.topPadding)
-                .ignoresSafeArea()
-                .id(item.id)
+            )
+        }
+    }
+
+    private static func makeTableRegistration(
+        callbacks: ChatCollectionCellCallbacks
+    ) -> UICollectionView.CellRegistration<ChatTableCollectionViewCell, String> {
+        UICollectionView.CellRegistration { cell, _, itemId in
+            guard let item = callbacks.lookupItem(itemId),
+                  case let .assistantMarkdownBlock(messageId, _, block, _, _) = item.kind,
+                  case let .table(table) = block.kind
+            else {
+                return
             }
-            .margins(.all, 0)
-            .background(.clear)
+            cell.configure(
+                ChatTableCollectionViewCell.Configuration(
+                    messageId: messageId,
+                    table: table,
+                    topPadding: item.spacingTier.topPadding,
+                    resolveMeta: callbacks.lookupAssistantMeta,
+                    onSelectMessageText: callbacks.onSelectMessageText
+                )
+            )
         }
     }
 
     private static func makeThinkingRegistration(
         callbacks: ChatCollectionCellCallbacks
-    ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
+    ) -> UICollectionView.CellRegistration<ChatThinkingCollectionViewCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
             guard let item = callbacks.lookupItem(itemId),
                   case let .assistantThinking(messageId, entryId, text, isStreaming, isExpanded) = item.kind
             else {
-                cell.contentConfiguration = nil
                 return
             }
-            cell.contentConfiguration = UIHostingConfiguration {
-                ThinkingBlockView(
+            cell.configure(
+                ChatThinkingCollectionViewCell.Configuration(
+                    messageId: messageId,
                     text: text,
                     isStreaming: isStreaming,
-                    externalExpanded: isExpanded,
-                    onToggle: { callbacks.onToggleThinking(item.id, entryId) }
-                )
-                .chatAssistantContextMenu(
-                    messageId: messageId,
+                    isExpanded: isExpanded,
+                    topPadding: item.spacingTier.topPadding,
                     resolveMeta: callbacks.lookupAssistantMeta,
-                    onSelectText: callbacks.onSelectMessageText
+                    onToggle: { callbacks.onToggleThinking(item.id, entryId) },
+                    onSelectMessageText: callbacks.onSelectMessageText
                 )
-                .padding(.top, item.spacingTier.topPadding)
-                .ignoresSafeArea()
-                .id(item.id)
-            }
-            .margins(.all, 0)
-            .background(.clear)
+            )
         }
     }
 
     private static func makeToolRunRegistration(
         callbacks: ChatCollectionCellCallbacks
-    ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
+    ) -> UICollectionView.CellRegistration<ChatToolRunCollectionViewCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
             guard let item = callbacks.lookupItem(itemId),
                   case let .assistantToolRun(
@@ -175,78 +195,74 @@ final class ChatCollectionCellPools {
                       hapticsEnabled
                   ) = item.kind
             else {
-                cell.contentConfiguration = nil
                 return
             }
             let singleToolId = tools.count == 1 ? tools.first?.id : nil
-            cell.contentConfiguration = UIHostingConfiguration {
-                ToolRunCardView(
+            cell.configure(
+                ChatToolRunCollectionViewCell.Configuration(
+                    messageId: messageId,
                     tools: tools,
-                    defaultExpanded: isGroupExpanded,
+                    isGroupExpanded: isGroupExpanded,
+                    expandedStepIds: expandedStepIds,
+                    fullOutputIds: fullOutputIds,
                     wrapCodeLines: wrapCodeLines,
                     hapticsEnabled: hapticsEnabled,
-                    externalGroupExpanded: isGroupExpanded,
-                    externalExpandedToolIds: expandedStepIds,
-                    externalFullOutputToolIds: fullOutputIds,
+                    resolveMeta: callbacks.lookupAssistantMeta,
+                    topPadding: item.spacingTier.topPadding,
                     onToggleGroup: { callbacks.onToggleToolEntry(item.id, entryId, singleToolId) },
                     onToggleToolStep: { toolId in callbacks.onToggleToolStep(item.id, toolId) },
-                    onShowFullOutput: { toolId in callbacks.onShowFullToolOutput(item.id, toolId) }
+                    onShowFullOutput: { toolId in callbacks.onShowFullToolOutput(item.id, toolId) },
+                    onSelectMessageText: callbacks.onSelectMessageText
                 )
-                .chatAssistantContextMenu(
-                    messageId: messageId,
-                    resolveMeta: callbacks.lookupAssistantMeta,
-                    onSelectText: callbacks.onSelectMessageText
-                )
-                .padding(.top, item.spacingTier.topPadding)
-                .ignoresSafeArea()
-                .id(item.id)
-            }
-            .margins(.all, 0)
-            .background(.clear)
+            )
         }
     }
 
     private static func makeCopyBarRegistration(
         callbacks: ChatCollectionCellCallbacks
-    ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
+    ) -> UICollectionView.CellRegistration<ChatCopyBarCollectionViewCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
             guard let item = callbacks.lookupItem(itemId),
                   case let .assistantCopyBar(messageId, copyableText, hapticsEnabled) = item.kind
             else {
-                cell.contentConfiguration = nil
                 return
             }
-            cell.contentConfiguration = UIHostingConfiguration {
-                AssistantCopyActionBar(
-                    textToCopy: copyableText,
+            cell.configure(
+                ChatCopyBarCollectionViewCell.Configuration(
+                    messageId: messageId,
+                    copyableText: copyableText,
                     hapticsEnabled: hapticsEnabled,
-                    onSelectText: { callbacks.onSelectMessageText(messageId) }
+                    topPadding: item.spacingTier.topPadding,
+                    onSelectMessageText: callbacks.onSelectMessageText
                 )
-                .padding(.top, item.spacingTier.topPadding)
-                .ignoresSafeArea()
-                .id(item.id)
-            }
-            .margins(.all, 0)
-            .background(.clear)
+            )
         }
     }
 
     private static func makeChromeRegistration(
         callbacks: ChatCollectionCellCallbacks
-    ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
+    ) -> UICollectionView.CellRegistration<ChatChromeCollectionViewCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
             guard let item = callbacks.lookupItem(itemId) else {
-                cell.contentConfiguration = nil
+                cell.configure(mode: .hidden, topPadding: 0, onLoadOlder: callbacks.onLoadOlder)
                 return
             }
-            cell.contentConfiguration = UIHostingConfiguration {
-                ChatChromeCellView(item: item, onLoadOlder: callbacks.onLoadOlder)
-                    .padding(.top, item.spacingTier.topPadding)
-                    .ignoresSafeArea()
-                    .id(item.id)
+            let mode: ChatChromeCollectionViewCell.Mode
+            switch item.kind {
+            case let .historyHeader(hasMore, isLoading, error):
+                mode = .historyHeader(hasMore: hasMore, isLoading: isLoading, error: error)
+            case let .notice(text, icon, tone):
+                mode = .notice(text: text, icon: icon, tone: tone)
+            case let .emptyPlaceholder(isInitialSyncing):
+                mode = .emptyPlaceholder(isInitialSyncing: isInitialSyncing)
+            case let .systemError(_, text):
+                mode = .systemError(text: text)
+            case let .streamingFooter(statusText):
+                mode = .streamingFooter(statusText: statusText)
+            default:
+                mode = .hidden
             }
-            .margins(.all, 0)
-            .background(.clear)
+            cell.configure(mode: mode, topPadding: item.spacingTier.topPadding, onLoadOlder: callbacks.onLoadOlder)
         }
     }
 
@@ -276,11 +292,12 @@ final class ChatCollectionCellPools {
                 for: indexPath,
                 item: itemId
             )
-        case .assistantMarkdownBlock:
-            return collectionView.dequeueConfiguredReusableCell(
-                using: markdownRegistration,
-                for: indexPath,
-                item: itemId
+        case let .assistantMarkdownBlock(_, _, block, _, _):
+            return dequeueMarkdownBlockCell(
+                block: block,
+                in: collectionView,
+                indexPath: indexPath,
+                itemId: itemId
             )
         case .assistantThinking:
             return collectionView.dequeueConfiguredReusableCell(
@@ -308,114 +325,32 @@ final class ChatCollectionCellPools {
             )
         }
     }
-}
 
-private struct ChatMarkdownCellContainerView: View {
-    let item: ChatTranscriptItem
-    let resolveMeta: (String) -> ChatTranscriptAssistantMeta?
-    let onSelectMessageText: (String) -> Void
-
-    var body: some View {
-        switch item.kind {
-        case let .assistantMarkdownBlock(messageId, _, block, wrapCodeLines, hapticsEnabled):
-            ChatMarkdownBlockView(
-                block: block,
-                wrapCodeLines: wrapCodeLines,
-                hapticsEnabled: hapticsEnabled
+    private func dequeueMarkdownBlockCell(
+        block: ChatMarkdownBlock,
+        in collectionView: UICollectionView,
+        indexPath: IndexPath,
+        itemId: String
+    ) -> UICollectionViewCell {
+        switch block.kind {
+        case .codeBlock:
+            return collectionView.dequeueConfiguredReusableCell(
+                using: codeBlockRegistration,
+                for: indexPath,
+                item: itemId
             )
-            .chatAssistantContextMenu(
-                messageId: messageId,
-                resolveMeta: resolveMeta,
-                onSelectText: onSelectMessageText
+        case .table:
+            return collectionView.dequeueConfiguredReusableCell(
+                using: tableRegistration,
+                for: indexPath,
+                item: itemId
             )
-
-        case let .assistantMarkdownFallback(messageId, _, rawText):
-            ChatMarkdownInlineFallbackView(rawText: rawText)
-                .chatAssistantContextMenu(
-                    messageId: messageId,
-                    resolveMeta: resolveMeta,
-                    onSelectText: onSelectMessageText
-                )
-
         default:
-            Color.clear.frame(height: 1)
-        }
-    }
-}
-
-private struct ChatChromeCellView: View {
-    let item: ChatTranscriptItem
-    let onLoadOlder: () -> Void
-
-    var body: some View {
-        switch item.kind {
-        case let .historyHeader(hasMore, isLoading, error):
-            ChatHistoryHeaderView(
-                hasMoreHistory: hasMore,
-                isLoadingHistory: isLoading,
-                historyError: error,
-                onLoadOlder: onLoadOlder
+            return collectionView.dequeueConfiguredReusableCell(
+                using: proseRegistration,
+                for: indexPath,
+                item: itemId
             )
-
-        case let .notice(text, icon, tone):
-            let color = tone == .pending ? PipiColor.semanticPending : PipiColor.accent
-            HStack(spacing: PipiSpacing.small) {
-                Image(systemName: icon)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(color)
-                Text(text)
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-            .padding(.horizontal, PipiSpacing.medium)
-            .padding(.vertical, PipiSpacing.small)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PipiColor.bgSurface, in: .rect(cornerRadius: PipiRadius.codeBlock, style: .continuous))
-
-        case let .emptyPlaceholder(isInitialSyncing):
-            if isInitialSyncing {
-                VStack(spacing: PipiSpacing.medium) {
-                    ProgressView()
-                        .controlSize(.regular)
-                    Text("正在同步会话…")
-                        .font(PipiTypography.caption)
-                        .foregroundStyle(PipiColor.textSecondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, PipiSpacing.xLarge * 3)
-            } else {
-                VStack(spacing: PipiSpacing.small) {
-                    Image(systemName: "bubble.left.and.text.bubble.right")
-                        .font(.system(size: 36, weight: .regular))
-                        .foregroundStyle(PipiColor.textSecondary.opacity(0.6))
-                        .padding(.bottom, PipiSpacing.xSmall)
-                    Text("会话已就绪")
-                        .font(PipiTypography.heading3)
-                        .foregroundStyle(PipiColor.textPrimary)
-                    Text("在下方输入指令开始对话")
-                        .font(PipiTypography.secondary)
-                        .foregroundStyle(PipiColor.textSecondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, PipiSpacing.xLarge * 3)
-            }
-
-        case let .systemError(_, text):
-            ChatSystemErrorCellView(text: text)
-
-        case let .streamingFooter(statusText):
-            HStack(spacing: PipiSpacing.small) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(statusText)
-                    .font(PipiTypography.caption)
-                    .foregroundStyle(PipiColor.textSecondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, PipiSpacing.xSmall)
-
-        default:
-            Color.clear.frame(height: 1)
         }
     }
 }

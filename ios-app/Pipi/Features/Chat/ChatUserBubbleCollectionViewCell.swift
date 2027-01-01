@@ -3,7 +3,7 @@ import UIKit
 
 /// 纯 UIKit 右对齐用户消息气泡 Cell（零 `UIHostingConfiguration` 包装，原生 `UITextView` 支持局部自由划选）。
 @MainActor
-final class ChatUserBubbleCollectionViewCell: UICollectionViewCell {
+final class ChatUserBubbleCollectionViewCell: ChatTranscriptBaseCell {
     struct Configuration {
         let messageId: String
         let text: String
@@ -21,14 +21,11 @@ final class ChatUserBubbleCollectionViewCell: UICollectionViewCell {
         static let tailCornerRadius: CGFloat = 6
     }
 
-    override var safeAreaInsets: UIEdgeInsets { .zero }
-
     private let bubbleContainer = UIView()
     private let bubbleBackgroundLayer = CAShapeLayer()
     private let textView = UITextView()
 
     private var appliedText: String?
-    private var appliedTopPadding: CGFloat = -1
     private var appliedContentSizeCategory: UIContentSizeCategory?
     private var currentMessageId: String?
     private var currentDelivery: ChatDeliveryMode = .prompt
@@ -37,10 +34,7 @@ final class ChatUserBubbleCollectionViewCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-        insetsLayoutMarginsFromSafeArea = false
-        contentView.insetsLayoutMarginsFromSafeArea = false
+        appliedTopPadding = -1
 
         bubbleContainer.backgroundColor = .clear
         bubbleContainer.insetsLayoutMarginsFromSafeArea = false
@@ -70,11 +64,6 @@ final class ChatUserBubbleCollectionViewCell: UICollectionViewCell {
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.rebuildAttributedTextIfNeeded()
         }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
     }
 
     override func prepareForReuse() {
@@ -146,13 +135,10 @@ final class ChatUserBubbleCollectionViewCell: UICollectionViewCell {
         _ layoutAttributes: UICollectionViewLayoutAttributes
     ) -> UICollectionViewLayoutAttributes {
         let targetWidth = layoutAttributes.size.width
-        let attributes = layoutAttributes.copy() as? UICollectionViewLayoutAttributes ?? layoutAttributes
-        guard targetWidth > 0 else { return attributes }
+        guard targetWidth > 0 else { return layoutAttributes }
         let top = max(0, appliedTopPadding)
         let bubbleSize = measureBubbleSize(availableWidth: targetWidth)
-        let totalHeight = max(1, ceil(bubbleSize.height + top))
-        attributes.size = CGSize(width: targetWidth, height: totalHeight)
-        return attributes
+        return makeSizedAttributes(layoutAttributes, width: targetWidth, height: bubbleSize.height + top)
     }
 
     private func rebuildAttributedTextIfNeeded() {
