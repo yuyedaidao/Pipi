@@ -81,6 +81,7 @@ public struct PlanListItem: Sendable, Equatable, Identifiable {
     public let id: String
     public let text: String
     public let markdown: String
+    public let attributed: AttributedString
     public let isChecked: Bool?
     public let children: [PlanListItem]
 
@@ -94,6 +95,7 @@ public struct PlanListItem: Sendable, Equatable, Identifiable {
         self.id = id
         self.text = text
         self.markdown = markdown
+        attributed = ChatMarkdownParser.parseInlineAttributed(markdown.isEmpty ? text : markdown)
         self.isChecked = isChecked
         self.children = children
     }

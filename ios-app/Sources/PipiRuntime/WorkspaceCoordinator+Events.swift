@@ -42,6 +42,9 @@ extension WorkspaceCoordinator {
     /// 强制刷出 `DeltaCoalescer` 缓冲（供测试或页面离场使用）。
     public func flushPendingDeltas() async {
         await coalescer.flushAll()
+        if !streamsByKey.isEmpty {
+            publishSnapshot()
+        }
     }
 
     // MARK: - 内层业务信封路由
@@ -117,6 +120,7 @@ extension WorkspaceCoordinator {
         for summary in payload.sessions {
             let key = SessionKey(hostId: hostId, sessionId: summary.sessionId)
             sessionsByKey[key] = summary
+            finalizeStaleStreamingIfCaughtUp(for: key, summary: summary)
             if summary.state != .closed {
                 activeSessionIds.insert(summary.sessionId)
             }
@@ -152,6 +156,7 @@ extension WorkspaceCoordinator {
         }
         let key = SessionKey(hostId: hostId, sessionId: summary.sessionId)
         sessionsByKey[key] = summary
+        finalizeStaleStreamingIfCaughtUp(for: key, summary: summary)
 
         if summary.pendingUIRequestId == nil || summary.state == .closed {
             uiRequestsByCompositeId = uiRequestsByCompositeId.filter { $0.value.sessionKey != key }
@@ -193,9 +198,13 @@ extension WorkspaceCoordinator {
             return
         }
         let key = SessionKey(hostId: hostId, sessionId: sessionId)
+        attachSettleTasks.removeValue(forKey: key)?.cancel()
         var state = streamsByKey[key] ?? SessionStreamState(key: key, isAttached: attachedSessionKey == key)
         SessionStreamReducer.prependHistoryPage(page, fallbackTimestampMs: inner.timestampMs, to: &state)
         streamsByKey[key] = state
+        if let summary = sessionsByKey[key] {
+            finalizeStaleStreamingIfCaughtUp(for: key, summary: summary)
+        }
         publishSnapshot()
     }
 
@@ -392,10 +401,13 @@ extension WorkspaceCoordinator {
             lastGapResyncSeqByKey.removeValue(forKey: key)
             attachSettleTasks.removeValue(forKey: key)?.cancel()
             pendingAttachReplyIds = pendingAttachReplyIds.filter { $0.value != key }
+            if let summary = sessionsByKey[key] {
+                finalizeStaleStreamingIfCaughtUp(for: key, summary: summary)
+            }
             if attachedSessionKey == key, let transport = transportsByHostId[key.hostId] {
                 await transport.trackActiveSession(sessionId: key.sessionId, lastSeq: lastSeq)
             }
-            publishSnapshot()
+            scheduleStreamSnapshotPublish()
 
         case .duplicate:
             break
@@ -431,5 +443,53 @@ extension WorkspaceCoordinator {
             return name
         }
         return hostId
+    }
+
+    func publishSnapshot() {
+        scheduledPublishTask?.cancel()
+        scheduledPublishTask = nil
+        updatesContinuation.yield(snapshot())
+    }
+
+    /// 对高频流式/进场回放事件做 16ms 单帧微批合并，避免连闪数十次 UI 刷新。
+    func scheduleStreamSnapshotPublish() {
+        guard scheduledPublishTask == nil else { return }
+        scheduledPublishTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(16))
+            } catch {
+                return
+            }
+            await self?.flushScheduledSnapshotPublish()
+        }
+    }
+
+    private func flushScheduledSnapshotPublish() {
+        guard scheduledPublishTask != nil else { return }
+        scheduledPublishTask = nil
+        updatesContinuation.yield(snapshot())
+    }
+
+    private func finalizeStaleStreamingIfCaughtUp(for key: SessionKey, summary: SessionSummary) {
+        guard summary.state == .idle || summary.state == .closed || summary.state == .error,
+              summary.latestSeq > 0,
+              var stream = streamsByKey[key],
+              stream.lastAppliedSeq == summary.latestSeq
+        else { return }
+        var changed = false
+        for idx in stream.messages.indices {
+            let msg = stream.messages[idx]
+            if msg.isStreaming || msg.tools.contains(where: { $0.status == .running }) {
+                stream.messages[idx].finalizeStreaming()
+                changed = true
+            }
+        }
+        if changed {
+            streamsByKey[key] = stream
+        }
+    }
+
+    func expirePendingReply(messageId: String, action: String) {
+        failPendingReply(messageId: messageId, error: WorkspaceCoordinatorError.requestTimedOut(action: action))
     }
 }

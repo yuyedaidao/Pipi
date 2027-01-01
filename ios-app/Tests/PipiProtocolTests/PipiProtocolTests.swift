@@ -33,7 +33,7 @@ private func locateProtocolFile(_ relativePath: String) throws -> URL {
 
 @Suite("PipiProtocol 黄金向量与 Schema 对齐测试")
 struct PipiProtocolTests {
-    @Test("枚举与 envelope.schema.json 的 33 个消息类型 100% 一致")
+    @Test("枚举与 envelope.schema.json 的 36 个消息类型 100% 一致")
     func messageTypesMatchEnvelopeSchema() throws {
         let schemaURL = try locateProtocolFile("schemas/envelope.schema.json")
         let data = try Data(contentsOf: schemaURL)
@@ -201,7 +201,7 @@ struct PipiProtocolTests {
             try verifySessionSnapshotPayload(env)
             return
         }
-        if try verifySessionPayload(env) {
+        if try verifySessionPayload(env) || verifyComposerPayload(env) {
             return
         }
         try verifyReviewAndErrorPayload(env)
@@ -235,6 +235,34 @@ struct PipiProtocolTests {
         case .sessionUpdated:
             let typed = try assertRoundTrip(env, as: SessionSummary.self)
             #expect(typed.state == .waitingReview)
+        case .sessionRename:
+            let typed = try assertRoundTrip(env, as: SessionRenamePayload.self)
+            #expect(typed.title == "重构消息列表")
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func verifyComposerPayload(_ env: InnerEnvelope) throws -> Bool {
+        switch env.type {
+        case .sessionGetCapabilities:
+            let typed = try assertRoundTrip(env, as: JSONValue.self)
+            #expect(typed.objectValue != nil)
+        case .sessionSetModel:
+            let typed = try assertRoundTrip(env, as: SessionSetModelPayload.self)
+            #expect(typed.provider == "anthropic")
+            #expect(typed.modelId == "claude-sonnet-4-5")
+        case .sessionSetThinkingLevel:
+            let typed = try assertRoundTrip(env, as: SessionSetThinkingLevelPayload.self)
+            #expect(typed.level == "high")
+        case .sessionCompact:
+            let typed = try assertRoundTrip(env, as: SessionCompactPayload.self)
+            #expect(typed.customInstructions == "保留架构决策与测试结论")
+        case .sessionSearchFiles:
+            let typed = try assertRoundTrip(env, as: SessionSearchFilesPayload.self)
+            #expect(typed.query == "Composer")
+            #expect(typed.limit == 50)
         default:
             return false
         }
@@ -294,6 +322,21 @@ struct PipiProtocolTests {
             #expect(resp.entries.first?.isGitRepo == true)
             let reEncoded = try JSONEncoder().encode(resp)
             let reDecoded = try JSONDecoder().decode(FsListDirResponse.self, from: reEncoded)
+            #expect(reDecoded == resp)
+        } else if data.objectValue?["models"] != nil {
+            let resp = try JSONDecoder().decode(SessionCapabilitiesResponse.self, from: rawData)
+            #expect(resp.currentModelId == "claude-sonnet-4-5")
+            #expect(resp.models.count == 1)
+            #expect(resp.commands.count == 2)
+            let reEncoded = try JSONEncoder().encode(resp)
+            let reDecoded = try JSONDecoder().decode(SessionCapabilitiesResponse.self, from: reEncoded)
+            #expect(reDecoded == resp)
+        } else if data.objectValue?["query"] != nil {
+            let resp = try JSONDecoder().decode(SessionSearchFilesResponse.self, from: rawData)
+            #expect(resp.query == "Composer")
+            #expect(resp.files.count == 1)
+            let reEncoded = try JSONEncoder().encode(resp)
+            let reDecoded = try JSONDecoder().decode(SessionSearchFilesResponse.self, from: reEncoded)
             #expect(reDecoded == resp)
         } else {
             let snap = try JSONDecoder().decode(DiffReviewSnapshot.self, from: rawData)

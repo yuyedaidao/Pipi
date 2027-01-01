@@ -12,6 +12,9 @@ extension ChatMessageItem {
                 isStreaming: true
             )
         } else {
+            if case .tool = blocks.last {
+                closeRunningToolCalls()
+            }
             closeStreamingThinkingBlocks()
             let blockId = "\(id)_th_\(nextBlockCounter)"
             nextBlockCounter += 1
@@ -24,10 +27,18 @@ extension ChatMessageItem {
     /// 追加正文增量（合并到末尾正文块并仅局部重解析该块 GFM Markdown）。
     public mutating func appendText(_ delta: String) {
         guard !delta.isEmpty else { return }
+        if case .tool = blocks.last {
+            closeRunningToolCalls()
+        }
         closeStreamingThinkingBlocks()
-        if case let .text(blockId, rawText, _) = blocks.last {
+        if case let .text(blockId, rawText, prevBlocks) = blocks.last {
             let updated = rawText + delta
-            let parsed = ChatMarkdownParser.parse(updated, idPrefix: blockId)
+            let parsed = ChatMarkdownParser.parseIncremental(
+                previousText: rawText,
+                previousBlocks: prevBlocks,
+                newText: updated,
+                idPrefix: blockId
+            )
             blocks[blocks.count - 1] = .text(id: blockId, rawText: updated, markdownBlocks: parsed)
         } else {
             let blockId = "\(id)_tx_\(nextBlockCounter)"
@@ -85,11 +96,52 @@ extension ChatMessageItem {
         return true
     }
 
-    /// 结束当前消息的流式态（含全部未闭合思考块）。
+    /// 结束当前消息的流式态（含全部未闭合思考块与残留运行中工具调用）。
     public mutating func finalizeStreaming() {
         closeStreamingThinkingBlocks()
+        closeRunningToolCalls()
         isStreaming = false
         renderEntries = Self.buildRenderEntries(from: blocks)
+    }
+
+    /// 将跨页先抵达的孤儿 `tool_output` / `tool_end` 精确回填到对应工具块。
+    mutating func reconcileDeferredTools(
+        _ deferred: inout [String: DeferredToolCompletion],
+        maxOutputChars: Int = 65_536
+    ) {
+        guard !deferred.isEmpty else { return }
+        var changed = false
+        for idx in blocks.indices {
+            guard case var .tool(call) = blocks[idx],
+                  let entry = deferred.removeValue(forKey: call.id)
+            else {
+                continue
+            }
+            if !entry.output.isEmpty, call.output.count < maxOutputChars {
+                let remaining = maxOutputChars - call.output.count
+                if entry.output.count <= remaining {
+                    call.output.append(entry.output)
+                } else {
+                    call.output.append(String(entry.output.prefix(remaining)))
+                    call.output.append("\n…（输出过长已截断）")
+                }
+            }
+            if entry.hasEnded {
+                call.status = entry.succeeded ? .succeeded : .failed
+                if let durationMs = entry.durationMs {
+                    call.durationMs = durationMs
+                }
+                if let preview = entry.preview, !preview.isEmpty {
+                    call.preview = preview
+                }
+            }
+            blocks[idx] = .tool(call)
+            changed = true
+        }
+        if changed {
+            syncToolsSummary()
+            renderEntries = Self.buildRenderEntries(from: blocks)
+        }
     }
 
     /// 跨页向上加载时，将更早同 turn 助手消息的 `blocks` 安全前置到本消息之前，并保留原首块 ID 稳定。
@@ -100,7 +152,25 @@ extension ChatMessageItem {
         Self.mergeAdjacentBoundaryBlock(prefix: &prefix, current: &current)
         let dedupedPrefix = Self.deduplicateOverlappingTools(prefix: prefix, current: &current)
         blocks = dedupedPrefix + current
+        if !isStreaming {
+            closeStreamingThinkingBlocks()
+            closeRunningToolCalls()
+        }
         rebuildDerivedState()
+    }
+
+    private mutating func closeRunningToolCalls() {
+        var changed = false
+        for idx in blocks.indices {
+            if case var .tool(call) = blocks[idx], call.status == .running {
+                call.status = .succeeded
+                blocks[idx] = .tool(call)
+                changed = true
+            }
+        }
+        if changed {
+            syncToolsSummary()
+        }
     }
 
     func closeStreamingThinkingBlocksMutating(_ items: inout [ChatMessageBlock]) {
@@ -229,7 +299,7 @@ extension ChatMessageItem {
             if pendingTools.count == 1, let only = pendingTools.first {
                 entries.append(.singleTool(only))
             } else if let first = pendingTools.first {
-                entries.append(.toolGroup(id: "tg_\(first.id)", tools: pendingTools))
+                entries.append(.toolGroup(id: "tool_\(first.id)", tools: pendingTools))
             }
             pendingTools.removeAll(keepingCapacity: true)
         }

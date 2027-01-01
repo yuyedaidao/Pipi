@@ -9,6 +9,7 @@ extension SessionStreamReducer {
         fallbackTimestampMs: Int64,
         to state: inout SessionStreamState
     ) {
+        let wasEmpty = state.messages.isEmpty && state.earliestLoadedSeq == 0 && state.lastAppliedSeq == 0
         let upperBound = state.earliestLoadedSeq
         let sorted = page.events.sorted { $0.seq < $1.seq }
         var seenSeqs = Set<UInt64>()
@@ -27,17 +28,22 @@ extension SessionStreamReducer {
                 let eventTimestampMs = event.timestampMs ?? fallbackTimestampMs
                 reduceEventKind(payload: event, dict: dict, timestampMs: eventTimestampMs, to: &olderState)
             }
+            for idx in olderState.messages.indices {
+                olderState.messages[idx].reconcileDeferredTools(&state.deferredToolsById)
+            }
+            mergeDeferredTools(from: olderState.deferredToolsById, into: &state.deferredToolsById)
             let didModify = mergePrependedMessages(olderState.messages, into: &state)
-            if didModify {
+            if !wasEmpty, didModify {
                 state.prependGeneration &+= 1
             }
 
             if let firstSeq = filtered.first?.seq {
+                let pageEarliest = page.earliestSeq > 0 ? min(page.earliestSeq, firstSeq) : firstSeq
                 state.earliestLoadedSeq = state.earliestLoadedSeq == 0
-                    ? firstSeq
-                    : min(state.earliestLoadedSeq, firstSeq)
+                    ? pageEarliest
+                    : min(state.earliestLoadedSeq, pageEarliest)
             }
-            if state.lastAppliedSeq == 0, let lastSeq = filtered.last?.seq {
+            if let lastSeq = filtered.last?.seq, lastSeq > state.lastAppliedSeq {
                 state.lastAppliedSeq = lastSeq
             }
         } else if page.earliestSeq > 0 {
@@ -75,7 +81,9 @@ extension SessionStreamReducer {
             state.messages[0] = merged
             toInsert.removeLast()
             didModify = true
-        } else if let lastIdx = toInsert.indices.last, toInsert[lastIdx].role == .assistant {
+        } else if !state.messages.isEmpty,
+                  let lastIdx = toInsert.indices.last,
+                  toInsert[lastIdx].role == .assistant {
             toInsert[lastIdx].finalizeStreaming()
         }
 
@@ -84,6 +92,30 @@ extension SessionStreamReducer {
             didModify = true
         }
         return didModify
+    }
+
+    private static func mergeDeferredTools(
+        from older: [String: DeferredToolCompletion],
+        into current: inout [String: DeferredToolCompletion]
+    ) {
+        for (toolId, oldEntry) in older {
+            if var existing = current[toolId] {
+                if !oldEntry.output.isEmpty {
+                    existing.output = existing.output.isEmpty
+                        ? oldEntry.output
+                        : oldEntry.output + existing.output
+                }
+                if !existing.hasEnded, oldEntry.hasEnded {
+                    existing.hasEnded = true
+                    existing.succeeded = oldEntry.succeeded
+                }
+                existing.durationMs = existing.durationMs ?? oldEntry.durationMs
+                existing.preview = existing.preview ?? oldEntry.preview
+                current[toolId] = existing
+            } else {
+                current[toolId] = oldEntry
+            }
+        }
     }
 
     private static func areTurnIdsCompatible(_ lhs: String?, _ rhs: String?) -> Bool {

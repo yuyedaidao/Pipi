@@ -197,6 +197,7 @@ public struct WorkspaceSessionItem: Sendable, Equatable, Identifiable {
     public let hostName: String
     public let summary: SessionSummary
     public let lastSnippet: String?
+    public let firstUserPromptTitle: String?
     public let hasPendingReview: Bool
     public let hasPendingUIRequest: Bool
 
@@ -205,6 +206,7 @@ public struct WorkspaceSessionItem: Sendable, Equatable, Identifiable {
         hostName: String,
         summary: SessionSummary,
         lastSnippet: String? = nil,
+        firstUserPromptTitle: String? = nil,
         hasPendingReview: Bool = false,
         hasPendingUIRequest: Bool = false
     ) {
@@ -212,8 +214,26 @@ public struct WorkspaceSessionItem: Sendable, Equatable, Identifiable {
         self.hostName = hostName
         self.summary = summary
         self.lastSnippet = lastSnippet
+        self.firstUserPromptTitle = firstUserPromptTitle
         self.hasPendingReview = hasPendingReview
         self.hasPendingUIRequest = hasPendingUIRequest
+    }
+
+    /// 统一解析会话列表行标题：显式/派生标题 > 内存流首条用户提问（兼容旧版宿主机）> 空会话占位（绝不重复项目名）。
+    public func displayTitle(isScratchpadGroup: Bool) -> String {
+        let title = summary.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let project = summary.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDefaultTitle = title.isEmpty
+            || (!project.isEmpty && title == project)
+            || (isScratchpadGroup && (title == "Scratchpad" || title == "随手聊" || title == "随手聊会话"))
+        if !isDefaultTitle {
+            return title
+        }
+        if let firstPrompt = firstUserPromptTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !firstPrompt.isEmpty {
+            return firstPrompt
+        }
+        return isScratchpadGroup ? "随手聊会话" : "新会话"
     }
 }
 
@@ -304,11 +324,13 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
             let hostName = hostNameById[key.hostId] ?? capabilitiesByHostId[key.hostId]?.hostName ?? key.hostId
             let stream = streamsByKey[key]
             let snippet = stream?.latestPreviewSnippet
+            let firstPromptTitle = stream?.firstUserTitleSnippet
             return WorkspaceSessionItem(
                 hostId: key.hostId,
                 hostName: hostName,
                 summary: summary,
                 lastSnippet: snippet,
+                firstUserPromptTitle: firstPromptTitle,
                 hasPendingReview: summary.pendingReviewId != nil || reviewSessionKeys.contains(key),
                 hasPendingUIRequest: summary.pendingUIRequestId != nil || uiSessionKeys.contains(key)
             )

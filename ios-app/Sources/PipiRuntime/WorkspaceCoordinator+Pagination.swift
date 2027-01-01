@@ -61,7 +61,7 @@ extension WorkspaceCoordinator {
     /// 向上分页拉取指定会话更早的历史标准化事件（M2-03 `session.get_events` → `session.events_page`）。
     ///
     /// 并发调用安全：同一会话正在加载时自动忽略重复请求；等待回包后重新读取 `streamsByKey[key]` 避免覆盖期间抵达的实时流事件。
-    public func loadOlderEvents(for key: SessionKey, limit: Int = 50) async throws {
+    public func loadOlderEvents(for key: SessionKey, limit: Int = 500) async throws {
         var state = streamsByKey[key] ?? SessionStreamState(key: key, isAttached: attachedSessionKey == key)
         guard !state.isLoadingHistory else { return }
         if state.earliestLoadedSeq == 1 {
@@ -101,6 +101,42 @@ extension WorkspaceCoordinator {
             publishSnapshot()
             Self.logger.debug("loadOlderEvents failed for \(key.sessionId, privacy: .private)")
             throw error
+        }
+    }
+
+    /// 重命名指定会话（同时支持活跃会话与宿主机 SQLite 历史会话），确认后同步本地快照与离线缓存。
+    public func renameSession(_ key: SessionKey, title: String) async throws {
+        let collapsed = title
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let normalized = String(collapsed.prefix(120)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else {
+            throw WorkspaceCoordinatorError.emptySessionTitle
+        }
+
+        let envelope = try InnerEnvelope.make(
+            type: .sessionRename,
+            sessionId: key.sessionId,
+            payload: SessionRenamePayload(title: normalized)
+        )
+
+        do {
+            _ = try await sendAndAwaitReply(
+                hostId: key.hostId,
+                envelope: envelope,
+                action: "重命名会话"
+            )
+        } catch let WorkspaceCoordinatorError.protocolError(_, message)
+            where message.localizedCaseInsensitiveContains("unsupported message type") {
+            throw WorkspaceCoordinatorError.unsupportedHostFeature("当前宿主机 pipid 版本较旧，升级后即可重命名会话。")
+        }
+
+        if let current = sessionsByKey[key], current.title != normalized {
+            let updated = current.withTitle(normalized)
+            sessionsByKey[key] = updated
+            await sessionCacheStore.upsertSession(updated, for: key.hostId)
+            publishSnapshot()
         }
     }
 

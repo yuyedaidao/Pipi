@@ -4,40 +4,6 @@ import PipiNetwork
 import PipiProtocol
 import PipiStorage
 
-/// 工作台运行时错误（强类型映射协议错误码与本地校验失败）。
-public enum WorkspaceCoordinatorError: Error, Sendable, Equatable, LocalizedError {
-    case hostDisconnected(hostId: String)
-    case rootNotAllowed(cwd: String)
-    case requestTimedOut(action: String)
-    case invalidAck(String)
-    case protocolError(code: PipiErrorCode, message: String)
-    case uiRequestExpired
-    case emptyMessage
-
-    public var errorDescription: String? {
-        switch self {
-        case .hostDisconnected:
-            return PipiErrorCode.hostOffline.localizedRecoveryHint
-        case .rootNotAllowed:
-            return PipiErrorCode.cwdNotAllowed.localizedRecoveryHint
-        case let .requestTimedOut(action):
-            return "\(action)超时，请检查宿主机连接状态后重试。"
-        case let .invalidAck(detail):
-            return "宿主机返回格式异常：\(detail)"
-        case let .protocolError(code, message):
-            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                return code.localizedRecoveryHint
-            }
-            return "\(code.localizedRecoveryHint)（\(trimmed)）"
-        case .uiRequestExpired:
-            return PipiErrorCode.uiRequestExpired.localizedRecoveryHint
-        case .emptyMessage:
-            return "请输入指令内容。"
-        }
-    }
-}
-
 /// 跨主机工作台与流式会话协调器（Swift 6 `actor`，零 UI 依赖，100% 单元测试覆盖）。
 ///
 /// 职责边界：
@@ -70,7 +36,7 @@ public actor WorkspaceCoordinator {
     let attachSettleTimeout: Duration
     let nowProvider: @Sendable () -> Int64
 
-    private let updatesContinuation: AsyncStream<WorkspaceSnapshot>.Continuation
+    let updatesContinuation: AsyncStream<WorkspaceSnapshot>.Continuation
     private var coalescerConsumerTask: Task<Void, Never>?
 
     var transportsByHostId: [String: any RemoteTransport] = [:]
@@ -88,6 +54,7 @@ public actor WorkspaceCoordinator {
     var lastGapResyncSeqByKey: [SessionKey: UInt64] = [:]
     var pendingAttachReplyIds: [String: SessionKey] = [:]
     var attachSettleTasks: [SessionKey: Task<Void, Never>] = [:]
+    var scheduledPublishTask: Task<Void, Never>?
 
     public init(
         coalescer: DeltaCoalescer = DeltaCoalescer(interval: .milliseconds(33)),
@@ -144,6 +111,9 @@ public actor WorkspaceCoordinator {
         }
         attachSettleTasks.removeAll()
         pendingAttachReplyIds.removeAll()
+        if scheduledPublishTask != nil {
+            publishSnapshot()
+        }
         failAllConnectionWaiters()
         updatesContinuation.finish()
     }
@@ -223,8 +193,8 @@ public actor WorkspaceCoordinator {
             capabilitiesByHostId: capabilitiesByHostId,
             sessionsByKey: sessionsByKey,
             hostNameById: hostNameById,
-            pendingReviews: Array(reviewsByCompositeId.values),
-            pendingUIRequests: Array(uiRequestsByCompositeId.values),
+            pendingReviews: reviewsByCompositeId.values.sorted { $0.id < $1.id },
+            pendingUIRequests: uiRequestsByCompositeId.values.sorted { $0.id < $1.id },
             streamsByKey: streamsByKey,
             attachedSessionKey: attachedSessionKey,
             lastClosedReview: lastClosedReview
@@ -305,9 +275,15 @@ public actor WorkspaceCoordinator {
         return key
     }
 
-    /// 订阅指定会话实时流；如已订阅其他会话则先执行退订。
+    /// 订阅指定会话实时流；如已订阅同一会话且无序号缺口则直接复用（避免子页返回闪屏），否则先退订旧会话。
     public func attachSession(_ key: SessionKey) async {
         start()
+        if attachedSessionKey == key,
+           let existing = streamsByKey[key],
+           existing.isAttached,
+           !existing.hasSeqGap {
+            return
+        }
         if let current = attachedSessionKey, current != key {
             await detachSession(current)
         }
@@ -483,13 +459,5 @@ extension WorkspaceCoordinator {
         for messageId in matchingIds {
             failPendingReply(messageId: messageId, error: error)
         }
-    }
-
-    func expirePendingReply(messageId: String, action: String) {
-        failPendingReply(messageId: messageId, error: WorkspaceCoordinatorError.requestTimedOut(action: action))
-    }
-
-    func publishSnapshot() {
-        updatesContinuation.yield(snapshot())
     }
 }

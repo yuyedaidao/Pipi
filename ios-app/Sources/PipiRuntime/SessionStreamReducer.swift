@@ -100,7 +100,7 @@ public enum SessionStreamReducer {
             applyUserMessage(dict: dict, payload: payload, timestampMs: timestampMs, to: &state)
         case "turn_start":
             state.turnBoundary = payload.seq
-            _ = ensureStreamingAssistantIndex(in: &state, seq: payload.seq, turnId: payload.turnId, timestampMs: timestampMs)
+            finalizeStreamingAssistant(in: &state)
         case "thinking_delta":
             applyDelta(dict["delta"]?.stringValue, isThinking: true, payload: payload, timestampMs: timestampMs, to: &state)
         case "text_delta":
@@ -290,17 +290,14 @@ public enum SessionStreamReducer {
         guard !chunk.isEmpty else { return }
         for msgIdx in state.messages.indices.reversed() {
             let updated = state.messages[msgIdx].updateTool(toolId: toolId) { tool in
-                if tool.output.count < maxToolOutputCharacters {
-                    let remaining = maxToolOutputCharacters - tool.output.count
-                    if chunk.count <= remaining {
-                        tool.output.append(chunk)
-                    } else {
-                        tool.output.append(String(chunk.prefix(remaining)))
-                        tool.output.append("\n…（输出过长已截断）")
-                    }
-                }
+                appendBoundedToolOutput(&tool.output, chunk: chunk)
             }
             if updated { return }
+        }
+        if !toolId.isEmpty {
+            var deferred = state.deferredToolsById[toolId] ?? DeferredToolCompletion()
+            appendBoundedToolOutput(&deferred.output, chunk: chunk)
+            state.deferredToolsById[toolId] = deferred
         }
     }
 
@@ -320,6 +317,29 @@ public enum SessionStreamReducer {
                 }
             }
             if updated { return }
+        }
+        if !toolId.isEmpty {
+            var deferred = state.deferredToolsById[toolId] ?? DeferredToolCompletion()
+            deferred.hasEnded = true
+            deferred.succeeded = succeeded
+            if let durationMs {
+                deferred.durationMs = durationMs
+            }
+            if let preview, !preview.isEmpty {
+                deferred.preview = preview
+            }
+            state.deferredToolsById[toolId] = deferred
+        }
+    }
+
+    private static func appendBoundedToolOutput(_ output: inout String, chunk: String) {
+        guard output.count < maxToolOutputCharacters else { return }
+        let remaining = maxToolOutputCharacters - output.count
+        if chunk.count <= remaining {
+            output.append(chunk)
+        } else {
+            output.append(String(chunk.prefix(remaining)))
+            output.append("\n…（输出过长已截断）")
         }
     }
 

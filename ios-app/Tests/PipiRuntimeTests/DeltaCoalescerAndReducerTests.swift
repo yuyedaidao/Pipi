@@ -233,4 +233,121 @@ struct DeltaCoalescerAndReducerTests {
         #expect(lastTool.id == "c3")
         #expect(msg.copyableResponseText == "开始排查。\n\n## 完成\n\n一切正常。")
     }
+
+    @Test("turn_start 不创建空消息，连续工具 1->2 步保持稳定 tool_<firstId> 身份")
+    func turnStartNoEmptyMessageAndStableToolRunIdentity() throws {
+        let key = SessionKey(hostId: "host-1", sessionId: "sess-stable")
+        var state = SessionStreamState(key: key)
+
+        let turnStart = SessionEventPayload(seq: 1, kind: "turn_start", turnId: "t1", data: .object([:]))
+        SessionStreamReducer.applyEvent(turnStart, timestampMs: 1000, to: &state)
+        #expect(state.turnBoundary == 1)
+        #expect(state.messages.isEmpty)
+
+        let tool1 = SessionEventPayload(
+            seq: 2, kind: "tool_start", turnId: "t1",
+            data: .object(["toolCallId": .string("call_A"), "name": .string("read"), "summary": .string("a.swift")])
+        )
+        SessionStreamReducer.applyEvent(tool1, timestampMs: 1002, to: &state)
+        #expect(state.messages.count == 1)
+        let idAfterOne = try #require(state.messages[0].renderEntries.first?.id)
+        #expect(idAfterOne == "tool_call_A")
+
+        let tool2 = SessionEventPayload(
+            seq: 3, kind: "tool_start", turnId: "t1",
+            data: .object(["toolCallId": .string("call_B"), "name": .string("bash"), "summary": .string("swift test")])
+        )
+        SessionStreamReducer.applyEvent(tool2, timestampMs: 1003, to: &state)
+        let idAfterTwo = try #require(state.messages[0].renderEntries.first?.id)
+        #expect(idAfterTwo == "tool_call_A")
+        if case let .toolGroup(_, tools) = state.messages[0].renderEntries[0] {
+            #expect(tools.map(\.id) == ["call_A", "call_B"])
+        } else {
+            Issue.record("预期 2 个连续工具合并为 toolGroup")
+        }
+    }
+
+    @Test("跨分页拆分的 tool_start / tool_end 精确回填耗时与状态，孤儿运行中工具自动收口")
+    func crossPageSplitToolReconciliationAndOrphanFinalization() throws {
+        let key = SessionKey(hostId: "host-split", sessionId: "sess-split")
+        var state = SessionStreamState(key: key)
+
+        let tailEvents: [SessionEventPayload] = [
+            SessionEventPayload(
+                seq: 10, kind: "tool_output", turnId: "t1",
+                data: .object(["toolCallId": .string("split_1"), "chunk": .string("line2\n")])
+            ),
+            SessionEventPayload(
+                seq: 11, kind: "tool_end", turnId: "t1",
+                data: .object([
+                    "toolCallId": .string("split_1"),
+                    "ok": .bool(true),
+                    "durationMs": .int(424),
+                    "preview": .string("done"),
+                ])
+            ),
+            SessionEventPayload(
+                seq: 12, kind: "text_delta", turnId: "t1",
+                data: .object(["delta": .string("全部完成")])
+            ),
+            SessionEventPayload(
+                seq: 13, kind: "turn_end", turnId: "t1",
+                data: .object(["stopReason": .string("end_turn")])
+            ),
+        ]
+        for event in tailEvents {
+            SessionStreamReducer.applyEvent(event, timestampMs: Int64(1000 + event.seq), to: &state)
+        }
+
+        let olderPage = SessionEventsPagePayload(
+            events: [
+                SessionEventPayload(
+                    seq: 7, kind: "tool_start", turnId: "t1",
+                    data: .object(["toolCallId": .string("orphan_0"), "name": .string("bash"), "summary": .string("which pi")])
+                ),
+                SessionEventPayload(
+                    seq: 8, kind: "tool_start", turnId: "t1",
+                    data: .object(["toolCallId": .string("split_1"), "name": .string("bash"), "summary": .string("ls ~/.pi")])
+                ),
+                SessionEventPayload(
+                    seq: 9, kind: "tool_output", turnId: "t1",
+                    data: .object(["toolCallId": .string("split_1"), "chunk": .string("line1\n")])
+                ),
+            ],
+            hasMore: false,
+            earliestSeq: 7
+        )
+        SessionStreamReducer.prependHistoryPage(olderPage, fallbackTimestampMs: 900, to: &state)
+
+        let assistant = try #require(state.messages.first)
+        #expect(!assistant.isStreaming)
+        #expect(assistant.tools.count == 2)
+        #expect(assistant.tools[0].id == "orphan_0")
+        #expect(assistant.tools[0].status == .succeeded)
+        #expect(assistant.tools[1].id == "split_1")
+        #expect(assistant.tools[1].status == .succeeded)
+        #expect(assistant.tools[1].durationMs == 424)
+        #expect(assistant.tools[1].preview == "done")
+        #expect(assistant.tools[1].output == "line1\nline2\n")
+
+        var liveState = SessionStreamState(key: key)
+        SessionStreamReducer.applyEvent(
+            SessionEventPayload(
+                seq: 1, kind: "tool_start", turnId: "t2",
+                data: .object(["toolCallId": .string("live_orphan"), "name": .string("bash"), "summary": .string("echo hi")])
+            ),
+            timestampMs: 2001,
+            to: &liveState
+        )
+        #expect(liveState.messages.first?.tools.first?.status == .running)
+        SessionStreamReducer.applyEvent(
+            SessionEventPayload(
+                seq: 2, kind: "thinking_delta", turnId: "t2",
+                data: .object(["delta": .string("分析结果")])
+            ),
+            timestampMs: 2002,
+            to: &liveState
+        )
+        #expect(liveState.messages.first?.tools.first?.status == .succeeded)
+    }
 }

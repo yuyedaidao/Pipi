@@ -75,6 +75,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
     public var notifyPlanReview: Bool
     public var notifyUIRequest: Bool
     public var notifyTaskDone: Bool
+    public var recentModelKeys: [String]
+    public var recentSlashCommands: [String]
 
     public init(
         appearance: AppearancePreference = .system,
@@ -88,7 +90,9 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         appLockEnabled: Bool = false,
         notifyPlanReview: Bool = true,
         notifyUIRequest: Bool = true,
-        notifyTaskDone: Bool = true
+        notifyTaskDone: Bool = true,
+        recentModelKeys: [String] = [],
+        recentSlashCommands: [String] = []
     ) {
         self.appearance = appearance
         self.wrapCodeLines = wrapCodeLines
@@ -102,6 +106,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         self.notifyPlanReview = notifyPlanReview
         self.notifyUIRequest = notifyUIRequest
         self.notifyTaskDone = notifyTaskDone
+        self.recentModelKeys = recentModelKeys
+        self.recentSlashCommands = recentSlashCommands
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -117,6 +123,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         case notifyPlanReview
         case notifyUIRequest
         case notifyTaskDone
+        case recentModelKeys
+        case recentSlashCommands
     }
 
     public init(from decoder: any Decoder) throws {
@@ -136,6 +144,8 @@ public struct AppPreferences: Sendable, Codable, Equatable {
         notifyPlanReview = try container.decodeIfPresent(Bool.self, forKey: .notifyPlanReview) ?? true
         notifyUIRequest = try container.decodeIfPresent(Bool.self, forKey: .notifyUIRequest) ?? true
         notifyTaskDone = try container.decodeIfPresent(Bool.self, forKey: .notifyTaskDone) ?? true
+        recentModelKeys = try container.decodeIfPresent([String].self, forKey: .recentModelKeys) ?? []
+        recentSlashCommands = try container.decodeIfPresent([String].self, forKey: .recentSlashCommands) ?? []
     }
 }
 

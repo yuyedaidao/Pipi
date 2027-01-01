@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PipiCrypto
 import PipiProtocol
 import PipiStorage
@@ -139,8 +140,16 @@ public actor URLSessionWebSocketConnection: WebSocketConnection {
     }
 
     public func sendPing() async throws {
+        // CFNetwork 在断网/取消与 Pong 竞态时可能二次回调 pongReceiveHandler，必须单次唤醒防 CheckedContinuation 崩溃。
+        let resumed = OSAllocatedUnfairLock(initialState: false)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             task.sendPing { error in
+                let shouldResume = resumed.withLock { alreadyResumed -> Bool in
+                    if alreadyResumed { return false }
+                    alreadyResumed = true
+                    return true
+                }
+                guard shouldResume else { return }
                 if let error {
                     continuation.resume(throwing: error)
                 } else {

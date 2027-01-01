@@ -209,10 +209,43 @@ struct WorkspaceGroupingAndFileSystemTests {
         #expect((await cacheStore.loadAll())[hostA] == nil)
     }
 
+    @Test("WorkspaceSessionItem.displayTitle 杜绝重复项目名并按显式标题 > 首条提问 > 新会话回退")
+    func sessionDisplayTitleResolution() {
+        let explicit = WorkspaceSessionItem(
+            hostId: "h1",
+            hostName: "Mac",
+            summary: makeSummary(id: "s1", cwd: "/work/AIWork", project: "AIWork", title: "开始修改界面", updatedAt: 100)
+        )
+        #expect(explicit.displayTitle(isScratchpadGroup: false) == "开始修改界面")
+
+        let legacyWithStream = WorkspaceSessionItem(
+            hostId: "h1",
+            hostName: "Mac",
+            summary: makeSummary(id: "s2", cwd: "/work/AIWork", project: "AIWork", title: "AIWork", updatedAt: 100),
+            firstUserPromptTitle: "排查底部遮挡"
+        )
+        #expect(legacyWithStream.displayTitle(isScratchpadGroup: false) == "排查底部遮挡")
+
+        let emptyProject = WorkspaceSessionItem(
+            hostId: "h1",
+            hostName: "Mac",
+            summary: makeSummary(id: "s3", cwd: "/work/AIWork", project: "AIWork", title: "AIWork", updatedAt: 100)
+        )
+        #expect(emptyProject.displayTitle(isScratchpadGroup: false) == "新会话")
+
+        let emptyScratchpad = WorkspaceSessionItem(
+            hostId: "h1",
+            hostName: "Mac",
+            summary: makeSummary(id: "s4", cwd: "/tmp/sp", project: "Scratchpad", title: "Scratchpad", isScratchpad: true, updatedAt: 100)
+        )
+        #expect(emptyScratchpad.displayTitle(isScratchpadGroup: true) == "随手聊会话")
+    }
+
     private func makeSummary(
         id: String,
         cwd: String,
         project: String,
+        title: String? = nil,
         state: SessionState = .idle,
         isScratchpad: Bool = false,
         resumable: Bool = false,
@@ -226,7 +259,7 @@ struct WorkspaceGroupingAndFileSystemTests {
             cwd: cwd,
             worktreePath: nil,
             projectName: project,
-            title: "Title \(id)",
+            title: title ?? "Title \(id)",
             state: state,
             latestSeq: 1,
             pendingReviewId: nil,

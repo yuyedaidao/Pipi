@@ -226,6 +226,29 @@ public struct ChatMessageItem: Sendable, Equatable, Identifiable {
     }
 }
 
+/// 跨分页边界先于 `tool_start` 抵达的孤儿 `tool_output` / `tool_end` 缓存（供向上分页回填精确状态与耗时）。
+public struct DeferredToolCompletion: Sendable, Equatable {
+    public var output: String
+    public var hasEnded: Bool
+    public var succeeded: Bool
+    public var durationMs: Int?
+    public var preview: String?
+
+    public init(
+        output: String = "",
+        hasEnded: Bool = false,
+        succeeded: Bool = true,
+        durationMs: Int? = nil,
+        preview: String? = nil
+    ) {
+        self.output = output
+        self.hasEnded = hasEnded
+        self.succeeded = succeeded
+        self.durationMs = durationMs
+        self.preview = preview
+    }
+}
+
 /// 单个 `(hostId, sessionId)` 的流式对话状态。
 public struct SessionStreamState: Sendable, Equatable {
     public let key: SessionKey
@@ -246,6 +269,8 @@ public struct SessionStreamState: Sendable, Equatable {
     public var hasCompletedInitialSync: Bool
     /// 每次向上分页实际前置或合入历史内容时自增，用于稳定触发滚动锚点保位。
     public var prependGeneration: UInt64
+    /// 跨分页边界先抵达的孤儿工具输出/结束记录，等待更早分页中的 `tool_start` 合并回填。
+    var deferredToolsById: [String: DeferredToolCompletion] = [:]
 
     public init(
         key: SessionKey,
@@ -291,6 +316,49 @@ public struct SessionStreamState: Sendable, Equatable {
             if !trimmedThinking.isEmpty {
                 return String(trimmedThinking.prefix(120))
             }
+        }
+        return nil
+    }
+
+    /// 提取首条有效用户提问的单行清洗标题（供未升级旧版宿主机时的客户端兜底标题展示）。
+    public var firstUserTitleSnippet: String? {
+        for message in messages {
+            guard case .user = message.role else { continue }
+            if let derived = Self.deriveTitleSnippet(from: message.text) {
+                return derived
+            }
+        }
+        return nil
+    }
+
+    private static func deriveTitleSnippet(from raw: String) -> String? {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: true) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("```") || line.hasPrefix("~~~") {
+                continue
+            }
+            while line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("- ") || line.hasPrefix("* ") {
+                if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                    line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                } else {
+                    line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            if line.hasPrefix("/"), let spaceIdx = line.firstIndex(where: \.isWhitespace) {
+                let rest = line[spaceIdx...].trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty {
+                    line = rest
+                }
+            }
+            let collapsed = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !collapsed.isEmpty else { continue }
+            if collapsed.count <= 48 {
+                return collapsed
+            }
+            return String(collapsed.prefix(48)).trimmingCharacters(in: .whitespaces) + "…"
         }
         return nil
     }

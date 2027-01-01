@@ -147,4 +147,45 @@ struct ChatMarkdownTests {
         let capped = CodeSyntaxHighlighter.highlight(huge, language: "swift")
         #expect(capped == [CodeToken(text: huge, kind: .plain)])
     }
+
+    @Test("parseIncremental 精确复用前序块并与完整 parse 输出一致，预解析 AttributedString 非空")
+    func incrementalParsingMatchesFullParseAndReusesPrefix() {
+        let chunks = [
+            "第一段说明 `code`。\n\n",
+            "## 小节标题\n正文内容第一行\n",
+            "正文内容第二行\n\n",
+            "```swift\nlet a = 1\n",
+            "let b = 2\n```\n\n",
+            "收尾总结。",
+        ]
+        var acc = ""
+        var incBlocks: [ChatMarkdownBlock] = []
+        for chunk in chunks {
+            let prev = acc
+            acc += chunk
+            incBlocks = ChatMarkdownParser.parseIncremental(
+                previousText: prev,
+                previousBlocks: incBlocks,
+                newText: acc,
+                idPrefix: "inc"
+            )
+            let fullBlocks = ChatMarkdownParser.parse(acc, idPrefix: "inc")
+            #expect(incBlocks == fullBlocks)
+        }
+
+        // 验证预解析 AttributedString 均已填充，UI body 无需重解析
+        #expect(incBlocks.first?.attributed != nil)
+        #expect(incBlocks.last?.attributed != nil)
+
+        // 半截围栏起始符应直接识别为 codeBlock，避免段落→代码块跳闪
+        let partialFence = "前言\n\n```sw"
+        let partialBlocks = ChatMarkdownParser.parse(partialFence, idPrefix: "fence")
+        #expect(partialBlocks.count == 2)
+        if case let .codeBlock(lang, code, _) = partialBlocks[1].kind {
+            #expect(lang == "sw")
+            #expect(code.isEmpty)
+        } else {
+            Issue.record("预期半截围栏起始符预判为 codeBlock，实际为: \(partialBlocks[1].kind)")
+        }
+    }
 }

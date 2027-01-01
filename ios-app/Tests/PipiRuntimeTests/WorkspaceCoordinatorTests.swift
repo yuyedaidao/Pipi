@@ -7,7 +7,7 @@ import PipiStorage
 import Testing
 
 /// 测试专用可控 `RemoteTransport`，记录全部出站信封、活跃会话登记状态，并支持可编程失败注入。
-private actor MockRemoteTransport: RemoteTransport {
+actor MockRemoteTransport: RemoteTransport {
     nonisolated let events: AsyncStream<TransportEvent>
     private let continuation: AsyncStream<TransportEvent>.Continuation
 

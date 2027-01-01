@@ -8,14 +8,16 @@ public enum MarkdownTableAlignment: Sendable, Equatable {
     case none
 }
 
-/// GFM 表格单元格（同时保留纯文本与行内 Markdown）。
+/// GFM 表格单元格（同时保留纯文本、行内 Markdown 与预解析 `AttributedString`）。
 public struct MarkdownTableCell: Sendable, Equatable {
     public let text: String
     public let markdown: String
+    public let attributed: AttributedString
 
     public init(text: String, markdown: String) {
         self.text = text
         self.markdown = markdown
+        attributed = ChatMarkdownParser.parseInlineAttributed(markdown.isEmpty ? text : markdown)
     }
 }
 
@@ -76,9 +78,12 @@ public struct ChatMarkdownBlock: Sendable, Equatable, Identifiable {
 
     public let id: String
     public let kind: Kind
+    /// 对行内 Markdown 块（heading / paragraph / blockquote）在后台预解析的 `AttributedString`。
+    public let attributed: AttributedString?
 
-    public init(id: String, kind: Kind) {
+    public init(id: String, kind: Kind, attributed: AttributedString? = nil) {
         self.id = id
         self.kind = kind
+        self.attributed = attributed
     }
 }

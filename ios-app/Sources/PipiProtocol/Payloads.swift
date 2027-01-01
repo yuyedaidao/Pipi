@@ -304,6 +304,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
     public let title: String
     public let state: SessionState
     public let model: String?
+    public let modelProvider: String?
     public let thinkingLevel: String?
     public let usage: UsageSummary?
     public let latestSeq: UInt64
@@ -325,6 +326,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         title: String,
         state: SessionState,
         model: String? = nil,
+        modelProvider: String? = nil,
         thinkingLevel: String? = nil,
         usage: UsageSummary? = nil,
         latestSeq: UInt64,
@@ -345,6 +347,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         self.title = title
         self.state = state
         self.model = model
+        self.modelProvider = modelProvider
         self.thinkingLevel = thinkingLevel
         self.usage = usage
         self.latestSeq = latestSeq
@@ -358,7 +361,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case sessionId, provider, source, mode, cwd, worktreePath, projectName
-        case title, state, model, thinkingLevel, usage, latestSeq
+        case title, state, model, modelProvider, thinkingLevel, usage, latestSeq
         case pendingReviewId, pendingUIRequestId, gitStatus, isScratchpad, resumable, updatedAt
     }
 
@@ -374,6 +377,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         title = try container.decode(String.self, forKey: .title)
         state = try container.decode(SessionState.self, forKey: .state)
         model = try container.decodeIfPresent(String.self, forKey: .model)
+        modelProvider = try container.decodeIfPresent(String.self, forKey: .modelProvider)
         thinkingLevel = try container.decodeIfPresent(String.self, forKey: .thinkingLevel)
         usage = try container.decodeIfPresent(UsageSummary.self, forKey: .usage)
         latestSeq = try container.decode(UInt64.self, forKey: .latestSeq)
@@ -397,6 +401,7 @@ public struct SessionSummary: Sendable, Codable, Equatable, Identifiable {
         try container.encode(title, forKey: .title)
         try container.encode(state, forKey: .state)
         try container.encodeIfPresent(model, forKey: .model)
+        try container.encodeIfPresent(modelProvider, forKey: .modelProvider)
         try container.encodeIfPresent(thinkingLevel, forKey: .thinkingLevel)
         try container.encodeIfPresent(usage, forKey: .usage)
         try container.encode(latestSeq, forKey: .latestSeq)
