@@ -10,6 +10,8 @@ import pipiBridgeExtension, {
   BRIDGE_SECRET_HEADER,
   PipiBridgeClient,
   computeClientSessionKey,
+  deriveTitleFromPrompt,
+  extractSessionTitle,
   type BridgeCommandFrame,
   type BridgeRegisteredFrame,
   type PiExtensionAPI,
@@ -404,5 +406,207 @@ describe("PipiBridgeClient & pi-extension (M2-02)", () => {
     client.stop();
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("syncs terminal prompts, mid-turn steers, !bash commands, deduplicates remote echoes, and backfills latestSeq=0 history once", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pipi-ext-sync-"));
+    const secretPath = path.join(tmpDir, "bridge.secret");
+    const secret = "sync-secret-abcdef0123456789";
+    fs.writeFileSync(secretPath, `${secret}\n`, { mode: 0o600 });
+
+    const sessionFile = path.join(tmpDir, "history.jsonl");
+    const historyLines = [
+      JSON.stringify({
+        type: "message",
+        timestamp: 1000,
+        message: { role: "user", content: [{ type: "text", text: "previous question" }] },
+      }),
+      JSON.stringify({
+        type: "message",
+        timestamp: 1050,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "checking" },
+            { type: "toolCall", id: "h_tc_1", name: "read", arguments: { path: "README.md" } },
+            { type: "text", text: "previous answer" },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        timestamp: 1060,
+        message: { role: "toolResult", toolCallId: "h_tc_1", isError: false, content: [{ type: "text", text: "# Pipi" }] },
+      }),
+      JSON.stringify({
+        type: "message",
+        timestamp: 1100,
+        message: { role: "bashExecution", command: "git status", output: "clean", exitCode: 0 },
+      }),
+    ];
+    fs.writeFileSync(sessionFile, `${historyLines.join("\n")}\n`, "utf8");
+
+    const srv = new MockBridgeServer(secret);
+    const port = await srv.listen(0);
+
+    const handlers = new Map<string, (ev: Record<string, unknown>, ctx: PiExtensionContext) => unknown>();
+    const fakePi: PiExtensionAPI = {
+      on(event, handler) {
+        handlers.set(event, handler);
+      },
+      async sendUserMessage(content, options) {
+        // Simulate real Pi lifecycle for mobile-sent messages:
+        // prompt fires before_agent_start -> agent_start -> message_start -> message_end (even with cloned msg);
+        // steer/followUp fires message_start -> message_end.
+        if (!options?.deliverAs) {
+          await handlers.get("before_agent_start")?.({ prompt: content }, fakeCtx);
+          await handlers.get("agent_start")?.({}, fakeCtx);
+          await new Promise((r) => setTimeout(r, 170));
+        }
+        const echoedMsg = { role: "user", content: [{ type: "text", text: content }] };
+        await handlers.get("message_start")?.({ message: echoedMsg }, fakeCtx);
+        await handlers.get("message_end")?.({ message: { ...echoedMsg } }, fakeCtx);
+      },
+    };
+    const fakeCtx: PiExtensionContext = {
+      cwd: tmpDir,
+      sessionManager: {
+        getSessionId: () => "sess_sync",
+        getSessionFile: () => sessionFile,
+      },
+      isIdle: () => true,
+    };
+
+    pipiBridgeExtension(fakePi, {
+      url: `ws://127.0.0.1:${port}/v1/bridge/ws`,
+      secretPath,
+      initialBackoffMs: 30,
+      maxBackoffMs: 80,
+    });
+
+    await handlers.get("session_start")?.({}, fakeCtx);
+    // Expect backfill events on first registration (latestSeq === 0).
+    await waitUntil(
+      () => srv.receivedFrames.filter((f) => f.type === "bridge.event").length >= 10,
+      2000,
+    );
+    const backfillKinds = srv.receivedFrames
+      .filter((f) => f.type === "bridge.event")
+      .map((f) => f.kind);
+    assert.deepEqual(backfillKinds, [
+      "user_message",
+      "thinking_delta",
+      "tool_start",
+      "tool_end",
+      "text_delta",
+      "turn_end",
+      "user_message",
+      "tool_start",
+      "tool_end",
+      "turn_end",
+    ]);
+
+    srv.receivedFrames.length = 0;
+
+    // 1. Live terminal prompt via input -> before_agent_start -> (slow hook >150ms) -> agent_start -> message_start.
+    await handlers.get("input")?.({ source: "interactive", text: "from terminal" }, fakeCtx);
+    await handlers.get("before_agent_start")?.({ prompt: "from terminal" }, fakeCtx);
+    await handlers.get("agent_start")?.({}, fakeCtx);
+    await new Promise((r) => setTimeout(r, 170));
+    const termUserMsg = { role: "user", content: "from terminal" };
+    await handlers.get("message_start")?.({ message: termUserMsg }, fakeCtx);
+    await handlers.get("message_end")?.({ message: { ...termUserMsg } }, fakeCtx);
+
+    // 2. Mid-turn terminal steer (even with identical text as the prompt must still sync once!).
+    const steerMsg = { role: "user", content: "from terminal" };
+    await handlers.get("message_start")?.({ message: steerMsg }, fakeCtx);
+    await handlers.get("message_end")?.({ message: { ...steerMsg } }, fakeCtx);
+
+    // 3. End turn + standalone !shell command.
+    await handlers.get("agent_end")?.({ stopReason: "end_turn" }, fakeCtx);
+    const bashMsg = { role: "bashExecution", command: "ls -la", output: "README.md", exitCode: 0 };
+    await handlers.get("message_end")?.({ message: bashMsg }, fakeCtx);
+
+    // 4. Remote mobile prompt (fires before_agent_start + delayed message_start + message_end)
+    // and remote steer must NOT emit any duplicate user_message echoes!
+    srv.sendCommand({ type: "bridge.command", action: "prompt", text: "from mobile" });
+    await new Promise((r) => setTimeout(r, 240));
+    srv.sendCommand({ type: "bridge.command", action: "steer", text: "from mobile" });
+    await new Promise((r) => setTimeout(r, 100));
+    await handlers.get("agent_end")?.({ stopReason: "end_turn" }, fakeCtx);
+    await new Promise((r) => setTimeout(r, 60));
+
+    const liveEvents = srv.receivedFrames.filter((f) => f.type === "bridge.event");
+    assert.deepEqual(
+      liveEvents.map((f) => f.kind),
+      [
+        "user_message",
+        "turn_start",
+        "user_message",
+        "turn_end",
+        "user_message",
+        "tool_start",
+        "tool_end",
+        "turn_end",
+        "turn_start",
+        "turn_end",
+      ],
+    );
+    const userMessages = liveEvents.filter((f) => f.kind === "user_message");
+    assert.deepEqual(
+      userMessages.map((f) => ({
+        text: (f.data as Record<string, unknown>).text,
+        delivery: (f.data as Record<string, unknown>).delivery,
+      })),
+      [
+        { text: "from terminal", delivery: "prompt" },
+        { text: "from terminal", delivery: "steer" },
+        { text: "`!ls -la`", delivery: "prompt" },
+      ],
+    );
+
+    // 5. Simulate disconnect & reconnect (server returns latestSeq = 3) -> MUST NOT backfill again.
+    srv.receivedFrames.length = 0;
+    for (const sock of srv.activeSockets) {
+      sock.destroy();
+    }
+    await waitUntil(() => srv.receivedFrames.some((f) => f.type === "bridge.register"), 2000);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(srv.receivedFrames.filter((f) => f.type === "bridge.event").length, 0);
+
+    await handlers.get("session_shutdown")?.({}, fakeCtx);
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("extracts explicit sessionName > session_info > first user message and omits basename(cwd)", () => {
+    assert.equal(deriveTitleFromPrompt("/plan 修复会话列表标题\n第二行"), "修复会话列表标题");
+    assert.equal(deriveTitleFromPrompt("/status"), "/status");
+    assert.equal(deriveTitleFromPrompt("```ts\n# 清理项目名占位\n"), "清理项目名占位");
+    assert.equal(deriveTitleFromPrompt("   \n\t "), "");
+
+    assert.equal(
+      extractSessionTitle({
+        sessionName: "架构评审",
+        entries: [{ type: "message", message: { role: "user", content: "第一句" } }],
+      }),
+      "架构评审",
+    );
+    assert.equal(
+      extractSessionTitle({
+        entries: [
+          { type: "message", message: { role: "user", content: "排查底部遮挡" } },
+          { type: "session_info", name: "自定义标题" },
+        ],
+      }),
+      "自定义标题",
+    );
+    assert.equal(
+      extractSessionTitle({
+        entries: [{ type: "message", message: { role: "user", content: [{ type: "text", text: "背首古诗" }] } }],
+      }),
+      "背首古诗",
+    );
+    assert.equal(extractSessionTitle({ entries: [] }), undefined);
   });
 });

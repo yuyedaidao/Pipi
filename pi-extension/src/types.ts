@@ -7,14 +7,36 @@
 export interface PiSessionManagerLike {
   getSessionFile?: () => string | null | undefined;
   getSessionId?: () => string | null | undefined;
+  getSessionName?: () => string | null | undefined;
   getCwd?: () => string | null | undefined;
+  getBranch?: () => unknown[];
+  getEntries?: () => unknown[];
 }
 
 export interface PiModelLike {
   provider?: string;
   id?: string;
   name?: string;
+  reasoning?: boolean;
   contextWindow?: number;
+  thinkingLevelMap?: Record<string, unknown>;
+}
+
+export interface PiModelRegistryLike {
+  getAvailable?: () => PiModelLike[];
+  find?: (provider: string, modelId: string) => PiModelLike | undefined;
+}
+
+export interface PiSlashCommandInfo {
+  name: string;
+  description?: string;
+  source?: string;
+}
+
+export interface PiCompactOptions {
+  customInstructions?: string;
+  onComplete?: () => void;
+  onError?: (err: unknown) => void;
 }
 
 export interface PiDialogOptions {
@@ -63,14 +85,17 @@ export interface PiExtensionContext {
   hasUI?: boolean;
   ui?: PiUIContextLike;
   model?: PiModelLike | null;
+  modelRegistry?: PiModelRegistryLike;
   thinkingLevel?: string;
   sessionManager?: PiSessionManagerLike;
   abort?: () => void | Promise<void>;
+  compact?: (options?: PiCompactOptions) => void | Promise<void>;
   isIdle?: () => boolean;
 }
 
 export interface PiSendUserMessageOptions {
   deliverAs?: "steer" | "followUp";
+  expandPromptTemplates?: boolean;
 }
 
 export interface PiCommandContext extends PiExtensionContext {
@@ -102,6 +127,10 @@ export interface PiExtensionAPI {
     options?: PiSendUserMessageOptions,
   ) => void | Promise<void>;
   registerCommand?: (name: string, definition: PiCommandDefinition) => void;
+  setModel?: (model: PiModelLike) => Promise<boolean> | boolean;
+  getThinkingLevel?: () => string | undefined;
+  setThinkingLevel?: (level: string) => void;
+  getCommands?: () => PiSlashCommandInfo[];
 }
 
 export interface BridgeUsageSummary {
@@ -118,6 +147,7 @@ export interface BridgeRegisterFrame {
   title?: string;
   mode?: "normal" | "plan_only";
   model?: string;
+  modelProvider?: string;
   thinkingLevel?: string;
   state?: "idle" | "running" | "waiting_review" | "waiting_ui" | "error";
   sessionFile?: string;
@@ -152,6 +182,7 @@ export interface BridgeEventFrame {
     title?: string;
     state?: string;
     model?: string;
+    modelProvider?: string;
     thinkingLevel?: string;
     usage?: BridgeUsageSummary;
   };
@@ -197,12 +228,30 @@ export interface BridgeUIResponse {
 
 export interface BridgeCommandFrame {
   type: "bridge.command";
-  action: "prompt" | "steer" | "follow_up" | "abort" | "ui_response" | "set_model" | "set_thinking_level" | "compact";
+  requestId?: string;
+  action:
+    | "prompt"
+    | "steer"
+    | "follow_up"
+    | "abort"
+    | "ui_response"
+    | "get_capabilities"
+    | "set_model"
+    | "set_thinking_level"
+    | "compact";
   text?: string;
   uiResponse?: BridgeUIResponse;
   provider?: string;
   modelId?: string;
   level?: string;
+}
+
+export interface BridgeCommandResultFrame {
+  type: "bridge.command_result";
+  requestId: string;
+  ok: boolean;
+  error?: string;
+  data?: Record<string, unknown>;
 }
 
 export interface BridgeErrorFrame {

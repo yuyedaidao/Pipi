@@ -29,7 +29,11 @@ interface CustomStepProjection {
   request: BridgeUIRequest;
   mode: "input" | "hotkey" | "list" | "confirm";
   selectedIndex: number;
-  screenSignature: string;
+}
+
+interface ResponseTarget {
+  targetIndex: number;
+  hotkeyChar: string | null;
 }
 
 /**
@@ -296,11 +300,55 @@ export class PiUIBridge {
       }
     };
 
-    const publishStep = () => {
+    const scheduleTimer = (fn: () => void) => {
+      if (followUpTimer) {
+        clearTimeout(followUpTimer);
+      }
+      followUpTimer = setTimeout(() => {
+        followUpTimer = null;
+        if (settled || !activeComponent) {
+          return;
+        }
+        fn();
+      }, STEP_SETTLE_DELAY_MS);
+    };
+
+    const sendEnterAndSettle = (
+      comp: PiCustomComponentLike,
+      proj: CustomStepProjection,
+      target: ResponseTarget,
+      allowHotkeyFallback: boolean,
+    ) => {
+      safeHandleInput(comp, "\r");
+      scheduleTimer(() => {
+        if (!activeComponent) {
+          return;
+        }
+        const afterEnter = projectCustomComponent(activeComponent, fallbackTitle);
+        if (!afterEnter) {
+          return;
+        }
+        if (!isSameSelectionStep(proj, afterEnter)) {
+          publishStep(afterEnter);
+          return;
+        }
+        if (allowHotkeyFallback && target.hotkeyChar && afterEnter.selectedIndex === target.targetIndex) {
+          // Component kept cursor on target but ignored Enter (strict double-press hotkey).
+          safeHandleInput(activeComponent, target.hotkeyChar);
+          scheduleTimer(() => {
+            publishStep();
+          });
+          return;
+        }
+        publishStep(afterEnter);
+      });
+    };
+
+    const publishStep = (precomputed?: CustomStepProjection) => {
       if (settled || !activeComponent) {
         return;
       }
-      const nextProj = projectCustomComponent(activeComponent, fallbackTitle);
+      const nextProj = precomputed ?? projectCustomComponent(activeComponent, fallbackTitle);
       if (!nextProj) {
         return;
       }
@@ -316,30 +364,77 @@ export class PiUIBridge {
           this.pending.delete(reqId);
           activeProjection = null;
 
-          applyRemoteResponseToComponent(activeComponent, proj, resp);
+          const target = resolveResponseTarget(proj, resp);
+          applyRemoteResponseToComponent(activeComponent, proj, resp, fallbackTitle);
 
-          // Check whether `done()` was triggered; if not, either confirm double-press
-          // or project the newly rendered step (multi-step custom dialogs).
-          followUpTimer = setTimeout(() => {
-            followUpTimer = null;
-            if (settled || !activeComponent) {
+          // Check whether `done()` was triggered; if not, distinguish same-step arming/selection
+          // (where desktop only moved ▶ or armed the choice) from genuine multi-step transitions.
+          scheduleTimer(() => {
+            if (!activeComponent) {
               return;
             }
-            const afterSig = renderScreenSignature(activeComponent);
-            if (afterSig === proj.screenSignature && proj.mode === "hotkey" && !resp.cancelled) {
-              // Component likely armed the hotkey (doublePressToConfirm); send Enter once.
-              safeHandleInput(activeComponent, "\r");
-              followUpTimer = setTimeout(() => {
-                followUpTimer = null;
-                if (!settled && activeComponent) {
-                  publishStep();
-                }
-              }, STEP_SETTLE_DELAY_MS);
+            const afterProj = projectCustomComponent(activeComponent, fallbackTitle);
+            if (!afterProj) {
               return;
             }
-            // Screen changed to a new step (e.g., text reason input, next question, save confirm).
-            publishStep();
-          }, STEP_SETTLE_DELAY_MS);
+
+            if (resp.cancelled || !isSameSelectionStep(proj, afterProj) || target.targetIndex < 0) {
+              publishStep(afterProj);
+              return;
+            }
+
+            if (proj.mode === "hotkey") {
+              if (afterProj.selectedIndex === target.targetIndex) {
+                // Desktop cursor is verified on the exact chosen option: confirm with Enter.
+                sendEnterAndSettle(activeComponent, proj, target, true);
+                return;
+              }
+
+              // Cursor did NOT move to targetIndex. Never send blind Enter (could confirm default item).
+              // First retry the hotkey once for components that arm invisibly without moving ▶.
+              if (target.hotkeyChar) {
+                safeHandleInput(activeComponent, target.hotkeyChar);
+                scheduleTimer(() => {
+                  if (!activeComponent) {
+                    return;
+                  }
+                  const afterRepeat = projectCustomComponent(activeComponent, fallbackTitle);
+                  if (!afterRepeat) {
+                    return;
+                  }
+                  if (!isSameSelectionStep(proj, afterRepeat)) {
+                    publishStep(afterRepeat);
+                    return;
+                  }
+                  if (afterRepeat.selectedIndex === target.targetIndex) {
+                    sendEnterAndSettle(activeComponent, proj, target, false);
+                    return;
+                  }
+                  // Hotkey had no effect: try arrow navigation and confirm ONLY if cursor lands on target.
+                  navigateListCursor(activeComponent, afterRepeat.selectedIndex, target.targetIndex);
+                  const afterNav = projectCustomComponent(activeComponent, fallbackTitle);
+                  if (
+                    afterNav &&
+                    isSameSelectionStep(proj, afterNav) &&
+                    afterNav.selectedIndex === target.targetIndex
+                  ) {
+                    sendEnterAndSettle(activeComponent, proj, target, false);
+                    return;
+                  }
+                  publishStep(afterNav ?? undefined);
+                });
+                return;
+              }
+            }
+
+            if (proj.mode === "list" && afterProj.selectedIndex === target.targetIndex) {
+              // List component accepted selection on first Enter and requires a second Enter to confirm.
+              sendEnterAndSettle(activeComponent, proj, target, false);
+              return;
+            }
+
+            publishStep(afterProj);
+          });
         },
       });
 
@@ -402,7 +497,6 @@ export function projectCustomComponent(
 
   const hasInputCursor = rawLines.some((line) => line.includes(PI_TUI_CURSOR_MARKER));
   const cleanLines = rawLines.map((line) => stripAnsi(line).replace(/\s+$/, ""));
-  const screenSignature = cleanLines.join("\n").trim();
 
   // Identify key-hint footer lines (e.g. "↑/↓ move · enter confirm · esc deny").
   let hasEnterEscHint = false;
@@ -442,7 +536,6 @@ export function projectCustomComponent(
       },
       mode: "input",
       selectedIndex: 0,
-      screenSignature,
     };
   }
 
@@ -482,7 +575,6 @@ export function projectCustomComponent(
       },
       mode: "hotkey",
       selectedIndex: hotkeySelectedIdx,
-      screenSignature,
     };
   }
 
@@ -521,7 +613,6 @@ export function projectCustomComponent(
       },
       mode: "list",
       selectedIndex: numberedSelectedIdx,
-      screenSignature,
     };
   }
 
@@ -566,7 +657,6 @@ export function projectCustomComponent(
         },
         mode: "list",
         selectedIndex,
-        screenSignature,
       };
     }
   }
@@ -584,17 +674,130 @@ export function projectCustomComponent(
       },
       mode: "confirm",
       selectedIndex: 0,
-      screenSignature,
     };
   }
 
   return null;
 }
 
+function isSameSelectionStep(
+  before: CustomStepProjection,
+  after: CustomStepProjection,
+): boolean {
+  if (before.mode !== after.mode) {
+    return false;
+  }
+  if (before.mode !== "hotkey" && before.mode !== "list") {
+    return false;
+  }
+  if (before.request.title !== after.request.title) {
+    return false;
+  }
+  const beforeOpts = before.request.options ?? [];
+  const afterOpts = after.request.options ?? [];
+  if (beforeOpts.length < 2 || beforeOpts.length !== afterOpts.length) {
+    return false;
+  }
+  for (let i = 0; i < beforeOpts.length; i++) {
+    if (beforeOpts[i].id !== afterOpts[i].id) {
+      return false;
+    }
+    const a = beforeOpts[i].label.trim();
+    const b = afterOpts[i].label.trim();
+    if (a !== b && !b.startsWith(a) && !a.startsWith(b)) {
+      return false;
+    }
+  }
+  return areBodiesEquivalentForSameStep(before.request.message, after.request.message);
+}
+
+function areBodiesEquivalentForSameStep(
+  beforeMsg: string | undefined,
+  afterMsg: string | undefined,
+): boolean {
+  const beforeLines = normalizeBodyLines(beforeMsg);
+  const afterLines = normalizeBodyLines(afterMsg);
+
+  if (
+    beforeLines.length === afterLines.length &&
+    beforeLines.every((line, i) => line === afterLines[i])
+  ) {
+    return true;
+  }
+
+  // Allow transient armed/status lines appended or inserted while all original
+  // context lines (e.g. "tool : bash", "command : ...") remain intact in order.
+  if (beforeLines.length > 0 && afterLines.length > beforeLines.length) {
+    let idx = 0;
+    for (const line of afterLines) {
+      if (line === beforeLines[idx]) {
+        idx += 1;
+        if (idx === beforeLines.length) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function normalizeBodyLines(raw: string | undefined): string[] {
+  if (!raw) {
+    return [];
+  }
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !isArmedHintLine(line));
+}
+
+function isArmedHintLine(trimmed: string): boolean {
+  if (isKeyHintLine(trimmed)) {
+    return true;
+  }
+  return /^(?:press|hit)\b.+\b(?:again|confirm|enter)\b/i.test(trimmed);
+}
+
+function resolveResponseTarget(
+  proj: CustomStepProjection,
+  resp: BridgeUIResponse,
+): ResponseTarget {
+  const raw = typeof resp.value === "string" ? resp.value : "";
+  const optionCount = proj.request.options?.length ?? 0;
+
+  if (proj.mode === "hotkey") {
+    const hotkeyChar = raw.startsWith("key:") && raw.length > 4 ? raw.slice(4) : null;
+    const targetIndex = proj.request.options?.findIndex((opt) => opt.id === raw) ?? -1;
+    return { targetIndex, hotkeyChar };
+  }
+
+  if (proj.mode === "list") {
+    const parsed = raw.startsWith("idx:") ? Number.parseInt(raw.slice(4), 10) : Number.NaN;
+    const targetIndex = !Number.isNaN(parsed) && parsed >= 0 && parsed < optionCount ? parsed : -1;
+    return { targetIndex, hotkeyChar: null };
+  }
+
+  return { targetIndex: -1, hotkeyChar: null };
+}
+
+function navigateListCursor(
+  component: PiCustomComponentLike,
+  fromIndex: number,
+  toIndex: number,
+): void {
+  const delta = toIndex - fromIndex;
+  const stepKey = delta >= 0 ? "\x1b[B" : "\x1b[A";
+  for (let i = 0; i < Math.abs(delta); i++) {
+    safeHandleInput(component, stepKey);
+  }
+}
+
 function applyRemoteResponseToComponent(
   component: PiCustomComponentLike,
   proj: CustomStepProjection,
   resp: BridgeUIResponse,
+  fallbackTitle: string,
 ): void {
   if (resp.cancelled) {
     safeHandleInput(component, "\x1b");
@@ -632,11 +835,12 @@ function applyRemoteResponseToComponent(
         safeHandleInput(component, "\x1b");
         return;
       }
-      const delta = targetIdx - proj.selectedIndex;
-      const stepKey = delta >= 0 ? "\x1b[B" : "\x1b[A";
-      for (let i = 0; i < Math.abs(delta); i++) {
-        safeHandleInput(component, stepKey);
-      }
+      const liveProj = projectCustomComponent(component, fallbackTitle);
+      const currentIdx =
+        liveProj && isSameSelectionStep(proj, liveProj)
+          ? liveProj.selectedIndex
+          : proj.selectedIndex;
+      navigateListCursor(component, currentIdx, targetIdx);
       safeHandleInput(component, "\r");
     }
   }
@@ -647,18 +851,6 @@ function safeHandleInput(component: PiCustomComponentLike, data: string): void {
     component.handleInput?.(data);
   } catch {
     // Keep terminal Pi resilient against component-side input errors.
-  }
-}
-
-function renderScreenSignature(component: PiCustomComponentLike): string {
-  try {
-    return component
-      .render(CUSTOM_RENDER_WIDTH)
-      .map((line) => stripAnsi(line).replace(/\s+$/, ""))
-      .join("\n")
-      .trim();
-  } catch {
-    return "";
   }
 }
 

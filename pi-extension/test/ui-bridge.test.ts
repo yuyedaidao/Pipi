@@ -304,4 +304,355 @@ describe("PiUIBridge generic ctx.ui interception", () => {
     });
     assert.equal(await confirmFooterPromise, true);
   });
+
+  it("auto-confirms cursor-moving hotkey dialogs (with armed hints) in a single mobile submission", async () => {
+    const { requests, sink } = createFakeSink();
+    const bridge = new PiUIBridge(sink);
+
+    const ui: PiUIContextLike = {
+      custom<T>(factory: Parameters<NonNullable<PiUIContextLike["custom"]>>[0]) {
+        return new Promise<T>((resolve) => {
+          void Promise.resolve(factory({}, {}, {}, (res) => resolve(res as T)));
+        });
+      },
+    };
+    bridge.install(ui);
+
+    // 1. Non-default option: first hotkey moves ▶ to (s) and displays an armed hint; Enter confirms.
+    let selected = 0;
+    let armedHint = "";
+    const options = [
+      { key: "y", label: "Yes" },
+      { key: "s", label: 'Yes, allow reads to "/Users/wyq/.pi/agent/*" for this session' },
+      { key: "n", label: "No" },
+      { key: "r", label: "No, provide reason" },
+    ];
+    const nonDefaultPromise = ui.custom!<string>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          const lines = [
+            "Permission Required",
+            "tool              : bash",
+            "command           : cat ~/.pi/agent/settings.json",
+            "",
+            ...options.map((opt, i) => `${selected === i ? "▶" : " "} (${opt.key}) ${opt.label}`),
+          ];
+          if (armedHint) {
+            lines.push(armedHint);
+          }
+          lines.push("↑/↓ move · enter confirm · esc deny");
+          return lines;
+        },
+        handleInput(data: string) {
+          const hit = options.findIndex((o) => o.key === data);
+          if (hit !== -1) {
+            selected = hit;
+            armedHint = `Press ${data} or Enter again to confirm`;
+            return;
+          }
+          if (data === "\r") {
+            done(options[selected].key);
+          }
+        },
+      }),
+      { overlay: false, blocked: { kind: "permission", message: "Permission Required" } },
+    );
+
+    await waitUntil(() => requests.length === 1);
+    bridge.handleRemoteResponse({
+      requestId: requests[0].requestId,
+      cancelled: false,
+      value: "key:s",
+    });
+    assert.equal(await nonDefaultPromise, "s");
+    assert.equal(requests.length, 1);
+
+    // 2. Default option (y): cursor stays on 0, but armed hint changes render output.
+    selected = 0;
+    armedHint = "";
+    const defaultOptPromise = ui.custom!<string>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          const lines = [
+            "Permission Required",
+            "tool : bash",
+            ...options.map((opt, i) => `${selected === i ? "▶" : " "} (${opt.key}) ${opt.label}`),
+          ];
+          if (armedHint) {
+            lines.push(armedHint);
+          }
+          lines.push("↑/↓ move · enter confirm · esc deny");
+          return lines;
+        },
+        handleInput(data: string) {
+          if (data === "y" && !armedHint) {
+            armedHint = "已选中 (y)，再次按 y 或回车确认";
+            return;
+          }
+          if (data === "\r") {
+            done(options[selected].key);
+          }
+        },
+      }),
+      { overlay: false, blocked: { kind: "permission", message: "Permission Required" } },
+    );
+
+    await waitUntil(() => requests.length === 2);
+    bridge.handleRemoteResponse({
+      requestId: requests[1].requestId,
+      cancelled: false,
+      value: "key:y",
+    });
+    assert.equal(await defaultOptPromise, "y");
+    assert.equal(requests.length, 2);
+
+    // 3. Strict double-press hotkey component (moves ▶ on first press, ignores Enter, confirms on 2nd hotkey).
+    selected = 0;
+    let pressCount = 0;
+    const strictDoublePressPromise = ui.custom!<string>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          return [
+            "Permission Required",
+            "tool : bash",
+            ...options.map((opt, i) => `${selected === i ? "▶" : " "} (${opt.key}) ${opt.label}`),
+            "↑/↓ move · enter confirm · esc deny",
+          ];
+        },
+        handleInput(data: string) {
+          if (data === "s") {
+            selected = 1;
+            pressCount += 1;
+            if (pressCount >= 2) {
+              done("s-double");
+            }
+          }
+          // Intentionally ignores "\r".
+        },
+      }),
+      { overlay: false, blocked: { kind: "permission", message: "Permission Required" } },
+    );
+
+    await waitUntil(() => requests.length === 3);
+    bridge.handleRemoteResponse({
+      requestId: requests[2].requestId,
+      cancelled: false,
+      value: "key:s",
+    });
+    assert.equal(await strictDoublePressPromise, "s-double");
+    assert.equal(requests.length, 3);
+  });
+
+  it("never blind-confirms the default option when hotkeys are ignored, and supports multi-step & distinct-step transitions", async () => {
+    const { requests, sink } = createFakeSink();
+    const bridge = new PiUIBridge(sink);
+
+    const ui: PiUIContextLike = {
+      custom<T>(factory: Parameters<NonNullable<PiUIContextLike["custom"]>>[0]) {
+        return new Promise<T>((resolve) => {
+          void Promise.resolve(factory({}, {}, {}, (res) => resolve(res as T)));
+        });
+      },
+    };
+    bridge.install(ui);
+
+    // 1. Safety guard: component renders (y)/(n) labels but ignores hotkey chars and only accepts arrows + Enter.
+    // Choosing (n) MUST NOT blind-send Enter on (y); it must arrow-navigate to (n) and confirm (n).
+    let cursor = 0;
+    const arrowOnlyPromise = ui.custom!<string>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          return [
+            "Permission Required",
+            "tool : bash",
+            `${cursor === 0 ? "▶" : " "} (y) Yes`,
+            `${cursor === 1 ? "▶" : " "} (n) No`,
+            "↑/↓ move · enter confirm · esc deny",
+          ];
+        },
+        handleInput(data: string) {
+          if (data === "\x1b[B") cursor = Math.min(1, cursor + 1);
+          else if (data === "\x1b[A") cursor = Math.max(0, cursor - 1);
+          else if (data === "\r") done(cursor === 0 ? "approved" : "denied");
+        },
+      }),
+      { overlay: false, blocked: { kind: "permission", message: "Permission Required" } },
+    );
+
+    await waitUntil(() => requests.length === 1);
+    bridge.handleRemoteResponse({
+      requestId: requests[0].requestId,
+      cancelled: false,
+      value: "key:n",
+    });
+    assert.equal(await arrowOnlyPromise, "denied");
+    assert.equal(requests.length, 1);
+
+    // 2. Double-press hotkey that transitions into a genuine Step 2 (input) after Enter.
+    let step: "decision" | "reason" = "decision";
+    cursor = 0;
+    let reason = "";
+    const reasonFlowPromise = ui.custom!<{ decision: string; reason: string }>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          if (step === "decision") {
+            return [
+              "Permission Required",
+              "tool : bash",
+              `${cursor === 0 ? "▶" : " "} (y) Yes`,
+              `${cursor === 1 ? "▶" : " "} (r) No, provide reason`,
+              "↑/↓ move · enter confirm · esc deny",
+            ];
+          }
+          return [
+            "Permission Required",
+            "Reason for denial:",
+            `> ${reason}\x1b_pi:c\x07`,
+            "enter submit · esc back",
+          ];
+        },
+        handleInput(data: string) {
+          if (step === "decision") {
+            if (data === "r") {
+              cursor = 1; // first press only selects (r)
+            } else if (data === "\r" && cursor === 1) {
+              step = "reason";
+            }
+          } else if (data.startsWith("\x1b[200~")) {
+            reason += data.slice(6, -6);
+          } else if (data === "\r") {
+            done({ decision: "deny", reason });
+          }
+        },
+      }),
+      { overlay: false, blocked: { kind: "permission", message: "Permission Required" } },
+    );
+
+    await waitUntil(() => requests.length === 2);
+    bridge.handleRemoteResponse({
+      requestId: requests[1].requestId,
+      cancelled: false,
+      value: "key:r",
+    });
+    // Must jump directly to Step 2 (input) without re-sending Step 1!
+    await waitUntil(() => requests.length === 3);
+    assert.equal(requests[2].kind, "input");
+    bridge.handleRemoteResponse({
+      requestId: requests[2].requestId,
+      cancelled: false,
+      value: "too risky",
+    });
+    assert.deepEqual(await reasonFlowPromise, { decision: "deny", reason: "too risky" });
+    assert.equal(requests.length, 3);
+
+    // 3. Consecutive distinct questions with identical options [Yes, No] must NOT be auto-confirmed.
+    let qIdx = 0;
+    const answers: string[] = [];
+    const questions = ["Enable TypeScript?", "Enable ESLint?"];
+    const wizardPromise = ui.custom!<string[]>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          return [
+            "Setup Wizard",
+            questions[qIdx],
+            "▶ (y) Yes",
+            "  (n) No",
+            "↑/↓ move · enter confirm · esc cancel",
+          ];
+        },
+        handleInput(data: string) {
+          if (data === "y" || data === "n") {
+            answers.push(data);
+            if (qIdx === 0) {
+              qIdx = 1;
+            } else {
+              done([...answers]);
+            }
+          }
+        },
+      }),
+      { overlay: true, blocked: { kind: "question", message: "Setup Wizard" } },
+    );
+
+    await waitUntil(() => requests.length === 4);
+    assert.ok(requests[3].message?.includes("Enable TypeScript?"));
+    bridge.handleRemoteResponse({
+      requestId: requests[3].requestId,
+      cancelled: false,
+      value: "key:y",
+    });
+
+    await waitUntil(() => requests.length === 5);
+    assert.ok(requests[4].message?.includes("Enable ESLint?"));
+    bridge.handleRemoteResponse({
+      requestId: requests[4].requestId,
+      cancelled: false,
+      value: "key:n",
+    });
+    assert.deepEqual(await wizardPromise, ["y", "n"]);
+  });
+
+  it("reads live cursor index for list mode after terminal cursor drift and completes 2-stage list confirm", async () => {
+    const { requests, sink } = createFakeSink();
+    const bridge = new PiUIBridge(sink);
+
+    let compRef: PiCustomComponentLike | null = null;
+    const ui: PiUIContextLike = {
+      custom<T>(factory: Parameters<NonNullable<PiUIContextLike["custom"]>>[0]) {
+        return new Promise<T>((resolve) => {
+          void Promise.resolve(factory({}, {}, {}, (res) => resolve(res as T))).then((c) => {
+            compRef = c;
+          });
+        });
+      },
+    };
+    bridge.install(ui);
+
+    let cursor = 0;
+    let armedIdx: number | null = null;
+    const listPromise = ui.custom!<number>(
+      (_t, _th, _kb, done) => ({
+        render() {
+          return [
+            "Select deployment target",
+            `${cursor === 0 ? "▶" : " "} 1. Dev`,
+            `${cursor === 1 ? "▶" : " "} 2. Staging`,
+            `${cursor === 2 ? "▶" : " "} 3. Production`,
+            ...(armedIdx !== null ? ["Press enter again to confirm"] : []),
+            "↑/↓ move · enter confirm · esc cancel",
+          ];
+        },
+        handleInput(data: string) {
+          if (data === "\x1b[B") {
+            cursor = Math.min(2, cursor + 1);
+            armedIdx = null;
+          } else if (data === "\x1b[A") {
+            cursor = Math.max(0, cursor - 1);
+            armedIdx = null;
+          } else if (data === "\r") {
+            if (armedIdx === cursor) {
+              done(cursor);
+            } else {
+              armedIdx = cursor;
+            }
+          }
+        },
+      }),
+      { overlay: true, blocked: { kind: "question", message: "Select deployment target" } },
+    );
+
+    await waitUntil(() => requests.length === 1 && compRef !== null);
+    // Simulate terminal user nudging cursor down twice (to index 2) before phone answers index 1.
+    compRef!.handleInput!("\x1b[B");
+    compRef!.handleInput!("\x1b[B");
+
+    bridge.handleRemoteResponse({
+      requestId: requests[0].requestId,
+      cancelled: false,
+      value: "idx:1",
+    });
+
+    assert.equal(await listPromise, 1);
+    assert.equal(requests.length, 1);
+  });
 });

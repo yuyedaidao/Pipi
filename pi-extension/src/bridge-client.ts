@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type {
   BridgeCommandFrame,
+  BridgeCommandResultFrame,
   BridgeEventFrame,
   BridgePlannotatorClosedFrame,
   BridgePlannotatorOpenedFrame,
@@ -30,6 +31,7 @@ export interface BridgeSessionDescriptor {
   title?: string;
   mode?: "normal" | "plan_only";
   model?: string;
+  modelProvider?: string;
   thinkingLevel?: string;
   state?: "idle" | "running" | "waiting_review" | "waiting_ui" | "error";
   sessionFile?: string;
@@ -177,6 +179,7 @@ export class PipiBridgeClient {
           title: this.session.title,
           state: this.session.state,
           model: this.session.model,
+          modelProvider: this.session.modelProvider,
           thinkingLevel: this.session.thinkingLevel,
         },
       } satisfies BridgeEventFrame);
@@ -187,13 +190,16 @@ export class PipiBridgeClient {
     kind: string,
     data?: Record<string, unknown>,
     turnId?: string,
+    opts?: { ts?: number; preserveState?: boolean },
   ): boolean {
-    if (kind === "turn_start") {
-      this.session.state = "running";
-    } else if (kind === "turn_end") {
-      this.session.state = "idle";
-    } else if (kind === "agent_error") {
-      this.session.state = "error";
+    if (!opts?.preserveState) {
+      if (kind === "turn_start") {
+        this.session.state = "running";
+      } else if (kind === "turn_end") {
+        this.session.state = "idle";
+      } else if (kind === "agent_error") {
+        this.session.state = "error";
+      }
     }
     if (!this.isConnected()) {
       return false;
@@ -203,7 +209,7 @@ export class PipiBridgeClient {
       kind,
       turnId,
       data: data ?? {},
-      ts: Date.now(),
+      ts: opts?.ts ?? Date.now(),
     };
     return this.sendRaw(frame);
   }
@@ -251,6 +257,13 @@ export class PipiBridgeClient {
   }
 
   public sendPlannotatorClosed(frame: BridgePlannotatorClosedFrame): boolean {
+    if (!this.isConnected()) {
+      return false;
+    }
+    return this.sendRaw(frame);
+  }
+
+  public sendCommandResult(frame: BridgeCommandResultFrame): boolean {
     if (!this.isConnected()) {
       return false;
     }
@@ -307,6 +320,7 @@ export class PipiBridgeClient {
           title: this.session.title,
           mode: this.session.mode ?? "normal",
           model: this.session.model,
+          modelProvider: this.session.modelProvider,
           thinkingLevel: this.session.thinkingLevel,
           state: this.session.state ?? "idle",
           ...(this.session.sessionFile?.trim() ? { sessionFile: this.session.sessionFile.trim() } : {}),

@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-const FALLBACK_PACKAGE_VERSION = "0.2.3";
+const FALLBACK_PACKAGE_VERSION = "0.2.4";
 const PROBE_TIMEOUT_MS = 5_000;
 const DETACHED_STOP_TIMEOUT_MS = 2_000;
 const DETACHED_STOP_POLL_MS = 100;
