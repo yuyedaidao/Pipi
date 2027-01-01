@@ -45,6 +45,35 @@
 
 ## 3. Session Handoff Log
 
+### 2027-01-01 — 对话流连续 Markdown 正文合并 + 纯 UIKit TextKit 2 文本 Cell 自由划选 + 全文「选择文本」Sheet
+
+- **Completed**（纯 iOS 客户端改动，无需重启宿主机 `pipid` 或 `pi-extension`）：
+  - **`PipiRuntime` 连续正文合并投影**：
+    - 更新 [ChatTranscriptProjection.swift](../ios-app/Sources/PipiRuntime/ChatTranscriptProjection.swift) 与 [ChatTranscriptProjector.swift](../ios-app/Sources/PipiRuntime/ChatTranscriptProjector.swift)：新增 `.assistantMarkdownProse` 分支，自动将相邻纯正文 Markdown 块（`heading` / `paragraph` / `list` / `blockquote` / `thematicBreak`）合并为单一 Cell（`4,000` 字符 / `20` 块软上限保护超长文章虚拟化），`.codeBlock` 与 `.table` 保持独立交互 Cell，流式 33ms 刷新维持尾部单 Cell `O(1)` 重配与跨页锚点稳定。
+    - 更新 [ChatTranscriptProjectionTests.swift](../ios-app/Tests/PipiRuntimeTests/ChatTranscriptProjectionTests.swift) 并新增 [ChatTranscriptProseGroupingTests.swift](../ios-app/Tests/PipiRuntimeTests/ChatTranscriptProseGroupingTests.swift) 覆盖跨表格/代码块切分、软上限分片与流式前序冻结。
+  - **纯 UIKit TextKit 2 高频文本 Cell（去掉文本层 `UIHostingConfiguration` 包装）**：
+    - 新增 [ChatProseAttributedBuilder.swift](../ios-app/Pipi/Features/Chat/ChatProseAttributedBuilder.swift) 与 [ChatProseAttributedBuilder+Formatting.swift](../ios-app/Pipi/Features/Chat/ChatProseAttributedBuilder+Formatting.swift)：基于系统动态字体与语义色将预解析 Markdown 块构建为 TextKit 2 `NSAttributedString`（还原标题层级、行距、嵌套有序/无序/复选框悬挂缩进列表、行内等宽代码、链接、引用块与分割线，以及 Sheet 专用代码块/表格可读文本与原文模式）。
+    - 新增 [ChatProseCollectionViewCell.swift](../ios-app/Pipi/Features/Chat/ChatProseCollectionViewCell.swift)：纯 UIKit `UICollectionViewCell` + 非滚动纯 TextKit 2 `ChatProseTextView`（`CAShapeLayer` 绘制 3pt 圆角引用竖条与 0.5pt 全宽分割线），支持原地长按唤起 iOS 蓝点跨段划选，系统编辑菜单扩展「复制整条回复」与「选择全文」，保留 `safeAreaInsets = .zero` 与 `ceil` 同步整点高度护栏。
+    - 新增 [ChatUserBubbleCollectionViewCell.swift](../ios-app/Pipi/Features/Chat/ChatUserBubbleCollectionViewCell.swift)：用户消息气泡同样切换为纯 UIKit 连续圆角气泡 + `UITextView`，支持原地局部划选与原生编辑菜单展示时间/发送方式/复制整条/选择全文。
+  - **全文「选择文本」Sheet 与接线**：
+    - 新增 [ChatMessageSelectTextSheet.swift](../ios-app/Pipi/Features/Chat/ChatMessageSelectTextSheet.swift) 并接线 [ChatTranscriptCellViews.swift](../ios-app/Pipi/Features/Chat/ChatTranscriptCellViews.swift)、[MessageRowView.swift](../ios-app/Pipi/Features/Chat/MessageRowView.swift)、[ChatCollectionCoordinator.swift](../ios-app/Pipi/Features/Chat/ChatCollectionCoordinator.swift)、[MessageListView.swift](../ios-app/Pipi/Features/Chat/MessageListView.swift) 与 [ChatView.swift](../ios-app/Pipi/Features/Chat/ChatView.swift)：消息底部操作条新增「选择文本」按钮，代码块/表格/思考/工具长按菜单与正文/气泡编辑菜单均可一键打开单 `UITextView` 全文选择 Sheet（支持「排版 / 原文」切换与跨表格代码块自由划选）。
+    - 同步更新 [ios-design.md](ios-design.md) §2.6。
+- **Verification**:
+  - `./scripts/verify.sh base`、`swiftlint lint --config .swiftlint.yml`（139 文件 0 error / 0 新增 warning）、`swift test --package-path ios-app` 全部套件与 `xcodebuild` iOS Simulator 构建（`BUILD SUCCEEDED`、改动文件 0 警告）全绿。
+
+### 2027-01-01 — 修复对话 GFM 表格表头胶囊样式与多行单元格文字重叠
+
+- **Root Causes**:
+  1. 原 [ChatMarkdownView.swift](../ios-app/Pipi/Features/Chat/ChatMarkdownView.swift) 将 `.background(PipiColor.bgSurface)` 直接挂在 `GridRow` 上，SwiftUI 将背景拆到逐个单元格并呈现圆角胶囊，列间出现白缝。
+  2. 原实现在 `ScrollView(.horizontal)` + `Grid` 内对单元格设置 `.frame(minWidth: 72, maxWidth: 260)`：`ScrollView(.horizontal)` 向下传递 `width: nil` 时，`FlexibleFrame` 将 `width: nil` 透传给 `Text` 测出单行高度后再夹逼宽度至 `260pt`，导致实际渲染换行到 2–3 行时仍按单行行高布局，上下相邻行文字互相叠压。
+- **Completed**:
+  - 拆分新建 [MarkdownTableView.swift](../ios-app/Pipi/Features/Chat/MarkdownTableView.swift) 并清理 [ChatMarkdownView.swift](../ios-app/Pipi/Features/Chat/ChatMarkdownView.swift) 内联旧表格实现：
+    - 实现纯同步两阶段自定义 SwiftUI `MarkdownTableLayout`（零 `@State`、零二次测量震荡，兼容 `UICollectionView` `selfSizingInvalidation = .disabled`）：先测自然列宽并夹逼至 `[72, 260]`，再以最终列宽 `ProposedViewSize(width: colWidth, height: nil)` 精确测量每个单元格真实换行行高并取行最大值，彻底消除多行文字叠压与底部裁切。
+    - 表头背景改为单层整行铺满 `Rectangle().fill(PipiColor.bgSurface)`（覆盖全表宽与表头全高，由外层卡片连续圆角统一裁切），搭配全宽 `0.5pt` `PipiColor.borderSubtle` 行间分隔线与数据行顶对齐。
+    - 借助 `ViewThatFits(in: .horizontal)` 使窄表格自动按比例铺满卡片宽度且免横向滚动，宽表格无缝切换为横向滚动。
+- **Verification**:
+  - `./scripts/verify.sh base`、`swiftlint lint --config .swiftlint.yml`（133 文件 0 error / 0 新增 warning）、`swift test --package-path ios-app` 全部套件与 `xcodebuild` iOS Simulator 构建（`BUILD SUCCEEDED`、改动文件 0 警告）全绿；并完成宽表多行换行与窄表铺满快照核验。
+
 ### 2027-01-01 — 斜杠命令与引用文件双入口独立 Sheet（仿 Antigravity + 底部 Liquid Glass 搜索栏）
 
 - **Completed**（纯 iOS 客户端改动，无需重启宿主机 `pipid` 或 `pi-extension`）：
