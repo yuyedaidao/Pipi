@@ -70,16 +70,17 @@ struct ChatSystemErrorCellView: View {
     }
 }
 
-/// 已完成助手回复底部的克制复制条 Cell。
+/// 已完成助手回复底部的克制操作条 Cell（复制全文 + 进入单 `UITextView` 全文选择）。
 struct AssistantCopyActionBar: View {
     let textToCopy: String
     let hapticsEnabled: Bool
+    var onSelectText: (() -> Void)?
 
     @State private var didCopy = false
     @State private var copyFeedbackTrigger = 0
 
     var body: some View {
-        HStack(spacing: PipiSpacing.medium) {
+        HStack(spacing: PipiSpacing.large) {
             Button(action: copyResponse) {
                 Label(didCopy ? "已复制" : "复制", systemImage: didCopy ? "checkmark" : "doc.on.doc")
                     .font(PipiTypography.caption)
@@ -87,6 +88,16 @@ struct AssistantCopyActionBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(didCopy ? "已复制回复" : "复制整段回复")
+
+            if let onSelectText {
+                Button(action: onSelectText) {
+                    Label("选择文本", systemImage: "text.cursor")
+                        .font(PipiTypography.caption)
+                        .foregroundStyle(PipiColor.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选择回复中的任意文本")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 2)
@@ -110,6 +121,7 @@ struct AssistantCopyActionBar: View {
 struct ChatAssistantContextMenuModifier: ViewModifier {
     let messageId: String
     let resolveMeta: (String) -> ChatTranscriptAssistantMeta?
+    var onSelectText: ((String) -> Void)?
 
     func body(content: Content) -> some View {
         content.contextMenu {
@@ -118,6 +130,11 @@ struct ChatAssistantContextMenuModifier: ViewModifier {
                 if !meta.copyableResponseText.isEmpty {
                     Button("复制回复", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = meta.copyableResponseText
+                    }
+                    if let onSelectText {
+                        Button("选择全文", systemImage: "text.cursor") {
+                            onSelectText(messageId)
+                        }
                     }
                 }
             }
@@ -128,9 +145,16 @@ struct ChatAssistantContextMenuModifier: ViewModifier {
 extension View {
     func chatAssistantContextMenu(
         messageId: String,
-        resolveMeta: @escaping (String) -> ChatTranscriptAssistantMeta?
+        resolveMeta: @escaping (String) -> ChatTranscriptAssistantMeta?,
+        onSelectText: ((String) -> Void)? = nil
     ) -> some View {
-        modifier(ChatAssistantContextMenuModifier(messageId: messageId, resolveMeta: resolveMeta))
+        modifier(
+            ChatAssistantContextMenuModifier(
+                messageId: messageId,
+                resolveMeta: resolveMeta,
+                onSelectText: onSelectText
+            )
+        )
     }
 }
 

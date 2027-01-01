@@ -203,6 +203,10 @@ public enum ChatTranscriptProjector {
 }
 
 private struct ProjectionBuilder {
+    /// 单个纯正文分组软上限（覆盖常规回复不切分，同时保护超长文章的虚拟化与 33ms 流式刷字性能）。
+    private static let maxProseGroupCharacters = 4_000
+    private static let maxProseGroupBlocks = 20
+
     let config: ChatTranscriptRenderConfig
     let expansion: ChatTranscriptExpansionState
 
@@ -347,20 +351,83 @@ private struct ProjectionBuilder {
             )
             return
         }
+        let entryContext = MarkdownEntryContext(
+            entryId: entryId,
+            messageId: messageId,
+            groupId: groupId
+        )
+        var proseBuffer: [ChatMarkdownBlock] = []
+        var proseCharCount = 0
+
         for block in blocks {
-            append(
-                baseId: "asst:\(messageId):md:\(entryId):\(block.id)",
-                anchorGroupId: groupId,
-                spacingTier: consumeTier(&isFirstBlock),
-                kind: .assistantMarkdownBlock(
-                    messageId: messageId,
-                    entryId: entryId,
-                    block: block,
-                    wrapCodeLines: config.wrapCodeLines,
-                    hapticsEnabled: config.hapticsEnabled
+            if block.isMergeableProseBlock {
+                let blockChars = block.estimatedProseCharacterCount
+                let wouldExceedChars = proseCharCount + blockChars > Self.maxProseGroupCharacters
+                let wouldExceedBlocks = proseBuffer.count >= Self.maxProseGroupBlocks
+                if !proseBuffer.isEmpty && (wouldExceedChars || wouldExceedBlocks) {
+                    flushProseBuffer(
+                        &proseBuffer,
+                        charCount: &proseCharCount,
+                        context: entryContext,
+                        isFirstBlock: &isFirstBlock
+                    )
+                }
+                proseBuffer.append(block)
+                proseCharCount += blockChars
+            } else {
+                flushProseBuffer(
+                    &proseBuffer,
+                    charCount: &proseCharCount,
+                    context: entryContext,
+                    isFirstBlock: &isFirstBlock
                 )
-            )
+                append(
+                    baseId: "asst:\(messageId):md:\(entryId):\(block.id)",
+                    anchorGroupId: groupId,
+                    spacingTier: consumeTier(&isFirstBlock),
+                    kind: .assistantMarkdownBlock(
+                        messageId: messageId,
+                        entryId: entryId,
+                        block: block,
+                        wrapCodeLines: config.wrapCodeLines,
+                        hapticsEnabled: config.hapticsEnabled
+                    )
+                )
+            }
         }
+        flushProseBuffer(
+            &proseBuffer,
+            charCount: &proseCharCount,
+            context: entryContext,
+            isFirstBlock: &isFirstBlock
+        )
+    }
+
+    private struct MarkdownEntryContext {
+        let entryId: String
+        let messageId: String
+        let groupId: String
+    }
+
+    private mutating func flushProseBuffer(
+        _ proseBuffer: inout [ChatMarkdownBlock],
+        charCount: inout Int,
+        context: MarkdownEntryContext,
+        isFirstBlock: inout Bool
+    ) {
+        guard let firstBlock = proseBuffer.first else { return }
+        append(
+            baseId: "asst:\(context.messageId):prose:\(context.entryId):\(firstBlock.id)",
+            anchorGroupId: context.groupId,
+            spacingTier: consumeTier(&isFirstBlock),
+            kind: .assistantMarkdownProse(
+                messageId: context.messageId,
+                entryId: context.entryId,
+                blocks: proseBuffer
+            )
+        )
+        proseBuffer.removeAll(keepingCapacity: true)
+        charCount = 0
     }
 
     private mutating func appendToolEntry(

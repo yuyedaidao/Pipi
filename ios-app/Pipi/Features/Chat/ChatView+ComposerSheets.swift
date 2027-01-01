@@ -105,6 +105,14 @@ extension ChatView {
         focusComposerAfterSheetDismiss(cursorOffset: targetOffset)
     }
 
+    func presentTextSelectionSheet(for messageId: String) {
+        guard let message = streamState.messages.first(where: { $0.id == messageId }),
+              let payload = ChatSelectableMessagePayload.from(message)
+        else { return }
+        isComposerFocused = false
+        selectedTextMessage = payload
+    }
+
     func focusComposerAfterSheetDismiss(cursorOffset: Int) {
         moveCursor(to: cursorOffset)
         Task { @MainActor in

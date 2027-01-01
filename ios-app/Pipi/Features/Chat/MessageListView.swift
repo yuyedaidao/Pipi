@@ -21,6 +21,7 @@ struct MessageListView: View {
     let onToggleToolEntry: (String, String?, Bool) -> Void
     let onToggleToolStep: (String) -> Void
     let onShowFullToolOutput: (String) -> Void
+    let onSelectMessageText: (String) -> Void
 
     @State private var safeHeight: CGFloat = 0
     @State private var extendedHeight: CGFloat = 0
@@ -61,7 +62,8 @@ struct MessageListView: View {
                     onToggleThinking: onToggleThinking,
                     onToggleToolEntry: onToggleToolEntry,
                     onToggleToolStep: onToggleToolStep,
-                    onShowFullToolOutput: onShowFullToolOutput
+                    onShowFullToolOutput: onShowFullToolOutput,
+                    onSelectMessageText: onSelectMessageText
                 )
             )
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newValue in

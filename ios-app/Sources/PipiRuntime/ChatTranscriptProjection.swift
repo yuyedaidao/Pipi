@@ -146,6 +146,13 @@ public struct ChatTranscriptItem: Sendable, Equatable, Identifiable {
         case userBubble(messageId: String, text: String, delivery: ChatDeliveryMode, timestampMs: Int64)
         case systemError(messageId: String, text: String)
         case assistantThinking(messageId: String, entryId: String, text: String, isStreaming: Bool, isExpanded: Bool)
+        /// 连续纯正文 Markdown 块合并组（标题/段落/列表/引用/分割线），由纯 UIKit TextKit 2 `UITextView` Cell 原生渲染与自由划选。
+        case assistantMarkdownProse(
+            messageId: String,
+            entryId: String,
+            blocks: [ChatMarkdownBlock]
+        )
+        /// 独立交互型 Markdown 容器块（代码块 / 表格），保留独立可复用 Cell。
         case assistantMarkdownBlock(
             messageId: String,
             entryId: String,
@@ -296,5 +303,43 @@ public struct ChatScrollMetrics: Sendable, Equatable {
             return false
         }
         return true
+    }
+}
+
+extension ChatMarkdownBlock {
+    var isMergeableProseBlock: Bool {
+        switch kind {
+        case .heading, .paragraph, .list, .blockquote, .thematicBreak:
+            return true
+        case .codeBlock, .table:
+            return false
+        }
+    }
+
+    var estimatedProseCharacterCount: Int {
+        switch kind {
+        case let .heading(_, text, _),
+             let .paragraph(text, _),
+             let .blockquote(text, _):
+            return text.count
+        case let .list(_, _, items):
+            return Self.estimatedListCharacters(items)
+        case .thematicBreak:
+            return 1
+        case let .codeBlock(_, code, _):
+            return code.count
+        case let .table(table):
+            let headerChars = table.headers.reduce(0) { $0 + $1.text.count }
+            let rowChars = table.rows.reduce(0) { acc, row in
+                acc + row.reduce(0) { $0 + $1.text.count }
+            }
+            return headerChars + rowChars
+        }
+    }
+
+    private static func estimatedListCharacters(_ items: [PlanListItem]) -> Int {
+        items.reduce(0) { total, item in
+            total + item.text.count + estimatedListCharacters(item.children)
+        }
     }
 }

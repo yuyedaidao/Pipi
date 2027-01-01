@@ -70,13 +70,12 @@ struct ChatTranscriptProjectionTests {
         // 3: userBubble (.interItem)
         // 4: assistantThinking (.interItem)
         // 5: assistantToolRun (toolGroup tc_1+tc_2) (.intraAssistant)
-        // 6: heading (.intraAssistant)
-        // 7: paragraph (.intraAssistant)
-        // 8: codeBlock (.intraAssistant)
-        // 9: assistantCopyBar (.intraAssistant)
-        // 10: systemError (.interItem)
-        // 11: streamingFooter (.interItem)
-        #expect(items.count == 12)
+        // 6: assistantMarkdownProse (heading + paragraph coalesced) (.intraAssistant)
+        // 7: assistantMarkdownBlock (codeBlock) (.intraAssistant)
+        // 8: assistantCopyBar (.intraAssistant)
+        // 9: systemError (.interItem)
+        // 10: streamingFooter (.interItem)
+        #expect(items.count == 11)
         #expect(items[0].spacingTier == .none)
         #expect(items[3].spacingTier == .interItem)
         #expect(items[4].spacingTier == .interItem)
@@ -84,11 +83,16 @@ struct ChatTranscriptProjectionTests {
         #expect(items[6].spacingTier == .intraAssistant)
         #expect(items[7].spacingTier == .intraAssistant)
         #expect(items[8].spacingTier == .intraAssistant)
-        #expect(items[9].spacingTier == .intraAssistant)
+        #expect(items[9].spacingTier == .interItem)
         #expect(items[10].spacingTier == .interItem)
-        #expect(items[11].spacingTier == .interItem)
 
-        if case let .streamingFooter(statusText) = items[11].kind {
+        if case let .assistantMarkdownProse(_, _, proseBlocks) = items[6].kind {
+            #expect(proseBlocks.count == 2)
+        } else {
+            Issue.record("Expected coalesced assistantMarkdownProse item")
+        }
+
+        if case let .streamingFooter(statusText) = items[10].kind {
             #expect(statusText == "正在执行…")
         } else {
             Issue.record("Expected streaming footer indicator")
@@ -170,9 +174,9 @@ struct ChatTranscriptProjectionTests {
         )
 
         #expect(plan2.isStructureUnchanged)
-        // Even though message.timestampMs and copyableResponseText changed, frozen blocks stay untouched.
+        // Even though message.timestampMs and copyableResponseText changed, only the single active tail prose cell reconfigures.
         #expect(plan2.reconfiguredIds.count == 1)
-        let expectedTailId = plan2.orderedIds.last(where: { $0.contains(":md:") })
+        let expectedTailId = plan2.orderedIds.last(where: { $0.contains(":prose:") })
         #expect(plan2.reconfiguredIds.first == expectedTailId)
         #expect(plan2.assistantMetaByMessageId["assistant_seq_1"]?.timestampMs == 1_033)
     }

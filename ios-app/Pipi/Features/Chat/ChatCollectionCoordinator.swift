@@ -28,6 +28,7 @@ struct ChatCollectionActions {
     let onToggleToolEntry: (String, String?, Bool) -> Void
     let onToggleToolStep: (String) -> Void
     let onShowFullToolOutput: (String) -> Void
+    let onSelectMessageText: (String) -> Void
 }
 
 /// `UICollectionView` 消息流协调器：管理 `DiffableDataSource<Section, String>`、流式 `O(1)` 局部重配与五分支确定性更新流水线。
@@ -99,6 +100,9 @@ final class ChatCollectionCoordinator: NSObject {
             onShowFullToolOutput: { [weak self] itemId, toolId in
                 self?.pendingAnimatedToggleItemId = itemId
                 self?.actions.onShowFullToolOutput(toolId)
+            },
+            onSelectMessageText: { [weak self] messageId in
+                self?.actions.onSelectMessageText(messageId)
             }
         )
         let pools = ChatCollectionCellPools(callbacks: callbacks)

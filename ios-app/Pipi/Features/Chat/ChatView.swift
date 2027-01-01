@@ -42,6 +42,7 @@ struct ChatView: View {
     @State var capabilitiesError: String?
     @State var showModelSheet = false
     @State var activeComposerSheet: ComposerMenuSheetKind?
+    @State var selectedTextMessage: ChatSelectableMessagePayload?
     @State var isUpdatingModel = false
     @State var isUpdatingThinking = false
     @State var dismissedAutocompleteKey: String?
@@ -95,6 +96,9 @@ struct ChatView: View {
                 },
                 onShowFullToolOutput: { toolId in
                     viewModel.showFullToolOutput(for: toolId)
+                },
+                onSelectMessageText: { messageId in
+                    presentTextSelectionSheet(for: messageId)
                 }
             )
             .overlay(alignment: .bottom) {
@@ -217,6 +221,7 @@ struct ChatView: View {
         .onChange(of: sessionKey) {
             stopRequested = false
             activeComposerSheet = nil
+            selectedTextMessage = nil
             capabilities = nil
             capabilitiesError = nil
             dismissedAutocompleteKey = nil
@@ -242,6 +247,12 @@ struct ChatView: View {
         }
         .sheet(item: $activeComposerSheet) { kind in
             composerMenuSheetContent(for: kind)
+        }
+        .sheet(item: $selectedTextMessage) { payload in
+            ChatMessageSelectTextSheet(
+                payload: payload,
+                hapticsEnabled: appStore.preferences.hapticsEnabled
+            )
         }
         .sheet(item: $presentedUIRequest) { item in
             UIRequestSheet(
@@ -308,7 +319,7 @@ extension ChatView {
         viewModel.summary
     }
 
-    private var streamState: SessionStreamState {
+    var streamState: SessionStreamState {
         viewModel.streamState
     }
 

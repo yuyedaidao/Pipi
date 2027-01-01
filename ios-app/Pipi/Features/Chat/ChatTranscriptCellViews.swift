@@ -18,7 +18,7 @@ extension ChatTranscriptSpacingTier {
     }
 }
 
-/// 供 6 类专用 `CellRegistration` 回调到协调器的交互路由。
+/// 供 7 类专用 `CellRegistration` 回调到协调器的交互路由。
 @MainActor
 struct ChatCollectionCellCallbacks {
     let lookupItem: (String) -> ChatTranscriptItem?
@@ -28,12 +28,16 @@ struct ChatCollectionCellCallbacks {
     let onToggleToolEntry: (String, String, String?) -> Void
     let onToggleToolStep: (String, String) -> Void
     let onShowFullToolOutput: (String, String) -> Void
+    let onSelectMessageText: (String) -> Void
 }
 
-/// 按 SwiftUI 视图树拓扑划分的 6 类同构 Cell 复用池（避免异构视图反复销毁重建宿主树）。
+/// 按视图树拓扑划分的 7 类同构 Cell 复用池：
+/// 高频纯文本（用户气泡与助手连续正文）采用纯 UIKit TextKit 2 `UITextView` Cell，
+/// 复杂交互容器（代码块/表格/思考/工具/操作条/Chrome）保留轻量 `UIHostingConfiguration` Cell。
 @MainActor
 final class ChatCollectionCellPools {
-    private let userBubbleRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
+    private let userBubbleRegistration: UICollectionView.CellRegistration<ChatUserBubbleCollectionViewCell, String>
+    private let proseRegistration: UICollectionView.CellRegistration<ChatProseCollectionViewCell, String>
     private let markdownRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
     private let thinkingRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
     private let toolRunRegistration: UICollectionView.CellRegistration<ChatTranscriptCell, String>
@@ -42,6 +46,7 @@ final class ChatCollectionCellPools {
 
     init(callbacks: ChatCollectionCellCallbacks) {
         userBubbleRegistration = Self.makeUserBubbleRegistration(callbacks: callbacks)
+        proseRegistration = Self.makeProseRegistration(callbacks: callbacks)
         markdownRegistration = Self.makeMarkdownRegistration(callbacks: callbacks)
         thinkingRegistration = Self.makeThinkingRegistration(callbacks: callbacks)
         toolRunRegistration = Self.makeToolRunRegistration(callbacks: callbacks)
@@ -51,22 +56,52 @@ final class ChatCollectionCellPools {
 
     private static func makeUserBubbleRegistration(
         callbacks: ChatCollectionCellCallbacks
-    ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
+    ) -> UICollectionView.CellRegistration<ChatUserBubbleCollectionViewCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
             guard let item = callbacks.lookupItem(itemId),
-                  case let .userBubble(_, text, delivery, timestampMs) = item.kind
+                  case let .userBubble(messageId, text, delivery, timestampMs) = item.kind
             else {
-                cell.contentConfiguration = nil
                 return
             }
-            cell.contentConfiguration = UIHostingConfiguration {
-                ChatUserBubbleCellView(text: text, delivery: delivery, timestampMs: timestampMs)
-                    .padding(.top, item.spacingTier.topPadding)
-                    .ignoresSafeArea()
-                    .id(item.id)
+            cell.configure(
+                ChatUserBubbleCollectionViewCell.Configuration(
+                    messageId: messageId,
+                    text: text,
+                    delivery: delivery,
+                    timestampMs: timestampMs,
+                    topPadding: item.spacingTier.topPadding,
+                    onSelectMessageText: callbacks.onSelectMessageText
+                )
+            )
+        }
+    }
+
+    private static func makeProseRegistration(
+        callbacks: ChatCollectionCellCallbacks
+    ) -> UICollectionView.CellRegistration<ChatProseCollectionViewCell, String> {
+        UICollectionView.CellRegistration { cell, _, itemId in
+            guard let item = callbacks.lookupItem(itemId) else { return }
+            let messageId: String
+            let content: ChatProseCollectionViewCell.Content
+            switch item.kind {
+            case let .assistantMarkdownProse(msgId, _, blocks):
+                messageId = msgId
+                content = .blocks(blocks)
+            case let .assistantMarkdownFallback(msgId, _, rawText):
+                messageId = msgId
+                content = .fallback(rawText)
+            default:
+                return
             }
-            .margins(.all, 0)
-            .background(.clear)
+            cell.configure(
+                ChatProseCollectionViewCell.Configuration(
+                    messageId: messageId,
+                    content: content,
+                    topPadding: item.spacingTier.topPadding,
+                    resolveMeta: callbacks.lookupAssistantMeta,
+                    onSelectMessageText: callbacks.onSelectMessageText
+                )
+            )
         }
     }
 
@@ -81,7 +116,8 @@ final class ChatCollectionCellPools {
             cell.contentConfiguration = UIHostingConfiguration {
                 ChatMarkdownCellContainerView(
                     item: item,
-                    resolveMeta: callbacks.lookupAssistantMeta
+                    resolveMeta: callbacks.lookupAssistantMeta,
+                    onSelectMessageText: callbacks.onSelectMessageText
                 )
                 .padding(.top, item.spacingTier.topPadding)
                 .ignoresSafeArea()
@@ -111,7 +147,8 @@ final class ChatCollectionCellPools {
                 )
                 .chatAssistantContextMenu(
                     messageId: messageId,
-                    resolveMeta: callbacks.lookupAssistantMeta
+                    resolveMeta: callbacks.lookupAssistantMeta,
+                    onSelectText: callbacks.onSelectMessageText
                 )
                 .padding(.top, item.spacingTier.topPadding)
                 .ignoresSafeArea()
@@ -157,7 +194,8 @@ final class ChatCollectionCellPools {
                 )
                 .chatAssistantContextMenu(
                     messageId: messageId,
-                    resolveMeta: callbacks.lookupAssistantMeta
+                    resolveMeta: callbacks.lookupAssistantMeta,
+                    onSelectText: callbacks.onSelectMessageText
                 )
                 .padding(.top, item.spacingTier.topPadding)
                 .ignoresSafeArea()
@@ -173,16 +211,20 @@ final class ChatCollectionCellPools {
     ) -> UICollectionView.CellRegistration<ChatTranscriptCell, String> {
         UICollectionView.CellRegistration { cell, _, itemId in
             guard let item = callbacks.lookupItem(itemId),
-                  case let .assistantCopyBar(_, copyableText, hapticsEnabled) = item.kind
+                  case let .assistantCopyBar(messageId, copyableText, hapticsEnabled) = item.kind
             else {
                 cell.contentConfiguration = nil
                 return
             }
             cell.contentConfiguration = UIHostingConfiguration {
-                AssistantCopyActionBar(textToCopy: copyableText, hapticsEnabled: hapticsEnabled)
-                    .padding(.top, item.spacingTier.topPadding)
-                    .ignoresSafeArea()
-                    .id(item.id)
+                AssistantCopyActionBar(
+                    textToCopy: copyableText,
+                    hapticsEnabled: hapticsEnabled,
+                    onSelectText: { callbacks.onSelectMessageText(messageId) }
+                )
+                .padding(.top, item.spacingTier.topPadding)
+                .ignoresSafeArea()
+                .id(item.id)
             }
             .margins(.all, 0)
             .background(.clear)
@@ -228,7 +270,13 @@ final class ChatCollectionCellPools {
                 for: indexPath,
                 item: itemId
             )
-        case .assistantMarkdownBlock, .assistantMarkdownFallback:
+        case .assistantMarkdownProse, .assistantMarkdownFallback:
+            return collectionView.dequeueConfiguredReusableCell(
+                using: proseRegistration,
+                for: indexPath,
+                item: itemId
+            )
+        case .assistantMarkdownBlock:
             return collectionView.dequeueConfiguredReusableCell(
                 using: markdownRegistration,
                 for: indexPath,
@@ -265,6 +313,7 @@ final class ChatCollectionCellPools {
 private struct ChatMarkdownCellContainerView: View {
     let item: ChatTranscriptItem
     let resolveMeta: (String) -> ChatTranscriptAssistantMeta?
+    let onSelectMessageText: (String) -> Void
 
     var body: some View {
         switch item.kind {
@@ -274,11 +323,19 @@ private struct ChatMarkdownCellContainerView: View {
                 wrapCodeLines: wrapCodeLines,
                 hapticsEnabled: hapticsEnabled
             )
-            .chatAssistantContextMenu(messageId: messageId, resolveMeta: resolveMeta)
+            .chatAssistantContextMenu(
+                messageId: messageId,
+                resolveMeta: resolveMeta,
+                onSelectText: onSelectMessageText
+            )
 
         case let .assistantMarkdownFallback(messageId, _, rawText):
             ChatMarkdownInlineFallbackView(rawText: rawText)
-                .chatAssistantContextMenu(messageId: messageId, resolveMeta: resolveMeta)
+                .chatAssistantContextMenu(
+                    messageId: messageId,
+                    resolveMeta: resolveMeta,
+                    onSelectText: onSelectMessageText
+                )
 
         default:
             Color.clear.frame(height: 1)
